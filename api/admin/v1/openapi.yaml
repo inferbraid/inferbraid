@@ -1,0 +1,446 @@
+openapi: 3.0.3
+info:
+  title: InferBraid Admin API
+  version: 1.0.0
+  description: Frozen M1 Admin contract. Permissions apply equally to REST and gRPC.
+servers:
+  - url: /
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      security: []
+      responses:
+        "200":
+          description: OK
+  /readyz:
+    get:
+      summary: Readiness
+      security: []
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Not ready
+  /admin/v1/version:
+    get:
+      summary: Control plane version
+      x-inferbraid-permission: status.read
+      responses:
+        "200":
+          description: Version payload
+  /admin/v1/status:
+    get:
+      summary: Aggregate release-group and instance status
+      x-inferbraid-permission: status.read
+      responses:
+        "200":
+          description: Status payload
+  /metrics:
+    get:
+      summary: Prometheus operational metrics
+      x-inferbraid-permission: status.read
+      responses:
+        "200":
+          description: Metrics text
+  /admin/v1/snapshot:
+    get:
+      summary: Export a logical control-plane snapshot for authorized namespaces
+      description: Resource declarations are returned without content redaction in this version. Credential resources contain metadata only.
+      x-inferbraid-permission: snapshot.read
+      responses:
+        "200":
+          description: Namespace-scoped snapshot
+  /admin/v1/diagnostics/explain:
+    post:
+      summary: Explain a request without executing inference
+      x-inferbraid-permission: diagnostics.explain
+      responses:
+        "200":
+          description: Redacted explanation
+        "422":
+          $ref: "#/components/responses/DependencyError"
+  /admin/v1/namespaces/{ns}/credentials/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    put:
+      summary: Write a new immutable credential version
+      x-inferbraid-permission: credentials.write
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CredentialWrite"
+      responses:
+        "200":
+          description: Redacted credential metadata
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    get:
+      summary: Read credential metadata without material
+      x-inferbraid-permission: credentials.read
+      responses:
+        "200":
+          description: Redacted credential metadata
+    delete:
+      summary: Delete a credential declaration
+      x-inferbraid-permission: credentials.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/plugins/{name}/versions/{ver}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+      - $ref: "#/components/parameters/Version"
+    put:
+      summary: Register an immutable plugin version
+      x-inferbraid-permission: plugins.write
+      responses:
+        "200":
+          description: Registered plugin version
+        "409":
+          $ref: "#/components/responses/Conflict"
+    get:
+      summary: Read plugin version and preparation status
+      x-inferbraid-permission: plugins.read
+      responses:
+        "200":
+          description: Plugin version
+    delete:
+      summary: Delete an unreferenced plugin version declaration
+      x-inferbraid-permission: plugins.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/pools/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    put:
+      summary: Create or update a backend pool draft
+      x-inferbraid-permission: pools.write
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200":
+          description: Backend pool
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    get:
+      summary: Read a backend pool draft
+      x-inferbraid-permission: pools.read
+      responses:
+        "200":
+          description: Backend pool
+    delete:
+      summary: Delete a backend pool draft
+      x-inferbraid-permission: pools.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/entries/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/EntryID"
+    put:
+      summary: Create or update an entry draft
+      x-inferbraid-permission: entries.write
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200":
+          description: Entry
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    get:
+      summary: Read an entry draft
+      x-inferbraid-permission: entries.read
+      responses:
+        "200":
+          description: Entry
+    delete:
+      summary: Delete an entry draft
+      x-inferbraid-permission: entries.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/entries/{id}/routes/{key}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/EntryID"
+      - $ref: "#/components/parameters/RouteKey"
+    put:
+      summary: Create or update a model route draft
+      x-inferbraid-permission: routes.write
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200":
+          description: Model route
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    get:
+      summary: Read a model route draft
+      x-inferbraid-permission: routes.read
+      responses:
+        "200":
+          description: Model route
+    delete:
+      summary: Delete a model route draft
+      x-inferbraid-permission: routes.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/discovery-bindings:
+    get:
+      summary: List authorized immutable discovery bindings
+      x-inferbraid-permission: discovery.read
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+      responses:
+        "200":
+          description: Discovery bindings
+  /admin/v1/namespaces/{ns}/discovery-bindings/{bindingID}/writer:
+    put:
+      summary: Assign or hand off a discovery writer generation
+      x-inferbraid-permission: discovery.write
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/BindingID"
+      responses:
+        "200":
+          description: Writer assignment
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/v1/namespaces/{ns}/discovery-bindings/{bindingID}/endpoints:
+    put:
+      summary: Replace Ready endpoint inventory for an immutable discovery binding
+      x-inferbraid-permission: discovery.write
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/BindingID"
+      responses:
+        "200":
+          description: Accepted
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/v1/namespaces/{ns}/discovery-bindings/{bindingID}/observations/claim:
+    post:
+      summary: Claim an observation round for freshness renewal
+      x-inferbraid-permission: observations.claim
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/BindingID"
+      responses:
+        "200":
+          description: Observation requirement
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/v1/releases/preview:
+    post:
+      summary: Compile and validate without publishing
+      x-inferbraid-permission: releases.preview
+      responses:
+        "200":
+          description: Candidate plan and diff
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/DependencyError"
+  /admin/v1/releases:
+    post:
+      summary: Create an idempotent release
+      x-inferbraid-permission: releases.create
+      responses:
+        "202":
+          description: Release accepted
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/DependencyError"
+  /admin/v1/releases/{id}:
+    get:
+      summary: Read release state and member progress
+      x-inferbraid-permission: releases.read
+      parameters:
+        - $ref: "#/components/parameters/OperationID"
+      responses:
+        "200":
+          description: Release
+  /admin/v1/revocations:
+    post:
+      summary: Revoke a credential or plugin version
+      x-inferbraid-permission: revocations.create
+      responses:
+        "202":
+          description: Revocation accepted
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/v1/withdrawals:
+    post:
+      summary: Create a withdrawal / drain operation
+      x-inferbraid-permission: withdrawals.create
+      responses:
+        "202":
+          description: Withdrawal created
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/v1/withdrawals/{id}:
+    get:
+      summary: Read withdrawal progress
+      x-inferbraid-permission: withdrawals.read
+      parameters:
+        - $ref: "#/components/parameters/OperationID"
+      responses:
+        "200":
+          description: Withdrawal
+  /admin/v1/withdrawals/{id}/ingress-confirmation:
+    put:
+      summary: Confirm trusted ingress isolation
+      x-inferbraid-permission: withdrawals.confirm
+      parameters:
+        - $ref: "#/components/parameters/OperationID"
+      responses:
+        "200":
+          description: Confirmation recorded
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/v1/withdrawals/{id}/termination-confirmation:
+    put:
+      summary: Confirm a specific runtime instance terminated
+      x-inferbraid-permission: withdrawals.confirm
+      parameters:
+        - $ref: "#/components/parameters/OperationID"
+      responses:
+        "200":
+          description: Confirmation recorded
+        "409":
+          $ref: "#/components/responses/Conflict"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    Namespace:
+      name: ns
+      in: path
+      required: true
+      schema:
+        type: string
+    BindingID:
+      name: bindingID
+      in: path
+      required: true
+      schema:
+        type: string
+    Name:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    Version:
+      name: ver
+      in: path
+      required: true
+      schema:
+        type: string
+    EntryID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    RouteKey:
+      name: key
+      in: path
+      required: true
+      schema:
+        type: string
+    OperationID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: Required when updating or deleting an existing resource.
+      schema:
+        type: string
+  schemas:
+    CredentialWrite:
+      type: object
+      required: [material]
+      properties:
+        material:
+          type: string
+          format: byte
+          writeOnly: true
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    APIError:
+      type: object
+      required: [code, message, status]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        status:
+          type: integer
+        requestId:
+          type: string
+  responses:
+    Conflict:
+      description: Baseline, generation, or idempotency conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    PreconditionFailed:
+      description: If-Match does not match the current resource revision
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    DependencyError:
+      description: A dependency or required capability failed before acceptance
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"

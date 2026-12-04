@@ -1,0 +1,351 @@
+// Package proxy provides thin reverse-proxy helpers for the data plane.
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/inferbraid/inferbraid/internal/dataplane/attempt"
+	dptransport "github.com/inferbraid/inferbraid/internal/dataplane/transport"
+	"github.com/inferbraid/inferbraid/sdk/go/plugin"
+)
+
+// AttemptOptions describes a validated, single-endpoint proxy attempt.
+type AttemptOptions struct {
+	TargetURL           string
+	TargetID            string
+	TargetGeneration    string
+	RequireHTTPS        bool
+	Revalidate          func(targetID, generation string) bool
+	Credential          *dptransport.Credential
+	FirstContentTimeout time.Duration
+	StreamIdleTimeout   time.Duration
+	MaxFrameBytes       int
+	Replayable          bool
+}
+
+// Result records response commitment and transport evidence.
+type Result struct {
+	Committed bool
+	Evidence  attempt.Evidence
+}
+
+const (
+	defaultFirstContentTimeout = 30 * time.Second
+	defaultStreamIdleTimeout   = 30 * time.Second
+)
+
+// Forward copies an inbound request to targetURL and writes the upstream response to w.
+// It returns upstream send evidence from the controlled transport.
+func Forward(ctx context.Context, client *dptransport.HTTPClient, w http.ResponseWriter, in *http.Request, targetURL string) (plugin.SendState, error) {
+	if client == nil {
+		return plugin.SendStateNotSent, errors.New("proxy: nil HTTP client")
+	}
+	out, err := http.NewRequestWithContext(ctx, in.Method, targetURL, in.Body)
+	if err != nil {
+		return plugin.SendStateNotSent, err
+	}
+	out.Header = forwardedHeaders(in.Header)
+
+	firstDeadline := time.Now().Add(defaultFirstContentTimeout)
+	resp, state, err := client.RoundTripStreaming(ctx, out, defaultFirstContentTimeout)
+	if resp != nil && resp.Body != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if err != nil {
+		if resp != nil {
+			// Upstream returned a response despite transport noise; treat as proxied.
+			copyResponse(w, resp)
+			return state, nil
+		}
+		return state, err
+	}
+	if dptransport.IsEventStream(resp.Header) {
+		_, err := copySSE(ctx, w, resp, AttemptOptions{StreamIdleTimeout: defaultStreamIdleTimeout}, firstDeadline)
+		return state, err
+	}
+	copyResponse(w, resp)
+	return state, nil
+}
+
+// ForwardAttempt proxies one host-selected endpoint without redirects or replay.
+// It delays commitment until real first content so a pre-commit timeout can be
+// returned as 504 by the caller.
+func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.ResponseWriter, in *http.Request, options AttemptOptions) (Result, error) {
+	if client == nil {
+		return Result{}, errors.New("proxy: nil HTTP client")
+	}
+	out, err := http.NewRequestWithContext(ctx, in.Method, options.TargetURL, in.Body)
+	if err != nil {
+		return Result{Evidence: attempt.Classify(false, err)}, err
+	}
+	out.Header = forwardedHeaders(in.Header)
+
+	if options.FirstContentTimeout == 0 {
+		options.FirstContentTimeout = defaultFirstContentTimeout
+	}
+	if options.StreamIdleTimeout == 0 {
+		options.StreamIdleTimeout = defaultStreamIdleTimeout
+	}
+	firstDeadline := deadlineFromTimeout(options.FirstContentTimeout)
+	resp, evidence, err := client.Execute(ctx, dptransport.Attempt{
+		Request: out, TargetID: options.TargetID, TargetGeneration: options.TargetGeneration,
+		RequireHTTPS: options.RequireHTTPS, Revalidate: options.Revalidate, Credential: options.Credential,
+		FirstResponseTimeout: options.FirstContentTimeout,
+	})
+	result := Result{Evidence: evidence}
+	if resp != nil && resp.Body != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if err != nil {
+		return result, err
+	}
+	if resp == nil {
+		return result, errors.New("proxy: nil upstream response")
+	}
+
+	if dptransport.IsEventStream(resp.Header) {
+		result.Committed, err = copySSE(ctx, w, resp, options, firstDeadline)
+		return result, err
+	}
+	result.Committed, err = copyBody(ctx, w, resp, remaining(firstDeadline))
+	return result, err
+}
+
+func copyResponse(w http.ResponseWriter, resp *http.Response) {
+	if resp == nil {
+		return
+	}
+	copyHeaders(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+	if resp.Body != nil {
+		_, _ = io.Copy(w, resp.Body)
+	}
+}
+
+func copyBody(ctx context.Context, w http.ResponseWriter, resp *http.Response, firstTimeout time.Duration) (bool, error) {
+	if resp.Body == nil {
+		copyHeaders(w.Header(), resp.Header)
+		w.WriteHeader(resp.StatusCode)
+		return true, nil
+	}
+	buffer := make([]byte, 32*1024)
+	n, err := readWithTimeout(ctx, resp.Body, buffer, firstTimeout)
+	if err != nil && n == 0 {
+		if errors.Is(err, io.EOF) {
+			copyHeaders(w.Header(), resp.Header)
+			w.WriteHeader(resp.StatusCode)
+			return true, nil
+		}
+		return false, err
+	}
+	copyHeaders(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+	committed := true
+	if n > 0 {
+		if _, writeErr := w.Write(buffer[:n]); writeErr != nil {
+			return committed, writeErr
+		}
+	}
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return committed, nil
+		}
+		return committed, err
+	}
+	_, err = io.Copy(w, resp.Body)
+	return committed, err
+}
+
+func copySSE(ctx context.Context, w http.ResponseWriter, resp *http.Response, options AttemptOptions, contentDeadline time.Time) (bool, error) {
+	maxFrame := options.MaxFrameBytes
+	if maxFrame <= 0 {
+		maxFrame = 1 << 20
+	}
+	reader := bufio.NewReaderSize(resp.Body, 32*1024)
+	var pending strings.Builder
+	committed := false
+	for {
+		if !contentDeadline.IsZero() && !time.Now().Before(contentDeadline) {
+			return committed, fmt.Errorf("proxy: stream content timeout: %w", context.DeadlineExceeded)
+		}
+		timeout := remaining(contentDeadline)
+		frame, err := readSSEFrame(ctx, reader, timeout, maxFrame)
+		if frame != "" {
+			content := isContentFrame(frame)
+			if !committed && !content {
+				if pending.Len()+len(frame) > maxFrame {
+					return false, errors.New("proxy: pre-content SSE buffer exceeded")
+				}
+				pending.WriteString(frame)
+			} else {
+				if !committed {
+					copyHeaders(w.Header(), resp.Header)
+					w.WriteHeader(resp.StatusCode)
+					committed = true
+					if pending.Len() > 0 {
+						if _, writeErr := io.WriteString(w, pending.String()); writeErr != nil {
+							return true, writeErr
+						}
+						pending.Reset()
+					}
+				}
+				if _, writeErr := io.WriteString(w, frame); writeErr != nil {
+					return committed, writeErr
+				}
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
+				if content {
+					contentDeadline = deadlineFromTimeout(options.StreamIdleTimeout)
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if !committed {
+					copyHeaders(w.Header(), resp.Header)
+					w.WriteHeader(resp.StatusCode)
+					committed = true
+				}
+				return committed, nil
+			}
+			return committed, err
+		}
+	}
+}
+
+func deadlineFromTimeout(timeout time.Duration) time.Time {
+	if timeout <= 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(timeout)
+}
+
+func remaining(deadline time.Time) time.Duration {
+	if deadline.IsZero() {
+		return 0
+	}
+	left := time.Until(deadline)
+	if left <= 0 {
+		return time.Nanosecond
+	}
+	return left
+}
+
+func readSSEFrame(ctx context.Context, reader *bufio.Reader, timeout time.Duration, maxBytes int) (string, error) {
+	type outcome struct {
+		frame string
+		err   error
+	}
+	result := make(chan outcome, 1)
+	go func() {
+		frame, err := readBoundedSSEFrame(reader, maxBytes)
+		result <- outcome{frame: frame, err: err}
+	}()
+	var deadline <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		deadline = timer.C
+	}
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-deadline:
+		return "", fmt.Errorf("proxy: stream content timeout: %w", context.DeadlineExceeded)
+	case got := <-result:
+		return got.frame, got.err
+	}
+}
+
+func readBoundedSSEFrame(reader *bufio.Reader, maxBytes int) (string, error) {
+	var frame strings.Builder
+	continued := false
+	for {
+		line, err := reader.ReadSlice('\n')
+		if frame.Len()+len(line) > maxBytes {
+			return "", errors.New("proxy: SSE frame exceeded limit")
+		}
+		frame.Write(line)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continued = true
+			continue
+		}
+		if !continued && (string(line) == "\n" || string(line) == "\r\n") {
+			return frame.String(), err
+		}
+		if err != nil {
+			return "", err
+		}
+		continued = false
+	}
+}
+
+func isContentFrame(frame string) bool {
+	for line := range strings.SplitSeq(frame, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "data:") && strings.TrimSpace(strings.TrimPrefix(line, "data:")) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func readWithTimeout(ctx context.Context, reader io.Reader, buffer []byte, timeout time.Duration) (int, error) {
+	type outcome struct {
+		n   int
+		err error
+	}
+	result := make(chan outcome, 1)
+	go func() {
+		n, err := reader.Read(buffer)
+		result <- outcome{n: n, err: err}
+	}()
+	if timeout <= 0 {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case got := <-result:
+			return got.n, got.err
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-timer.C:
+		return 0, fmt.Errorf("proxy: first content timeout: %w", context.DeadlineExceeded)
+	case got := <-result:
+		return got.n, got.err
+	}
+}
+
+func forwardedHeaders(source http.Header) http.Header {
+	result := source.Clone()
+	for _, name := range []string{
+		"Authorization", "Proxy-Authorization", "Connection", "Proxy-Connection",
+		"Keep-Alive", "TE", "Trailer", "Transfer-Encoding", "Upgrade",
+	} {
+		result.Del(name)
+	}
+	return result
+}
+
+func copyHeaders(destination, source http.Header) {
+	for key, values := range source {
+		if strings.EqualFold(key, "Connection") || strings.EqualFold(key, "Transfer-Encoding") {
+			continue
+		}
+		for _, value := range values {
+			destination.Add(key, value)
+		}
+	}
+}

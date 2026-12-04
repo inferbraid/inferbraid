@@ -1,0 +1,48 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: inferbraid-operator
+  labels:
+    app.kubernetes.io/name: inferbraid-operator
+    app.kubernetes.io/version: "0.1.0"
+---
+# This Role deliberately grants access only inside its namespace. Install an
+# equivalent Role and RoleBinding in every namespace the Operator may project.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: inferbraid-operator
+  labels:
+    app.kubernetes.io/name: inferbraid-operator
+    app.kubernetes.io/version: "0.1.0"
+rules:
+  - apiGroups: ["inferbraid.com"]
+    resources: ["entries", "modelroutes", "backendpools", "pluginversions", "credentials"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["inferbraid.com"]
+    resources:
+      - "entries/status"
+      - "modelroutes/status"
+      - "backendpools/status"
+      - "pluginversions/status"
+      - "credentials/status"
+    verbs: ["update"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: inferbraid-operator
+  labels:
+    app.kubernetes.io/name: inferbraid-operator
+    app.kubernetes.io/version: "0.1.0"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: inferbraid-operator
+subjects:
+  - kind: ServiceAccount
+    name: inferbraid-operator
+    namespace: inferbraid-system

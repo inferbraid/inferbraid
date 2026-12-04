@@ -1,0 +1,313 @@
+syntax = "proto3";
+
+package inferbraid.admin.v1;
+
+option go_package = "github.com/inferbraid/inferbraid/api/admin/v1;adminv1";
+
+import "google/protobuf/empty.proto";
+
+// Services are category-split so authorization is attached to concrete
+// methods. REST adapters use the paths in openapi.yaml.
+service Credentials {
+  rpc PutCredential(PutCredentialRequest) returns (Credential);
+  rpc GetCredential(GetCredentialRequest) returns (Credential);
+  rpc DeleteCredential(DeleteCredentialRequest) returns (google.protobuf.Empty);
+}
+
+service PluginVersions {
+  rpc PutPluginVersion(PutPluginVersionRequest) returns (PluginVersion);
+  rpc GetPluginVersion(GetPluginVersionRequest) returns (PluginVersion);
+  rpc DeletePluginVersion(DeletePluginVersionRequest) returns (google.protobuf.Empty);
+}
+
+service Pools {
+  rpc PutPool(PutPoolRequest) returns (BackendPool);
+  rpc GetPool(GetPoolRequest) returns (BackendPool);
+  rpc DeletePool(DeletePoolRequest) returns (google.protobuf.Empty);
+}
+
+service Entries {
+  rpc PutEntry(PutEntryRequest) returns (Entry);
+  rpc GetEntry(GetEntryRequest) returns (Entry);
+  rpc DeleteEntry(DeleteEntryRequest) returns (google.protobuf.Empty);
+  rpc PutRoute(PutRouteRequest) returns (ModelRoute);
+  rpc GetRoute(GetRouteRequest) returns (ModelRoute);
+  rpc DeleteRoute(DeleteRouteRequest) returns (google.protobuf.Empty);
+}
+
+service Releases {
+  rpc Preview(PreviewRequest) returns (PreviewResponse);
+  rpc Create(ReleaseRequest) returns (Release);
+  rpc Get(GetReleaseRequest) returns (Release);
+  rpc Revoke(RevocationRequest) returns (Revocation);
+}
+
+service Discovery {
+  rpc ListBindings(ListBindingsRequest) returns (ListBindingsResponse);
+  rpc SetWriter(SetWriterRequest) returns (DiscoveryBinding);
+  rpc ReplaceEndpoints(ReplaceEndpointsRequest) returns (EndpointInventory);
+  rpc ClaimObservation(ClaimObservationRequest) returns (ObservationClaim);
+}
+
+service Operations {
+  rpc CreateWithdrawal(WithdrawalRequest) returns (Withdrawal);
+  rpc GetWithdrawal(GetWithdrawalRequest) returns (Withdrawal);
+  rpc ConfirmIngress(ConfirmWithdrawalRequest) returns (Withdrawal);
+  rpc ConfirmTermination(ConfirmWithdrawalRequest) returns (Withdrawal);
+  rpc GetStatus(google.protobuf.Empty) returns (Status);
+  rpc GetSnapshot(google.protobuf.Empty) returns (Snapshot);
+  rpc Explain(ExplainRequest) returns (ExplainResponse);
+}
+
+message ResourceMeta {
+  string namespace = 1;
+  string name = 2;
+  string uid = 3;
+  string revision = 4;
+  Source source = 5;
+}
+
+message Source {
+  string kind = 1;
+  string external_id = 2;
+  string generation = 3;
+}
+
+message PluginMount {
+  string mount_id = 1;
+  string active = 2;
+  string carrier = 3;
+  bytes config_json = 4;
+  string failure_policy = 5;
+  int64 timeout_millis = 6;
+}
+
+message EntrySpec {
+  string release_group = 1;
+  string listener = 2;
+  string host = 3;
+  string path_prefix = 4;
+  string match_mode = 5;
+  string session_header = 6;
+  PluginMount protocol = 7;
+  optional PluginMount primary_auth = 8;
+  repeated PluginMount auth_pipeline = 9;
+  repeated PluginMount observer_plugins = 10;
+}
+
+message Entry {
+  ResourceMeta meta = 1;
+  EntrySpec spec = 2;
+}
+
+message ModelRouteSpec {
+  string model = 1;
+  string route_key = 2;
+  string operation_id = 3;
+  repeated RouteTarget targets = 4;
+  repeated PluginMount request_admit_pipeline = 5;
+  StagePipeline l1_pipeline = 6;
+  repeated string required_capabilities = 7;
+}
+
+message ModelRoute {
+  ResourceMeta meta = 1;
+  string entry_id = 2;
+  ModelRouteSpec spec = 3;
+}
+
+message RouteTarget {
+  string pool = 1;
+  int32 weight = 2;
+}
+
+message StagePipeline {
+  repeated PluginMount match = 1;
+  repeated PluginMount filter = 2;
+  repeated PluginMount select = 3;
+  repeated PluginMount admit = 4;
+  repeated PluginMount failover = 5;
+  repeated PluginMount score = 6;
+  repeated PluginMount pick = 7;
+  repeated PluginMount post_schedule = 8;
+}
+
+message Endpoint {
+  string id = 1;
+  string generation = 2;
+  string address = 3;
+  bool selectable = 4;
+  string exclusion_code = 5;
+  map<string, string> capabilities = 6;
+}
+
+message DiscoverySpec {
+  string binding_id = 1;
+  string definition_revision = 2;
+  int64 max_staleness_millis = 3;
+}
+
+message BackendPoolSpec {
+  string kind = 1;
+  PluginMount protocol = 2;
+  string upstream_model = 3;
+  string credential_ref = 4;
+  string upstream_auth = 5;
+  map<string, string> capabilities = 6;
+  repeated Endpoint static_endpoints = 7;
+  optional DiscoverySpec discovery = 8;
+  repeated PluginMount metrics_collectors = 9;
+  StagePipeline l2_pipeline = 10;
+}
+
+message BackendPool {
+  ResourceMeta meta = 1;
+  BackendPoolSpec spec = 2;
+}
+
+message PluginVersionSpec {
+  string version = 1;
+  string category = 2;
+  string carrier = 3;
+  string implementation_id = 4;
+  repeated string stages = 5;
+  repeated string required_capabilities = 6;
+  repeated string optional_capabilities = 7;
+  repeated string permissions = 8;
+  string config_schema_version = 9;
+  string carrier_protocol = 10;
+  map<string, string> labels = 11;
+}
+
+message PluginVersion {
+  ResourceMeta meta = 1;
+  PluginVersionSpec spec = 2;
+}
+
+message CredentialWrite {
+  bytes material = 1;
+  map<string, string> metadata = 2;
+}
+
+message CredentialVersion {
+  string version = 1;
+  string status = 2;
+  map<string, string> masked_metadata = 3;
+  reserved 4; // Deleted plaintext field. Never reuse.
+}
+
+message Credential {
+  ResourceMeta meta = 1;
+  repeated CredentialVersion versions = 2;
+}
+
+message ResourceSelection {
+  string namespace = 1;
+  string kind = 2;
+  string name = 3;
+  string revision = 4;
+}
+
+message PreviewRequest {
+  string release_group = 1;
+  string base_revision = 2;
+  repeated ResourceSelection selections = 3;
+}
+
+message PreviewResponse {
+  bytes plan_json = 1;
+  repeated Issue issues = 2;
+}
+
+message ReleaseRequest {
+  string request_id = 1;
+  string release_group = 2;
+  string base_revision = 3;
+  repeated ResourceSelection selections = 4;
+}
+
+message Release {
+  string id = 1;
+  string request_id = 2;
+  string release_group = 3;
+  string base_revision = 4;
+  string candidate_revision = 5;
+  string plan_digest = 6;
+  string state = 7;
+  repeated Issue issues = 8;
+  repeated ReleaseMemberStatus members = 9;
+}
+
+message ReleaseMemberStatus {
+  string instance_id = 1;
+  string session_generation = 2;
+  bool prepared = 3;
+  string applied_revision = 4;
+}
+
+message Issue {
+  string code = 1;
+  string resource = 2;
+  string field_path = 3;
+  string stage = 4;
+  string message = 5;
+}
+
+message PutCredentialRequest {
+  string namespace = 1;
+  string name = 2;
+  string if_match = 3;
+  CredentialWrite credential = 4;
+}
+message GetCredentialRequest { string namespace = 1; string name = 2; }
+message DeleteCredentialRequest { string namespace = 1; string name = 2; string if_match = 3; }
+message PutPluginVersionRequest { string namespace = 1; string name = 2; string version = 3; string if_match = 4; PluginVersionSpec plugin = 5; }
+message GetPluginVersionRequest { string namespace = 1; string name = 2; string version = 3; }
+message DeletePluginVersionRequest { string namespace = 1; string name = 2; string version = 3; string if_match = 4; }
+message PutPoolRequest { string namespace = 1; string name = 2; string if_match = 3; BackendPoolSpec pool = 4; }
+message GetPoolRequest { string namespace = 1; string name = 2; }
+message DeletePoolRequest { string namespace = 1; string name = 2; string if_match = 3; }
+message PutEntryRequest { string namespace = 1; string id = 2; string if_match = 3; EntrySpec entry = 4; }
+message GetEntryRequest { string namespace = 1; string id = 2; }
+message DeleteEntryRequest { string namespace = 1; string id = 2; string if_match = 3; }
+message PutRouteRequest { string namespace = 1; string entry_id = 2; string key = 3; string if_match = 4; ModelRouteSpec route = 5; }
+message GetRouteRequest { string namespace = 1; string entry_id = 2; string key = 3; }
+message DeleteRouteRequest { string namespace = 1; string entry_id = 2; string key = 3; string if_match = 4; }
+message GetReleaseRequest { string id = 1; }
+message RevocationRequest { string request_id = 1; string release_group = 2; string kind = 3; string version_id = 4; bool cancel_in_flight = 5; }
+message Revocation { string id = 1; string watermark = 2; }
+
+message ListBindingsRequest { string namespace = 1; string pool_uid = 2; string pool_name = 3; }
+message ListBindingsResponse { repeated DiscoveryBinding bindings = 1; }
+message DiscoveryBinding { string namespace = 1; string pool_uid = 2; string binding_id = 3; string writer_generation = 4; }
+message SetWriterRequest { string namespace = 1; string binding_id = 2; string pool_uid = 3; string expected_generation = 4; string writer_id = 5; }
+message ReplaceEndpointsRequest { string namespace = 1; string binding_id = 2; string pool_uid = 3; string writer_generation = 4; string inventory_version = 5; repeated Endpoint endpoints = 6; string observation_round_id = 7; }
+message EndpointInventory { string binding_id = 1; string writer_generation = 2; string inventory_version = 3; repeated Endpoint endpoints = 4; }
+message ClaimObservationRequest { string namespace = 1; string binding_id = 2; string pool_uid = 3; string writer_generation = 4; string request_id = 5; }
+message ObservationClaim { string round_id = 1; repeated string refresh_ids = 2; string current_version = 3; }
+
+message WithdrawalRequest {
+  string request_id = 1;
+  string release_group = 2;
+  string instance_id = 3;
+  string admission_generation = 4;
+}
+
+message Withdrawal {
+  string id = 1;
+  string release_group = 2;
+  string instance_id = 3;
+  string state = 4;
+  bool ingress_confirmed = 5;
+  bool data_plane_draining = 6;
+  bool instance_drained = 7;
+  bool termination_confirmed = 8;
+}
+
+message GetWithdrawalRequest { string id = 1; }
+message ConfirmWithdrawalRequest { string id = 1; string request_id = 2; string generation = 3; string evidence = 4; }
+message Status { repeated ReleaseGroupStatus release_groups = 1; }
+message ReleaseGroupStatus { string release_group = 1; string desired_revision = 2; bool converged = 3; }
+message Snapshot { string version = 1; bool redacted = 2; bytes resources_json = 3; reserved 4; }
+message ExplainRequest { string namespace = 1; string entry_id = 2; string path = 3; string model = 4; }
+message ExplainResponse { string revision = 1; bytes trace_json = 2; reserved 3; }

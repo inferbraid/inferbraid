@@ -1,0 +1,431 @@
+// Package adminv1 defines logical Admin API DTOs shared by REST and gRPC
+// adapters. These are declarations for the control plane, not data-plane plans.
+package adminv1
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+)
+
+const (
+	DefaultNamespace    = "default"
+	DefaultReleaseGroup = "default"
+)
+
+// Permission names are stable authorization inputs for all Admin transports.
+const (
+	PermissionCredentialWrite    = "credentials.write"
+	PermissionCredentialRead     = "credentials.read"
+	PermissionCredentialDelete   = "credentials.delete"
+	PermissionPluginWrite        = "plugins.write"
+	PermissionPluginRead         = "plugins.read"
+	PermissionPluginDelete       = "plugins.delete"
+	PermissionPoolWrite          = "pools.write"
+	PermissionPoolRead           = "pools.read"
+	PermissionPoolDelete         = "pools.delete"
+	PermissionDiscoveryRead      = "discovery.read"
+	PermissionDiscoveryWrite     = "discovery.write"
+	PermissionObservationClaim   = "observations.claim"
+	PermissionEntryWrite         = "entries.write"
+	PermissionEntryRead          = "entries.read"
+	PermissionEntryDelete        = "entries.delete"
+	PermissionRouteWrite         = "routes.write"
+	PermissionRouteRead          = "routes.read"
+	PermissionRouteDelete        = "routes.delete"
+	PermissionReleasePreview     = "releases.preview"
+	PermissionReleaseCreate      = "releases.create"
+	PermissionReleaseRead        = "releases.read"
+	PermissionRevocationCreate   = "revocations.create"
+	PermissionWithdrawalCreate   = "withdrawals.create"
+	PermissionWithdrawalRead     = "withdrawals.read"
+	PermissionWithdrawalConfirm  = "withdrawals.confirm"
+	PermissionStatusRead         = "status.read"
+	PermissionSnapshotRead       = "snapshot.read"
+	PermissionDiagnosticsExplain = "diagnostics.explain"
+)
+
+// ResourceMeta identifies a namespaced declaration and its concurrency token.
+type ResourceMeta struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid,omitempty"`
+	Revision  string `json:"revision"`
+	Source    Source `json:"source"`
+}
+
+// Source is server-authenticated declaration provenance.
+type Source struct {
+	Kind       string `json:"kind"`
+	ExternalID string `json:"externalId,omitempty"`
+	Generation string `json:"generation,omitempty"`
+}
+
+// PluginMount is a declaration-time plugin reference. The compiler resolves
+// @builtin aliases to immutable versions before producing a plan.
+type PluginMount struct {
+	MountID       string          `json:"mountId,omitempty"`
+	Active        string          `json:"active"`
+	Carrier       string          `json:"carrier,omitempty"`
+	Config        json.RawMessage `json:"config,omitempty"`
+	FailurePolicy string          `json:"failurePolicy,omitempty"`
+	TimeoutMillis int64           `json:"timeoutMillis,omitempty"`
+}
+
+// Entry is an Admin declaration.
+type Entry struct {
+	Meta ResourceMeta `json:"meta"`
+	Spec EntrySpec    `json:"spec"`
+}
+
+type EntrySpec struct {
+	ReleaseGroup    string        `json:"releaseGroup"`
+	Listener        string        `json:"listener"`
+	Host            string        `json:"host"`
+	PathPrefix      string        `json:"pathPrefix"`
+	MatchMode       string        `json:"matchMode"`
+	SessionHeader   string        `json:"sessionHeader,omitempty"`
+	Protocol        PluginMount   `json:"protocol"`
+	PrimaryAuth     *PluginMount  `json:"primaryAuth,omitempty"`
+	AuthPipeline    []PluginMount `json:"authPipeline,omitempty"`
+	ObserverPlugins []PluginMount `json:"observerPlugins,omitempty"`
+}
+
+// ModelRoute is nested under an Entry in both REST identity and authorization.
+type ModelRoute struct {
+	Meta    ResourceMeta   `json:"meta"`
+	EntryID string         `json:"entryId"`
+	Spec    ModelRouteSpec `json:"spec"`
+}
+
+type ModelRouteSpec struct {
+	Model                string        `json:"model,omitempty"`
+	RouteKey             string        `json:"routeKey,omitempty"`
+	OperationID          string        `json:"operationId"`
+	Targets              []RouteTarget `json:"targets"`
+	RequestAdmitPipeline []PluginMount `json:"requestAdmitPipeline,omitempty"`
+	L1Pipeline           StagePipeline `json:"l1Pipeline"`
+	RequiredCapabilities []string      `json:"requiredCapabilities,omitempty"`
+}
+
+type RouteTarget struct {
+	Pool   string `json:"pool"`
+	Weight int32  `json:"weight"`
+}
+
+type StagePipeline struct {
+	Match        []PluginMount `json:"match,omitempty"`
+	Filter       []PluginMount `json:"filter,omitempty"`
+	Select       []PluginMount `json:"select,omitempty"`
+	Admit        []PluginMount `json:"admit,omitempty"`
+	Failover     []PluginMount `json:"failover,omitempty"`
+	Score        []PluginMount `json:"score,omitempty"`
+	Pick         []PluginMount `json:"pick,omitempty"`
+	PostSchedule []PluginMount `json:"postSchedule,omitempty"`
+}
+
+type BackendPool struct {
+	Meta ResourceMeta    `json:"meta"`
+	Spec BackendPoolSpec `json:"spec"`
+}
+
+type BackendPoolSpec struct {
+	Kind              string            `json:"kind"`
+	Protocol          PluginMount       `json:"protocol"`
+	UpstreamModel     string            `json:"upstreamModel,omitempty"`
+	CredentialRef     string            `json:"credentialRef,omitempty"`
+	UpstreamAuth      string            `json:"upstreamAuth,omitempty"`
+	Capabilities      map[string]string `json:"capabilities,omitempty"`
+	StaticEndpoints   []Endpoint        `json:"staticEndpoints,omitempty"`
+	Discovery         *DiscoverySpec    `json:"discovery,omitempty"`
+	MetricsCollectors []PluginMount     `json:"metricsCollectors,omitempty"`
+	L2Pipeline        StagePipeline     `json:"l2Pipeline"`
+}
+
+type Endpoint struct {
+	ID            string            `json:"id"`
+	Generation    string            `json:"generation"`
+	Address       string            `json:"address"`
+	Selectable    bool              `json:"selectable"`
+	ExclusionCode string            `json:"exclusionCode,omitempty"`
+	Capabilities  map[string]string `json:"capabilities,omitempty"`
+}
+
+type DiscoverySpec struct {
+	BindingID          string `json:"bindingId,omitempty"`
+	DefinitionRevision string `json:"definitionRevision"`
+	MaxStalenessMillis int64  `json:"maxStalenessMillis,omitempty"`
+}
+
+type PluginVersion struct {
+	Meta ResourceMeta      `json:"meta"`
+	Spec PluginVersionSpec `json:"spec"`
+}
+
+type PluginVersionSpec struct {
+	Version              string            `json:"version"`
+	Category             string            `json:"category"`
+	Carrier              string            `json:"carrier"`
+	ImplementationID     string            `json:"implementationId"`
+	Stages               []string          `json:"stages"`
+	RequiredCapabilities []string          `json:"requiredCapabilities,omitempty"`
+	OptionalCapabilities []string          `json:"optionalCapabilities,omitempty"`
+	Permissions          []string          `json:"permissions,omitempty"`
+	ConfigSchemaVersion  string            `json:"configSchemaVersion,omitempty"`
+	CarrierProtocol      string            `json:"carrierProtocol,omitempty"`
+	Labels               map[string]string `json:"labels,omitempty"`
+}
+
+// CredentialWrite carries write-only material. It must never be returned,
+// included in plans, diagnostics, or logs.
+type CredentialWrite struct {
+	Material []byte            `json:"material"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+type Credential struct {
+	Meta     ResourceMeta        `json:"meta"`
+	Versions []CredentialVersion `json:"versions"`
+}
+
+type CredentialVersion struct {
+	Version string            `json:"version"`
+	Status  string            `json:"status"`
+	Masked  map[string]string `json:"maskedMetadata,omitempty"`
+}
+
+type PreviewRequest struct {
+	ReleaseGroup string              `json:"releaseGroup"`
+	BaseRevision string              `json:"baseRevision"`
+	Selections   []ResourceSelection `json:"selections"`
+}
+
+type ResourceSelection struct {
+	Namespace string `json:"namespace"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Revision  string `json:"revision"`
+}
+
+type PreviewResponse struct {
+	Plan   planv1.Plan `json:"plan"`
+	Issues []Issue     `json:"issues"`
+}
+
+type ReleaseRequest struct {
+	RequestID    string              `json:"requestId"`
+	ReleaseGroup string              `json:"releaseGroup"`
+	BaseRevision string              `json:"baseRevision"`
+	Selections   []ResourceSelection `json:"selections"`
+}
+
+type Release struct {
+	ID                string                `json:"id"`
+	RequestID         string                `json:"requestId"`
+	ReleaseGroup      string                `json:"releaseGroup"`
+	BaseRevision      string                `json:"baseRevision"`
+	CandidateRevision string                `json:"candidateRevision"`
+	PlanDigest        string                `json:"planDigest"`
+	State             string                `json:"state"`
+	Issues            []Issue               `json:"issues,omitempty"`
+	Members           []ReleaseMemberStatus `json:"members,omitempty"`
+}
+
+type ReleaseMemberStatus struct {
+	InstanceID        string `json:"instanceId"`
+	SessionGeneration string `json:"sessionGeneration"`
+	Prepared          bool   `json:"prepared"`
+	AppliedRevision   string `json:"appliedRevision,omitempty"`
+}
+
+type Issue struct {
+	Code      string `json:"code"`
+	Resource  string `json:"resource,omitempty"`
+	FieldPath string `json:"fieldPath,omitempty"`
+	Stage     string `json:"stage,omitempty"`
+	Message   string `json:"message"`
+}
+
+type RevocationRequest struct {
+	RequestID      string `json:"requestId"`
+	ReleaseGroup   string `json:"releaseGroup"`
+	Kind           string `json:"kind"`
+	VersionID      string `json:"versionId"`
+	CancelInFlight bool   `json:"cancelInFlight,omitempty"`
+}
+
+type Revocation struct {
+	ID        string `json:"id"`
+	Watermark string `json:"watermark"`
+}
+
+type DiscoveryBinding struct {
+	Namespace        string `json:"namespace"`
+	PoolUID          string `json:"poolUid"`
+	BindingID        string `json:"bindingId"`
+	WriterGeneration string `json:"writerGeneration"`
+}
+
+type SetWriterRequest struct {
+	PoolUID            string `json:"poolUid"`
+	ExpectedGeneration string `json:"expectedGeneration"`
+	WriterID           string `json:"writerId"`
+}
+
+type ReplaceEndpointsRequest struct {
+	PoolUID            string     `json:"poolUid"`
+	WriterGeneration   string     `json:"writerGeneration"`
+	InventoryVersion   string     `json:"inventoryVersion"`
+	Endpoints          []Endpoint `json:"endpoints"`
+	ObservationRoundID string     `json:"observationRoundId,omitempty"`
+}
+
+type EndpointInventory struct {
+	BindingID        string     `json:"bindingId"`
+	WriterGeneration string     `json:"writerGeneration"`
+	InventoryVersion string     `json:"inventoryVersion"`
+	Endpoints        []Endpoint `json:"endpoints"`
+}
+
+type ObservationClaim struct {
+	RoundID        string   `json:"roundId"`
+	RefreshIDs     []string `json:"refreshIds"`
+	CurrentVersion string   `json:"currentVersion"`
+}
+
+type ClaimObservationRequest struct {
+	PoolUID          string `json:"poolUid"`
+	WriterGeneration string `json:"writerGeneration"`
+	RequestID        string `json:"requestId"`
+}
+
+type WithdrawalRequest struct {
+	RequestID           string   `json:"requestId"`
+	ReleaseGroup        string   `json:"releaseGroup"`
+	InstanceID          string   `json:"instanceId"`
+	AdmissionGeneration string   `json:"admissionGeneration"`
+	SessionGeneration   string   `json:"sessionGeneration,omitempty"`
+	IngressCoverage     []string `json:"ingressCoverage,omitempty"`
+	CoverageVersion     string   `json:"coverageVersion,omitempty"`
+}
+
+type Withdrawal struct {
+	ID                   string `json:"id"`
+	ReleaseGroup         string `json:"releaseGroup"`
+	InstanceID           string `json:"instanceId"`
+	State                string `json:"state"`
+	IngressConfirmed     bool   `json:"ingressConfirmed"`
+	DataPlaneDraining    bool   `json:"dataPlaneDraining"`
+	InstanceDrained      bool   `json:"instanceDrained"`
+	TerminationConfirmed bool   `json:"terminationConfirmed"`
+	LosslessComplete     bool   `json:"losslessComplete,omitempty"`
+	ForceCancelCount     int64  `json:"forceCancelCount,omitempty"`
+	CoverageVersion      string `json:"coverageVersion,omitempty"`
+	Evidence             string `json:"evidence,omitempty"`
+}
+
+type Confirmation struct {
+	RequestID          string `json:"requestId"`
+	Generation         string `json:"generation"`
+	Evidence           string `json:"evidence"`
+	IncompleteCoverage bool   `json:"incompleteCoverage,omitempty"`
+}
+
+type Status struct {
+	ReleaseGroups []ReleaseGroupStatus `json:"releaseGroups"`
+}
+
+type ReleaseGroupStatus struct {
+	ReleaseGroup    string `json:"releaseGroup"`
+	DesiredRevision string `json:"desiredRevision"`
+	Converged       bool   `json:"converged"`
+}
+
+type Snapshot struct {
+	Version   string          `json:"version"`
+	Redacted  bool            `json:"redacted"`
+	Resources json.RawMessage `json:"resources"`
+}
+
+type ExplainRequest struct {
+	Namespace string `json:"namespace"`
+	EntryID   string `json:"entryId"`
+	Path      string `json:"path"`
+	Model     string `json:"model,omitempty"`
+}
+
+type ExplainResponse struct {
+	Revision string          `json:"revision"`
+	Trace    json.RawMessage `json:"trace"`
+}
+
+// Error codes are transport-independent and map to the documented status.
+const (
+	ErrorUnauthorized          = "unauthorized"
+	ErrorForbidden             = "forbidden"
+	ErrorInvalidArgument       = "invalid_argument"
+	ErrorConflict              = "conflict"
+	ErrorPreconditionMismatch  = "precondition_mismatch"
+	ErrorDependencyUnsatisfied = "dependency_unsatisfied"
+	ErrorUnavailable           = "unavailable"
+	ErrorNotFound              = "not_found"
+)
+
+type APIError struct {
+	Code      string  `json:"code"`
+	Message   string  `json:"message"`
+	Status    int     `json:"status"`
+	Issues    []Issue `json:"issues,omitempty"`
+	RequestID string  `json:"requestId,omitempty"`
+}
+
+func (e *APIError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("%s (%d): %s", e.Code, e.Status, e.Message)
+}
+
+// IsCode reports whether err is an Admin API error with the stable code.
+func IsCode(err error, code string) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Code == code
+}
+
+// Client is the generated-client boundary. A future generator may implement
+// this interface without changing control-plane consumers.
+type Client interface {
+	PutCredential(ctx context.Context, namespace, name, ifMatch string, in CredentialWrite) (Credential, error)
+	GetCredential(ctx context.Context, namespace, name string) (Credential, error)
+	DeleteCredential(ctx context.Context, namespace, name, ifMatch string) error
+	PutPluginVersion(ctx context.Context, namespace, name, version, ifMatch string, in PluginVersionSpec) (PluginVersion, error)
+	GetPluginVersion(ctx context.Context, namespace, name, version string) (PluginVersion, error)
+	DeletePluginVersion(ctx context.Context, namespace, name, version, ifMatch string) error
+	PutEntry(ctx context.Context, namespace, id, ifMatch string, in EntrySpec) (Entry, error)
+	GetEntry(ctx context.Context, namespace, id string) (Entry, error)
+	DeleteEntry(ctx context.Context, namespace, id, ifMatch string) error
+	PutRoute(ctx context.Context, namespace, entryID, key, ifMatch string, in ModelRouteSpec) (ModelRoute, error)
+	GetRoute(ctx context.Context, namespace, entryID, key string) (ModelRoute, error)
+	DeleteRoute(ctx context.Context, namespace, entryID, key, ifMatch string) error
+	PutPool(ctx context.Context, namespace, name, ifMatch string, in BackendPoolSpec) (BackendPool, error)
+	GetPool(ctx context.Context, namespace, name string) (BackendPool, error)
+	DeletePool(ctx context.Context, namespace, name, ifMatch string) error
+	PreviewRelease(ctx context.Context, in PreviewRequest) (PreviewResponse, error)
+	CreateRelease(ctx context.Context, in ReleaseRequest) (Release, error)
+	GetRelease(ctx context.Context, id string) (Release, error)
+	CreateRevocation(ctx context.Context, in RevocationRequest) (Revocation, error)
+	ListDiscoveryBindings(ctx context.Context, namespace, poolUID, poolName string) ([]DiscoveryBinding, error)
+	SetDiscoveryWriter(ctx context.Context, namespace, bindingID string, in SetWriterRequest) (DiscoveryBinding, error)
+	ReplaceEndpoints(ctx context.Context, namespace, bindingID string, in ReplaceEndpointsRequest) (EndpointInventory, error)
+	ClaimObservation(ctx context.Context, namespace, bindingID string, in ClaimObservationRequest) (ObservationClaim, error)
+	CreateWithdrawal(ctx context.Context, in WithdrawalRequest) (Withdrawal, error)
+	GetWithdrawal(ctx context.Context, id string) (Withdrawal, error)
+	ConfirmIngress(ctx context.Context, id string, in Confirmation) (Withdrawal, error)
+	ConfirmTermination(ctx context.Context, id string, in Confirmation) (Withdrawal, error)
+	GetStatus(ctx context.Context) (Status, error)
+	GetSnapshot(ctx context.Context) (Snapshot, error)
+	Explain(ctx context.Context, in ExplainRequest) (ExplainResponse, error)
+}

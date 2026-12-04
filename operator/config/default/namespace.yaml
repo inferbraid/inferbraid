@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: inferbraid-system
+  labels:
+    app.kubernetes.io/name: inferbraid
+    app.kubernetes.io/version: "0.1.0"

@@ -1,0 +1,13 @@
+version: v2
+lint:
+  use:
+    - STANDARD
+  except:
+    # Existing public APIs intentionally use concise service names and shared
+    # wire messages. These exceptions must be removed through a versioned API
+    # migration rather than by Q-01 changing public schemas.
+    - PACKAGE_DIRECTORY_MATCH
+    - RPC_REQUEST_RESPONSE_UNIQUE
+    - RPC_REQUEST_STANDARD_NAME
+    - RPC_RESPONSE_STANDARD_NAME
+    - SERVICE_SUFFIX

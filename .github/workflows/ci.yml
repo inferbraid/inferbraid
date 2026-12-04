@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+          cache: true
+
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.13.2
+          install-mode: binary
+
+      - name: Run Core and Operator gates
+        run: make ci
+
+      - name: Build reproducible Core artifact
+        run: make artifacts-core VERSION="${GITHUB_SHA}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inferbraid-core-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+          cache: true
+
+      - name: Install pinned API tools
+        env:
+          GOBIN: ${{ runner.temp }}/inferbraid-tools
+        run: |
+          mkdir -p "$GOBIN"
+          go install github.com/bufbuild/buf/cmd/buf@v1.47.2
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+          echo "$GOBIN" >> "$GITHUB_PATH"
+
+      - name: Configure API compatibility baseline
+        if: github.event_name == 'pull_request'
+        run: echo "BUF_BREAKING_AGAINST=.git#branch=origin/${GITHUB_BASE_REF},subdir=api" >> "$GITHUB_ENV"
+
+      - name: Run schema and generation gates
+        run: make check-api

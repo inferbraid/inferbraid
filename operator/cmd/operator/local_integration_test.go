@@ -1,0 +1,331 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+
+	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/operator/adminclient"
+	v1alpha1 "github.com/inferbraid/inferbraid/operator/api/v1alpha1"
+)
+
+func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
+	kubeconfig, binary := os.Getenv("INFERBRAID_TEST_KUBECONFIG"), os.Getenv("INFERBRAID_TEST_CORE_BINARY")
+	if kubeconfig == "" || binary == "" {
+		t.Skip("requires a disposable local envtest kubeconfig and locally built Core binary")
+	}
+	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := url.Parse(cfg.Host)
+	if err != nil || !net.ParseIP(endpoint.Hostname()).IsLoopback() {
+		t.Fatal("only a loopback envtest API server is allowed")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cfg.QPS, cfg.Burst = 50, 100
+	kube, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installLocalCRDs(ctx, t, kube)
+	create := func(group, resource string, value *unstructured.Unstructured) {
+		t.Helper()
+		if _, err := kube.Resource(schema.GroupVersionResource{Group: group, Version: "v1", Resource: resource}).
+			Namespace(value.GetNamespace()).Create(ctx, value, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("create %s: %v", resource, err)
+		}
+	}
+	const namespace = "inferbraid-system"
+	create("", "namespaces", &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": namespace},
+	}})
+	installLocalRBAC(t, namespace, create)
+	operatorConfig := rest.CopyConfig(cfg)
+	operatorConfig.Impersonate = rest.ImpersonationConfig{
+		UserName: "system:serviceaccount:" + namespace + ":inferbraid-operator",
+		Groups:   []string{"system:authenticated", "system:serviceaccounts", "system:serviceaccounts:" + namespace},
+	}
+	operatorKube, err := dynamic.NewForConfig(operatorConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretResource := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	if _, err := operatorKube.Resource(secretResource).Namespace(namespace).List(ctx, metav1.ListOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatalf("Operator must not be able to list Secrets: %v", err)
+	}
+	create("", "secrets", &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": "token", "namespace": namespace},
+		"data":     map[string]any{"value": base64.StdEncoding.EncodeToString([]byte("Bearer fake-old"))},
+	}})
+
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v1/chat/completions" {
+			http.Error(w, "unexpected upstream path", http.StatusBadRequest)
+			return
+		}
+		switch r.Header.Get("Authorization") {
+		case "Bearer fake-old":
+			w.Header().Set("X-Local-Credential", "old")
+		case "Bearer fake-new":
+			w.Header().Set("X-Local-Credential", "new")
+		default:
+			http.Error(w, "unexpected upstream authorization", http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"mock","object":"chat.completion","model":"mock","choices":[]}`)
+	}))
+	defer mock.Close()
+	m := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: namespace} }
+	protocol := adminv1.PluginMount{Active: "openai-chat@builtin"}
+	for _, value := range []struct {
+		resource, kind string
+		object         runtime.Object
+	}{
+		{"entries", "Entry", &v1alpha1.Entry{ObjectMeta: m("chat"), Spec: adminv1.EntrySpec{
+			ReleaseGroup: namespace, Listener: "data", Host: "operator.example.com", PathPrefix: "/", MatchMode: "by_model",
+			Protocol: protocol, PrimaryAuth: &adminv1.PluginMount{
+				Active: "api-key@builtin", Config: []byte(`{"keys":{"caller-test-key":"local-test"}}`),
+			},
+		}}},
+		{"modelroutes", "ModelRoute", &v1alpha1.ModelRoute{ObjectMeta: m("model"), Spec: v1alpha1.ModelRouteSpec{
+			EntryRef: "chat", ModelRouteSpec: adminv1.ModelRouteSpec{
+				Model: "mock", OperationID: "openai.chat", Targets: []adminv1.RouteTarget{{Pool: "mock", Weight: 100}},
+			},
+		}}},
+		{"backendpools", "BackendPool", &v1alpha1.BackendPool{ObjectMeta: m("mock"), Spec: adminv1.BackendPoolSpec{
+			Kind: "self_hosted", Protocol: protocol, CredentialRef: "key", UpstreamModel: "mock",
+			Capabilities:    map[string]string{"operation": "openai.chat"},
+			StaticEndpoints: []adminv1.Endpoint{{ID: "mock", Generation: "one", Address: mock.URL, Selectable: true}},
+		}}},
+		{"pluginversions", "PluginVersion", &v1alpha1.PluginVersion{ObjectMeta: m("unused"), Spec: adminv1.PluginVersionSpec{
+			Version: "v1", Category: "observer", Carrier: "builtin", ImplementationID: "unused", Stages: []string{"Observe"},
+		}}},
+		{"credentials", "Credential", &v1alpha1.Credential{ObjectMeta: m("key"), Spec: v1alpha1.CredentialSpec{
+			SecretRef: v1alpha1.SecretKeyReference{Name: "token", Key: "value"},
+		}}},
+	} {
+		if _, err := kube.Resource(v1alpha1.GroupVersion.WithResource(value.resource)).Namespace(namespace).
+			Create(ctx, declaration(t, value.object, value.kind), metav1.CreateOptions{}); err != nil {
+			t.Fatalf("create %s: %v", value.kind, err)
+		}
+	}
+
+	adminAddr, dataAddr := reserveLoopback(t), reserveLoopback(t)
+	// #nosec G702 -- The integration test explicitly opts in to a locally built Core executable.
+	core := exec.CommandContext(ctx, binary, "serve", "--admin-listen="+adminAddr, "--listen="+dataAddr,
+		"--store=sqlite://"+filepath.Join(t.TempDir(), "local.db"), "--release-group="+namespace, "--allow-loopback")
+	core.Stderr = os.Stderr
+	if err := core.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); _ = core.Wait() }()
+	admin, err := adminclient.New(adminclient.Config{
+		Endpoint: "http://" + adminAddr, BearerToken: "test-token", HTTPClient: &http.Client{Timeout: time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := newController(config{watchNamespace: namespace, releaseGroup: namespace}, operatorKube, admin, 100*time.Millisecond)
+	done := make(chan struct{})
+	go func() { defer close(done); control.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	entry := kube.Resource(v1alpha1.GroupVersion.WithResource("entries")).Namespace(namespace)
+	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		value, _ := entry.Get(ctx, "chat", metav1.GetOptions{})
+		return control.Ready() && conditionMatches(t, value, "Programmed", metav1.ConditionTrue, 1), nil
+	}); err != nil {
+		value, getErr := entry.Get(ctx, "chat", metav1.GetOptions{})
+		view, viewErr := admin.GetReleaseGroup(ctx, namespace)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+adminAddr+"/admin/v1/release-groups/"+namespace+"/status", nil)
+		if err == nil {
+			groupResponse, err := http.DefaultClient.Do(req)
+			if err == nil {
+				defer groupResponse.Body.Close()
+				var snapshot struct {
+					Commits []struct {
+						ID string `json:"releaseId"`
+					} `json:"commitRecords"`
+				}
+				if json.NewDecoder(groupResponse.Body).Decode(&snapshot) == nil && len(snapshot.Commits) > 0 {
+					release, err := admin.GetRelease(ctx, snapshot.Commits[len(snapshot.Commits)-1].ID)
+					t.Logf("current release: %+v (%v)", release, err)
+				}
+			}
+		}
+		var entryStatus any
+		if value != nil {
+			entryStatus = value.Object["status"]
+		}
+		t.Fatalf("entry not programmed: ready=%v status=%v (%v) release group=%+v (%v)",
+			control.Ready(), entryStatus, getErr, view, viewErr)
+	}
+	callGateway := func(ctx context.Context) string {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+dataAddr+"/v1/chat/completions",
+			strings.NewReader(`{"model":"mock","messages":[{"role":"user","content":"hello"}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "operator.example.com"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer caller-test-key")
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+			t.Fatalf("gateway returned %d: %s", response.StatusCode, body)
+		}
+		return response.Header.Get("X-Local-Credential")
+	}
+	if got := callGateway(ctx); got != "old" {
+		t.Fatalf("expected the initial upstream credential, got marker %q", got)
+	}
+	first, err := admin.GetReleaseGroup(ctx, namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := kube.Resource(secretResource).Namespace(namespace)
+	secret, err := secrets.Get(ctx, "token", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(secret.Object, base64.StdEncoding.EncodeToString([]byte("Bearer fake-new")), "data", "value"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		view, err := admin.GetReleaseGroup(ctx, namespace)
+		if err != nil || view.CommittedRevision == "" || view.CommittedRevision == first.CommittedRevision {
+			return false, err
+		}
+		for _, member := range view.Members {
+			if member.State == "Ready" && member.AdmissionRevision == view.CommittedRevision &&
+				member.AppliedRevision == view.CommittedRevision {
+				return callGateway(ctx) == "new", nil
+			}
+		}
+		return false, nil
+	}); err != nil {
+		t.Fatalf("new Secret did not reach the mock upstream: %v", err)
+	}
+}
+
+func installLocalRBAC(t *testing.T, namespace string, create func(group, resource string, value *unstructured.Unstructured)) {
+	t.Helper()
+	file, err := os.Open("../../config/rbac/operator.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	decoder := yaml.NewYAMLOrJSONDecoder(file, 4096)
+	for {
+		value := &unstructured.Unstructured{}
+		err := decoder.Decode(&value.Object)
+		if errors.Is(err, io.EOF) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		value.SetNamespace(namespace)
+		switch value.GetKind() {
+		case "Role":
+			create("rbac.authorization.k8s.io", "roles", value)
+		case "RoleBinding":
+			create("rbac.authorization.k8s.io", "rolebindings", value)
+		case "ServiceAccount":
+			create("", "serviceaccounts", value)
+		default:
+			t.Fatalf("unexpected RBAC resource %q", value.GetKind())
+		}
+	}
+}
+
+func installLocalCRDs(ctx context.Context, t *testing.T, kube dynamic.Interface) {
+	t.Helper()
+	file, err := os.Open("../../config/crd/bases/inferbraid.com_resources.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	crds := kube.Resource(schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"})
+	decoder := yaml.NewYAMLOrJSONDecoder(file, 4096)
+	var names []string
+	for {
+		value := &unstructured.Unstructured{}
+		err := decoder.Decode(&value.Object)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := crds.Create(ctx, value, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("install CRD into disposable API server: %v", err)
+		}
+		names = append(names, value.GetName())
+	}
+	waitFor(t, func() bool {
+		for _, name := range names {
+			value, err := crds.Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return false
+			}
+			conditions, _, _ := unstructured.NestedSlice(value.Object, "status", "conditions")
+			established := false
+			for _, entry := range conditions {
+				condition, ok := entry.(map[string]any)
+				if ok && condition["type"] == "Established" && condition["status"] == "True" {
+					established = true
+				}
+			}
+			if !established {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func reserveLoopback(t *testing.T) string {
+	t.Helper()
+	var config net.ListenConfig
+	listener, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	return listener.Addr().String()
+}

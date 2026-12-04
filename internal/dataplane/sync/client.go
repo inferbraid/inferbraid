@@ -1,0 +1,679 @@
+// Package sync implements the data-plane side of the control-sync lifecycle.
+package sync
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+
+	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
+	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
+)
+
+var (
+	// ErrNotAdmitted prevents request scheduling before ingress authorization.
+	ErrNotAdmitted = errors.New("data plane is not admitted")
+	// ErrNoCurrentPlan indicates that no execution plan can be pinned.
+	ErrNoCurrentPlan = errors.New("data plane has no current plan")
+	// ErrStaleSession indicates that a reply belongs to a replaced control session.
+	ErrStaleSession = errors.New("stale control session")
+	// ErrNegotiation indicates an invalid Hello/HelloAck negotiation result.
+	ErrNegotiation = errors.New("control session negotiation failed")
+	// ErrPlanMismatch indicates that a reply does not match the applied plan.
+	ErrPlanMismatch = errors.New("control message does not match the applied plan")
+	// ErrDraining indicates that instance ingress is being drained.
+	ErrDraining = errors.New("data plane instance is draining")
+)
+
+// WarmupHook prepares one class of immutable plan dependency.
+type WarmupHook func(context.Context, planv1.Plan) error
+
+// WarmupHooks contains the dependency-specific plan warmup operations.
+type WarmupHooks struct {
+	Adapters      WarmupHook
+	Plugins       WarmupHook
+	Credentials   WarmupHook
+	RequiredViews WarmupHook
+}
+
+// Config configures a data-plane control-sync client.
+type Config struct {
+	InstanceID      string
+	SyncVersions    []string
+	PlanVersions    []string
+	Capabilities    []string
+	BuiltinVersions []syncv1.ImplementationVersion
+	Holder          *plan.Holder
+	Warmup          WarmupHooks
+	PrepareRuntime  func(context.Context, planv1.Plan) (PreparedRuntime, error)
+}
+
+// PreparedRuntime owns the dependencies warmed for one candidate. Activate
+// transfers their ownership to the published plan; Discard abandons a candidate.
+type PreparedRuntime interface {
+	Activate() (value any, reclaim func(), err error)
+	Discard()
+}
+
+// Client owns the applied plan, admission gate, and one current control session.
+type Client struct {
+	instanceID      string
+	syncVersions    []string
+	planVersions    []string
+	capabilities    []string
+	builtinVersions []syncv1.ImplementationVersion
+	holder          *plan.Holder
+	warmup          WarmupHooks
+	prepareRuntime  func(context.Context, planv1.Plan) (PreparedRuntime, error)
+
+	transition sync.Mutex
+	mu         sync.Mutex
+
+	nextSession         uint64
+	currentSession      uint64
+	closed              bool
+	releaseGroup        string
+	sessionGeneration   string
+	prepareSequence     uint64
+	staged              *stagedPlan
+	activated           map[string]string
+	admitted            bool
+	admissionGeneration string
+	draining            *instanceDrain
+	pendingDrained      []plan.Identity
+	pendingInstances    []string
+	demoRequests        int
+}
+
+type stagedPlan struct {
+	command  syncv1.Prepare
+	plan     planv1.Plan
+	sequence uint64
+	runtime  PreparedRuntime
+}
+
+type instanceDrain struct {
+	withdrawalID string
+}
+
+// Session is a handle bound to one local control connection attempt.
+type Session struct {
+	client *Client
+	id     uint64
+}
+
+// NewClient creates a data-plane sync client.
+func NewClient(cfg Config) (*Client, error) {
+	if cfg.InstanceID == "" {
+		return nil, fmt.Errorf("dataplane sync: instance ID is required")
+	}
+	if len(cfg.SyncVersions) == 0 {
+		return nil, fmt.Errorf("dataplane sync: at least one sync version is required")
+	}
+	if len(cfg.PlanVersions) == 0 {
+		return nil, fmt.Errorf("dataplane sync: at least one plan version is required")
+	}
+	holder := cfg.Holder
+	if holder == nil {
+		holder = &plan.Holder{}
+	}
+	client := &Client{
+		instanceID:      cfg.InstanceID,
+		syncVersions:    append([]string(nil), cfg.SyncVersions...),
+		planVersions:    append([]string(nil), cfg.PlanVersions...),
+		capabilities:    append([]string(nil), cfg.Capabilities...),
+		builtinVersions: append([]syncv1.ImplementationVersion(nil), cfg.BuiltinVersions...),
+		holder:          holder,
+		warmup:          cfg.Warmup,
+		prepareRuntime:  cfg.PrepareRuntime,
+		activated:       make(map[string]string),
+	}
+	holder.AddReclaimHook(client.planReclaimed)
+	holder.AddIdleHook(client.pinsIdle)
+	return client, nil
+}
+
+// BeginSession replaces the prior control connection. It preserves the applied
+// plan and an already-live instance's admission state.
+func (c *Client) BeginSession() *Session {
+	c.transition.Lock()
+	defer c.transition.Unlock()
+	c.mu.Lock()
+	c.nextSession++
+	c.currentSession = c.nextSession
+	c.releaseGroup = ""
+	c.sessionGeneration = ""
+	previous := c.staged
+	c.staged = nil
+	c.prepareSequence++
+	session := &Session{client: c, id: c.currentSession}
+	c.mu.Unlock()
+	previous.discard()
+	return session
+}
+
+// Hello returns the negotiation inputs for this session.
+func (s *Session) Hello() syncv1.Hello {
+	if s == nil || s.client == nil {
+		return syncv1.Hello{}
+	}
+	applied, _ := s.client.holder.Load()
+	return syncv1.Hello{
+		InstanceID:      s.client.instanceID,
+		AppliedRevision: applied.Revision,
+		SyncVersions:    append([]string(nil), s.client.syncVersions...),
+		PlanVersions:    append([]string(nil), s.client.planVersions...),
+		Capabilities:    append([]string(nil), s.client.capabilities...),
+		BuiltinVersions: append([]syncv1.ImplementationVersion(nil), s.client.builtinVersions...),
+	}
+}
+
+// AcceptHello validates HelloAck and establishes the authoritative session generation.
+func (s *Session) AcceptHello(ack syncv1.HelloAck) error {
+	if s == nil || s.client == nil {
+		return ErrStaleSession
+	}
+	c := s.client
+	c.transition.Lock()
+	defer c.transition.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.currentSession != s.id {
+		return ErrStaleSession
+	}
+	if ack.ReleaseGroup == "" || ack.SessionGeneration == "" ||
+		!contains(c.syncVersions, ack.SelectedSyncVersion) {
+		return ErrNegotiation
+	}
+	if current, ok := c.holder.Load(); ok &&
+		current.ReleaseGroup != "" && current.ReleaseGroup != ack.ReleaseGroup {
+		return fmt.Errorf("%w: release group changed from %q to %q",
+			ErrNegotiation, current.ReleaseGroup, ack.ReleaseGroup)
+	}
+	c.releaseGroup = ack.ReleaseGroup
+	c.sessionGeneration = ack.SessionGeneration
+	return nil
+}
+
+// Prepare validates and warms a full candidate plan without changing request traffic.
+func (s *Session) Prepare(
+	ctx context.Context,
+	command syncv1.Prepare,
+	candidate planv1.Plan,
+) syncv1.ControlMessage {
+	if s == nil || s.client == nil {
+		return nack(command.ReleaseID, "prepare", "stale_session")
+	}
+	return s.prepare(ctx, command, candidate, false)
+}
+
+// PrepareCommitted warms a committed plan when an Activate arrives without a
+// local prepared candidate (for example after startup or reconnection).
+func (s *Session) PrepareCommitted(ctx context.Context, command syncv1.Activate, candidate planv1.Plan) syncv1.ControlMessage {
+	if s == nil || s.client == nil {
+		return nack(command.ReleaseID, "prepare", "stale_session")
+	}
+	return s.prepare(ctx, syncv1.Prepare{
+		ReleaseID: command.ReleaseID, ReleaseGroup: command.ReleaseGroup,
+		CandidateRevision: command.Revision, PlanDigest: command.PlanDigest,
+		SessionGeneration: command.SessionGeneration,
+	}, candidate, true)
+}
+
+func (s *Session) prepare(ctx context.Context, command syncv1.Prepare, candidate planv1.Plan, committed bool) syncv1.ControlMessage {
+	c := s.client
+	c.mu.Lock()
+	reason := c.validateCommandLocked(s.id, command.ReleaseGroup, command.SessionGeneration)
+	if reason == "" && command.ReleaseID == "" {
+		reason = "missing_release_id"
+	}
+	if reason == "" && !committed && c.admitted && command.AdmissionGeneration != c.admissionGeneration {
+		reason = "stale_admission"
+	}
+	if reason != "" {
+		c.mu.Unlock()
+		return nack(command.ReleaseID, "prepare", reason)
+	}
+	if c.staged != nil && samePrepare(c.staged.command, command) {
+		prepared := preparedFrom(command)
+		c.mu.Unlock()
+		return syncv1.ControlMessage{Prepared: &prepared}
+	}
+	c.prepareSequence++
+	sequence := c.prepareSequence
+	c.mu.Unlock()
+
+	validated, reason := c.validatePlan(command, candidate)
+	if reason != "" {
+		return nack(command.ReleaseID, "prepare", reason)
+	}
+	for _, step := range []struct {
+		name string
+		hook WarmupHook
+	}{
+		{name: "adapters", hook: c.warmup.Adapters},
+		{name: "plugins", hook: c.warmup.Plugins},
+		{name: "credentials", hook: c.warmup.Credentials},
+		{name: "required_views", hook: c.warmup.RequiredViews},
+	} {
+		if err := ctx.Err(); err != nil {
+			return nack(command.ReleaseID, "prepare", "warmup_canceled")
+		}
+		if step.hook == nil {
+			continue
+		}
+		if err := step.hook(ctx, plan.Clone(validated)); err != nil {
+			return nack(command.ReleaseID, "prepare",
+				fmt.Sprintf("warmup_%s: %v", step.name, err))
+		}
+	}
+
+	next := &stagedPlan{command: command, plan: validated, sequence: sequence}
+	if c.prepareRuntime != nil {
+		runtime, err := c.prepareRuntime(ctx, plan.Clone(validated))
+		if err != nil {
+			return nack(command.ReleaseID, "prepare", fmt.Sprintf("warmup_runtime: %v", err))
+		}
+		next.runtime = runtime
+	}
+	// On success, discard the previous candidate; otherwise discard this one.
+	discard := next
+	defer func() { discard.discard() }()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if reason := c.validateCommandLocked(s.id, command.ReleaseGroup, command.SessionGeneration); reason != "" {
+		return nack(command.ReleaseID, "prepare", reason)
+	}
+	if sequence != c.prepareSequence {
+		return nack(command.ReleaseID, "prepare", "superseded_prepare")
+	}
+	if digest, exists := c.activated[validated.Revision]; exists {
+		current, _ := c.holder.Load()
+		if current.Revision != validated.Revision || digest != validated.Digest {
+			return nack(command.ReleaseID, "prepare", "non_regressing_revision")
+		}
+	}
+	discard = c.staged
+	c.staged = next
+	prepared := preparedFrom(command)
+	return syncv1.ControlMessage{Prepared: &prepared}
+}
+
+func (s *stagedPlan) discard() {
+	if s != nil && s.runtime != nil {
+		s.runtime.Discard()
+	}
+}
+
+// Activate atomically switches new request pins to the latest prepared plan.
+// The command is trusted as the control plane's committed-plan notification.
+func (s *Session) Activate(command syncv1.Activate) []syncv1.ControlMessage {
+	if s == nil || s.client == nil {
+		return []syncv1.ControlMessage{nack("", "activate", "stale_session")}
+	}
+	c := s.client
+	c.transition.Lock()
+	defer c.transition.Unlock()
+
+	c.mu.Lock()
+	reason := c.validateCommandLocked(s.id, command.ReleaseGroup, command.SessionGeneration)
+	if reason != "" {
+		c.mu.Unlock()
+		return []syncv1.ControlMessage{nack(command.ReleaseID, "activate", reason)}
+	}
+	current, hasCurrent := c.holder.Load()
+	if hasCurrent && current.Revision == command.Revision && current.Digest == command.PlanDigest {
+		output := c.appliedMessagesLocked(command)
+		c.mu.Unlock()
+		return output
+	}
+	if c.staged == nil ||
+		c.staged.command.ReleaseID != command.ReleaseID ||
+		c.staged.command.ReleaseGroup != command.ReleaseGroup ||
+		c.staged.plan.Revision != command.Revision ||
+		c.staged.plan.Digest != command.PlanDigest {
+		c.mu.Unlock()
+		return []syncv1.ControlMessage{nack(command.ReleaseID, "activate", "candidate_not_prepared")}
+	}
+	if digest, exists := c.activated[command.Revision]; exists &&
+		(!hasCurrent || current.Revision != command.Revision || digest != command.PlanDigest) {
+		c.mu.Unlock()
+		return []syncv1.ControlMessage{nack(command.ReleaseID, "activate", "non_regressing_revision")}
+	}
+	staged := c.staged
+	next := staged.plan
+	c.staged = nil
+	c.mu.Unlock()
+
+	var value any
+	var closeRuntime func()
+	if staged.runtime != nil {
+		var err error
+		value, closeRuntime, err = staged.runtime.Activate()
+		if err != nil {
+			staged.discard()
+			return []syncv1.ControlMessage{nack(command.ReleaseID, "activate", fmt.Sprintf("runtime_activation: %v", err))}
+		}
+	}
+	c.holder.StoreRuntime(next, value, closeRuntime)
+
+	c.mu.Lock()
+	c.activated[next.Revision] = next.Digest
+	output := c.appliedMessagesLocked(command)
+	c.mu.Unlock()
+	return output
+}
+
+// GrantAdmission opens ingress only for the current session and applied plan.
+func (s *Session) GrantAdmission(grant syncv1.AdmissionGranted) error {
+	if s == nil || s.client == nil {
+		return ErrStaleSession
+	}
+	c := s.client
+	c.transition.Lock()
+	defer c.transition.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.currentSession != s.id ||
+		c.sessionGeneration == "" ||
+		grant.SessionGeneration != c.sessionGeneration {
+		return ErrStaleSession
+	}
+	if c.draining != nil {
+		return ErrDraining
+	}
+	current, ok := c.holder.Load()
+	if !ok ||
+		grant.AdmissionGeneration == "" ||
+		grant.Revision != current.Revision ||
+		grant.PlanDigest != current.Digest {
+		return ErrPlanMismatch
+	}
+	c.admissionGeneration = grant.AdmissionGeneration
+	c.admitted = true
+	return nil
+}
+
+// Drain stops new request admission and reports instance drain separately from
+// retired-plan reclamation.
+func (s *Session) Drain(command syncv1.Drain) []syncv1.ControlMessage {
+	if s == nil || s.client == nil {
+		return []syncv1.ControlMessage{nack("", "drain", "stale_session")}
+	}
+	c := s.client
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if reason := c.validateCommandLocked(s.id, c.releaseGroup, command.SessionGeneration); reason != "" {
+		return []syncv1.ControlMessage{nack("", "drain", reason)}
+	}
+	if command.InstanceID != c.instanceID ||
+		command.WithdrawalID == "" ||
+		command.AdmissionGeneration == "" ||
+		command.AdmissionGeneration != c.admissionGeneration {
+		return []syncv1.ControlMessage{nack("", "drain", "drain_identity_mismatch")}
+	}
+	if c.draining != nil && c.draining.withdrawalID != command.WithdrawalID {
+		return []syncv1.ControlMessage{nack("", "drain", "withdrawal_mismatch")}
+	}
+	c.admitted = false
+	c.draining = &instanceDrain{withdrawalID: command.WithdrawalID}
+	output := []syncv1.ControlMessage{{Draining: &syncv1.Draining{
+		WithdrawalID:      command.WithdrawalID,
+		SessionGeneration: c.sessionGeneration,
+	}}}
+	if c.holder.ActivePins() == 0 && c.demoRequests == 0 {
+		output = append(output, syncv1.ControlMessage{InstanceDrained: &syncv1.InstanceDrained{
+			WithdrawalID:      command.WithdrawalID,
+			SessionGeneration: c.sessionGeneration,
+		}})
+	}
+	return output
+}
+
+// IsAdmitted reports whether the instance may accept a new logical request.
+func (c *Client) IsAdmitted() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.admitted && c.draining == nil
+}
+
+// NeedsAdmission distinguishes an unadmitted instance from a withdrawn one.
+func (c *Client) NeedsAdmission() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && !c.admitted && c.draining == nil
+}
+
+// CurrentPlan returns an isolated copy of the applied plan.
+func (c *Client) CurrentPlan() (planv1.Plan, bool) {
+	if c == nil {
+		return planv1.Plan{}, false
+	}
+	return c.holder.Load()
+}
+
+// PinForRequest verifies ingress authorization and pins the current plan.
+func (c *Client) PinForRequest() (*plan.PinnedPlan, error) {
+	pinned, _, err := c.PinHTTP(false)
+	return pinned, err
+}
+
+// PinHTTP combines the admission check and request accounting. A demo may
+// accept requests only before the first configured plan is applied.
+func (c *Client) PinHTTP(allowDemo bool) (*plan.PinnedPlan, func(), error) {
+	if c == nil {
+		return nil, nil, ErrNotAdmitted
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.draining != nil {
+		return nil, nil, ErrNotAdmitted
+	}
+	if !c.admitted {
+		if _, applied := c.holder.Load(); allowDemo && !applied {
+			c.demoRequests++
+			var once sync.Once
+			return nil, func() { once.Do(c.releaseDemo) }, nil
+		}
+		return nil, nil, ErrNotAdmitted
+	}
+	pinned, ok := c.holder.PinForRequest()
+	if !ok {
+		return nil, nil, ErrNoCurrentPlan
+	}
+	return pinned, pinned.Release, nil
+}
+
+// Close stops admission and releases owned dependencies after existing pins.
+func (c *Client) Close() {
+	c.transition.Lock()
+	defer c.transition.Unlock()
+	c.mu.Lock()
+	c.closed = true
+	c.admitted = false
+	staged := c.staged
+	c.staged = nil
+	c.mu.Unlock()
+	staged.discard()
+	c.holder.Clear()
+}
+
+func (c *Client) releaseDemo() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.demoRequests--
+	c.recordIdleLocked()
+}
+
+// DrainReports returns asynchronous Drained and InstanceDrained reports ready
+// for the current established session.
+func (c *Client) DrainReports() []syncv1.ControlMessage {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sessionGeneration == "" {
+		return nil
+	}
+	output := make([]syncv1.ControlMessage, 0,
+		len(c.pendingDrained)+len(c.pendingInstances))
+	for _, identity := range c.pendingDrained {
+		output = append(output, syncv1.ControlMessage{Drained: &syncv1.Drained{
+			ReleaseGroup:      identity.ReleaseGroup,
+			Revision:          identity.Revision,
+			PlanDigest:        identity.Digest,
+			SessionGeneration: c.sessionGeneration,
+		}})
+	}
+	for _, withdrawalID := range c.pendingInstances {
+		output = append(output, syncv1.ControlMessage{InstanceDrained: &syncv1.InstanceDrained{
+			WithdrawalID:      withdrawalID,
+			SessionGeneration: c.sessionGeneration,
+		}})
+	}
+	c.pendingDrained = nil
+	c.pendingInstances = nil
+	return output
+}
+
+// RetryRetiredReports preserves plan reclamation reports after a failed exchange.
+// Instance drain is driven separately by replay of the durable Drain command.
+func (c *Client) RetryRetiredReports(messages []syncv1.ControlMessage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, message := range messages {
+		if report := message.Drained; report != nil {
+			c.pendingDrained = append(c.pendingDrained, plan.Identity{
+				ReleaseGroup: report.ReleaseGroup, Revision: report.Revision, Digest: report.PlanDigest,
+			})
+		}
+	}
+}
+
+func (c *Client) validatePlan(
+	command syncv1.Prepare,
+	candidate planv1.Plan,
+) (validated planv1.Plan, reason string) {
+	candidate = plan.Clone(candidate)
+	if candidate.SchemaVersion == "" || !contains(c.planVersions, candidate.SchemaVersion) {
+		return planv1.Plan{}, "unsupported_plan_version"
+	}
+	if candidate.ReleaseGroup == "" ||
+		candidate.ReleaseGroup != command.ReleaseGroup ||
+		candidate.Revision == "" ||
+		candidate.Revision != command.CandidateRevision {
+		return planv1.Plan{}, "plan_identity_mismatch"
+	}
+	if candidate.Digest == "" || candidate.Digest != command.PlanDigest {
+		return planv1.Plan{}, "plan_digest_mismatch"
+	}
+	computed, err := candidate.ComputeDigest()
+	if err != nil || computed != candidate.Digest {
+		return planv1.Plan{}, "plan_digest_mismatch"
+	}
+	for _, requirement := range candidate.RequiredCapabilities {
+		if requirement.Name == "" || !supportsCapability(c.capabilities, requirement) {
+			return planv1.Plan{}, "required_capability_missing"
+		}
+	}
+	return candidate, ""
+}
+
+func (c *Client) validateCommandLocked(sessionID uint64, group, generation string) string {
+	if c.closed || c.currentSession != sessionID ||
+		c.sessionGeneration == "" ||
+		generation != c.sessionGeneration {
+		return "stale_session"
+	}
+	if group == "" || group != c.releaseGroup {
+		return "release_group_mismatch"
+	}
+	return ""
+}
+
+func (c *Client) appliedMessagesLocked(command syncv1.Activate) []syncv1.ControlMessage {
+	output := []syncv1.ControlMessage{{Applied: &syncv1.Applied{
+		ReleaseID:         command.ReleaseID,
+		ReleaseGroup:      command.ReleaseGroup,
+		Revision:          command.Revision,
+		PlanDigest:        command.PlanDigest,
+		SessionGeneration: c.sessionGeneration,
+	}}}
+	if !c.admitted && c.draining == nil {
+		output = append(output, syncv1.ControlMessage{RequestAdmission: &syncv1.RequestAdmission{
+			ReleaseID:         command.ReleaseID,
+			ReleaseGroup:      command.ReleaseGroup,
+			Revision:          command.Revision,
+			PlanDigest:        command.PlanDigest,
+			SessionGeneration: c.sessionGeneration,
+		}})
+	}
+	return output
+}
+
+func (c *Client) planReclaimed(identity plan.Identity) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pendingDrained = append(c.pendingDrained, identity)
+}
+
+func (c *Client) pinsIdle() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.recordIdleLocked()
+}
+
+func (c *Client) recordIdleLocked() {
+	if c.draining == nil || c.holder.ActivePins() != 0 || c.demoRequests != 0 {
+		return
+	}
+	if !slices.Contains(c.pendingInstances, c.draining.withdrawalID) {
+		c.pendingInstances = append(c.pendingInstances, c.draining.withdrawalID)
+	}
+}
+
+func preparedFrom(command syncv1.Prepare) syncv1.Prepared {
+	return syncv1.Prepared{
+		ReleaseID:           command.ReleaseID,
+		CandidateRevision:   command.CandidateRevision,
+		PlanDigest:          command.PlanDigest,
+		AdmissionGeneration: command.AdmissionGeneration,
+		SessionGeneration:   command.SessionGeneration,
+	}
+}
+
+func samePrepare(left, right syncv1.Prepare) bool {
+	return left.ReleaseID == right.ReleaseID &&
+		left.ReleaseGroup == right.ReleaseGroup &&
+		left.CandidateRevision == right.CandidateRevision &&
+		left.PlanDigest == right.PlanDigest &&
+		left.AdmissionGeneration == right.AdmissionGeneration &&
+		left.SessionGeneration == right.SessionGeneration
+}
+
+func nack(releaseID, stage, reason string) syncv1.ControlMessage {
+	return syncv1.ControlMessage{Nack: &syncv1.Nack{
+		ReleaseID: releaseID,
+		Stage:     stage,
+		Reason:    reason,
+	}}
+}
+
+func supportsCapability(available []string, requirement planv1.CapabilityRequirement) bool {
+	token := requirement.Name
+	if requirement.Version != "" {
+		token += "@" + requirement.Version
+	}
+	return contains(available, token)
+}
+
+func contains(values []string, target string) bool {
+	return slices.Contains(values, target)
+}

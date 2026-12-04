@@ -1,0 +1,74 @@
+{
+  "namespace": "default",
+  "releaseGroup": "local",
+  "entry": {
+    "id": "chat",
+    "listener": "data",
+    "host": "chat.example.test",
+    "pathPrefix": "/",
+    "matchMode": "by_model",
+    "protocol": "openai-chat@builtin",
+    "primaryAuth": "api-key@builtin"
+  },
+  "routes": [
+    {
+      "revision": "decl-route-1",
+      "model": "mock-gpt",
+      "operationId": "openai.chat",
+      "targets": [
+        {"pool": "pool-a", "weight": 100},
+        {"pool": "pool-b", "weight": 0}
+      ]
+    },
+    {
+      "revision": "decl-route-2",
+      "model": "mock-gpt",
+      "operationId": "openai.chat",
+      "targets": [
+        {"pool": "pool-a", "weight": 0},
+        {"pool": "pool-b", "weight": 100}
+      ]
+    }
+  ],
+  "pools": [
+    {
+      "id": "pool-a",
+      "uid": "pool-uid-a",
+      "kind": "self_hosted",
+      "upstreamModel": "mock-a",
+      "credentialRef": "mock-key",
+      "capabilities": {"operation": "openai.chat", "streaming": "true"},
+      "staticEndpoints": [
+        {
+          "id": "a-healthy",
+          "generation": "gen-a1",
+          "address": "http://192.0.2.10:8000",
+          "selectable": true
+        },
+        {
+          "id": "a-disabled",
+          "generation": "gen-a2",
+          "address": "http://192.0.2.11:8000",
+          "selectable": false,
+          "exclusionCode": "disabled_by_declaration"
+        }
+      ]
+    },
+    {
+      "id": "pool-b",
+      "uid": "pool-uid-b",
+      "kind": "self_hosted",
+      "upstreamModel": "mock-b",
+      "upstreamAuth": "none",
+      "capabilities": {"operation": "openai.chat", "streaming": "true"},
+      "staticEndpoints": [
+        {
+          "id": "b-healthy",
+          "generation": "gen-b1",
+          "address": "http://192.0.2.20:8000",
+          "selectable": true
+        }
+      ]
+    }
+  ]
+}

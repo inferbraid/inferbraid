@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbraid-control-plane
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: inferbraid-control-plane
+  template:
+    metadata:
+      labels:
+        app: inferbraid-control-plane
+    spec:
+      containers:
+        - name: inferbraid
+          image: registry.example.com/inferbraid/core:dev
+          args:
+            - serve
+            - --mode=cp
+            - --service-id=$(POD_NAME)
+            - --release-group=production
+            - --store=$(STORE_DSN)
+            - --admin-listen=:9090
+            - --control-listen=:9091
+            - --tls-cert=/var/run/inferbraid/tls/tls.crt
+            - --tls-key=/var/run/inferbraid/tls/tls.key
+            - --tls-ca=/var/run/inferbraid/trust/ca.crt
+            - --wrapping-key-file=/var/run/inferbraid/wrapping/key
+            - --admin-token=$(ADMIN_TOKEN)
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: STORE_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbraid-control-store
+                  key: dsn
+            - name: ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbraid-admin
+                  key: token
+          ports:
+            - name: admin
+              containerPort: 9090
+            - name: control
+              containerPort: 9091
+          volumeMounts:
+            - name: tls
+              mountPath: /var/run/inferbraid/tls
+              readOnly: true
+            - name: trust
+              mountPath: /var/run/inferbraid/trust
+              readOnly: true
+            - name: wrapping
+              mountPath: /var/run/inferbraid/wrapping
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: inferbraid-control-tls
+        - name: trust
+          configMap:
+            name: inferbraid-runtime-trust
+        - name: wrapping
+          secret:
+            secretName: inferbraid-wrapping-key
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbraid-control-plane
+spec:
+  selector:
+    app: inferbraid-control-plane
+  ports:
+    - name: admin
+      port: 9090
+      targetPort: admin
+    - name: control
+      port: 9091
+      targetPort: control

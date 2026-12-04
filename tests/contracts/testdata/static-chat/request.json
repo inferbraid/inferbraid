@@ -1,0 +1,11 @@
+{
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "host": "chat.example.test",
+  "headers": {"authorization": "Bearer example-test-key"},
+  "body": {
+    "model": "mock-gpt",
+    "stream": true,
+    "messages": [{"role": "user", "content": "hello"}]
+  }
+}

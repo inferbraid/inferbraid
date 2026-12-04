@@ -1,0 +1,40 @@
+[
+  {
+    "name": "old-client-new-server",
+    "wire": {
+      "hello": {
+        "instanceId": "dp-old",
+        "appliedRevision": "revision-1",
+        "syncVersions": ["sync/v1"],
+        "planVersions": ["plan/v1"],
+        "capabilities": ["chat.v1"]
+      }
+    },
+    "expect": "accepted with absent optional stream cursors and builtin versions"
+  },
+  {
+    "name": "allowed-models-absent",
+    "wire": {"subject": {"id": "caller", "authDomain": "test"}},
+    "expect": "no additional model restriction"
+  },
+  {
+    "name": "allowed-models-empty",
+    "wire": {"subject": {"id": "caller", "authDomain": "test"}, "allowedModels": {"models": []}},
+    "expect": "grant no models"
+  },
+  {
+    "name": "usage-zero",
+    "wire": {"availability": "reported", "inputTokens": 0},
+    "expect": "reported zero input tokens"
+  },
+  {
+    "name": "usage-missing",
+    "wire": {"availability": "missing"},
+    "expect": "input token count was not reported"
+  },
+  {
+    "name": "unknown-optional-capability",
+    "wire": {"optionalCapabilities": ["example.optional.future"]},
+    "expect": "prepare succeeds and reports unsupported optional capability"
+  }
+]

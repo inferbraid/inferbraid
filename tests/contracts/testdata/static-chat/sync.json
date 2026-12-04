@@ -1,0 +1,43 @@
+{
+  "control": [
+    {"hello": {"instanceId": "dp-1", "appliedRevision": "", "syncVersions": ["sync/v1"], "planVersions": ["plan/v1"], "capabilities": ["chat.v1", "static-endpoints"]}},
+    {"helloAck": {"releaseGroup": "local", "selectedSyncVersion": "sync/v1", "sessionGeneration": "session-1"}},
+    {"prepare": {"releaseId": "release-1", "releaseGroup": "local", "candidateRevision": "revision-1", "planDigest": "sha256:9886b8b8733b21f19a88ae31b051abe8e7d49f5846129a1a2265cd64d2de58b9", "admissionGeneration": "", "sessionGeneration": "session-1"}},
+    {"prepared": {"releaseId": "release-1", "candidateRevision": "revision-1", "planDigest": "sha256:9886b8b8733b21f19a88ae31b051abe8e7d49f5846129a1a2265cd64d2de58b9", "admissionGeneration": "", "sessionGeneration": "session-1"}},
+    {"activate": {"releaseId": "release-1", "releaseGroup": "local", "revision": "revision-1", "planDigest": "sha256:9886b8b8733b21f19a88ae31b051abe8e7d49f5846129a1a2265cd64d2de58b9", "sessionGeneration": "session-1"}},
+    {"applied": {"releaseId": "release-1", "releaseGroup": "local", "revision": "revision-1", "planDigest": "sha256:9886b8b8733b21f19a88ae31b051abe8e7d49f5846129a1a2265cd64d2de58b9", "sessionGeneration": "session-1"}},
+    {"requestAdmission": {"releaseId": "release-1", "releaseGroup": "local", "revision": "revision-1", "planDigest": "sha256:9886b8b8733b21f19a88ae31b051abe8e7d49f5846129a1a2265cd64d2de58b9", "sessionGeneration": "session-1"}},
+    {"admissionGranted": {"admissionGeneration": "admission-1", "revision": "revision-1", "planDigest": "sha256:9886b8b8733b21f19a88ae31b051abe8e7d49f5846129a1a2265cd64d2de58b9", "sessionGeneration": "session-1"}},
+    {"refresh": {"refreshId": "refresh-1", "scope": {"kind": "endpoints", "poolUid": "pool-uid-a", "bindingId": "binding-a"}, "version": "inventory-1", "sessionGeneration": "session-1"}},
+    {"refreshResult": {"refreshId": "refresh-1", "scope": {"kind": "endpoints", "poolUid": "pool-uid-a", "bindingId": "binding-a"}, "version": "inventory-1", "digest": "sha256:inventory", "sessionGeneration": "session-1"}},
+    {"drain": {"withdrawalId": "withdrawal-1", "instanceId": "dp-1", "admissionGeneration": "admission-1", "sessionGeneration": "session-1"}},
+    {"draining": {"withdrawalId": "withdrawal-1", "sessionGeneration": "session-1"}},
+    {"instanceDrained": {"withdrawalId": "withdrawal-1", "sessionGeneration": "session-1"}},
+    {"drained": {"releaseGroup": "local", "revision": "revision-1", "planDigest": "sha256:9886b8b8733b21f19a88ae31b051abe8e7d49f5846129a1a2265cd64d2de58b9", "sessionGeneration": "session-1"}}
+  ],
+  "alternateNack": {"nack": {"releaseId": "release-1", "stage": "prepare", "reason": "missing_credential_version"}},
+  "streams": [
+    {
+      "kind": "config",
+      "snapshot": {"scope": {"kind": "config", "releaseGroup": "local"}, "baseline": "cfg-base-1", "version": "revision-1", "digest": "sha256:plan", "payload": "base64-plan", "sessionGeneration": "session-1"},
+      "delta": {"scope": {"kind": "config", "releaseGroup": "local"}, "baseline": "cfg-base-1", "previousVersion": "revision-1", "version": "revision-2", "digest": "sha256:plan-v2", "payload": "base64-plan-delta", "sessionGeneration": "session-1"},
+      "resync": {"scope": {"kind": "config", "releaseGroup": "local"}, "knownBaseline": "cfg-base-1", "knownVersion": "revision-1", "reason": "delta_gap", "sessionGeneration": "session-1"}
+    },
+    {
+      "kind": "endpoints",
+      "snapshot": {"scope": {"kind": "endpoints", "poolUid": "pool-uid-a", "bindingId": "binding-a"}, "baseline": "endpoint-base-1", "version": "inventory-1", "digest": "sha256:endpoints", "payload": "base64-endpoints", "sessionGeneration": "session-1"},
+      "delta": {"scope": {"kind": "endpoints", "poolUid": "pool-uid-a", "bindingId": "binding-a"}, "baseline": "endpoint-base-1", "previousVersion": "inventory-1", "version": "inventory-2", "digest": "sha256:endpoints-v2", "payload": "base64-endpoint-delta", "sessionGeneration": "session-1"},
+      "resync": {"scope": {"kind": "endpoints", "poolUid": "pool-uid-a", "bindingId": "binding-a"}, "knownBaseline": "endpoint-base-1", "knownVersion": "inventory-1", "reason": "baseline_mismatch", "sessionGeneration": "session-1"}
+    },
+    {
+      "kind": "revocations",
+      "snapshot": {"scope": {"kind": "revocations", "releaseGroup": "local"}, "baseline": "revoke-base-1", "version": "watermark-1", "digest": "sha256:revocations", "payload": "base64-revocations", "sessionGeneration": "session-1"},
+      "delta": {"scope": {"kind": "revocations", "releaseGroup": "local"}, "baseline": "revoke-base-1", "previousVersion": "watermark-1", "version": "watermark-2", "digest": "sha256:revocations-v2", "payload": "base64-revocation-delta", "sessionGeneration": "session-1"},
+      "resync": {"scope": {"kind": "revocations", "releaseGroup": "local"}, "knownBaseline": "revoke-base-1", "knownVersion": "watermark-1", "reason": "unknown_baseline", "sessionGeneration": "session-1"}
+    }
+  ],
+  "credentialDelivery": {
+    "request": {"planIdentity": "local/revision-1/sha256:9886b8b8733b21f19a88ae31b051abe8e7d49f5846129a1a2265cd64d2de58b9", "credentialVersions": ["default/mock-key@cred-v1"], "sessionGeneration": "session-1"},
+    "response": {"credentials": [{"versionId": "default/mock-key@cred-v1", "ciphertext": "Y2lwaGVydGV4dA=="}]}
+  }
+}

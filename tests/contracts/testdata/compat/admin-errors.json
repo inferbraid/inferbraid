@@ -1,0 +1,10 @@
+[
+  {"case": "if-match-mismatch", "httpStatus": 412, "grpcCode": "FAILED_PRECONDITION", "code": "precondition_mismatch"},
+  {"case": "baseline-conflict", "httpStatus": 409, "grpcCode": "ABORTED", "code": "conflict"},
+  {"case": "idempotency-content-conflict", "httpStatus": 409, "grpcCode": "ABORTED", "code": "conflict"},
+  {"case": "dependency-before-acceptance", "httpStatus": 422, "grpcCode": "FAILED_PRECONDITION", "code": "dependency_unsatisfied"},
+  {"case": "invalid-declaration", "httpStatus": 400, "grpcCode": "INVALID_ARGUMENT", "code": "invalid_argument"},
+  {"case": "unauthenticated", "httpStatus": 401, "grpcCode": "UNAUTHENTICATED", "code": "unauthorized"},
+  {"case": "forbidden", "httpStatus": 403, "grpcCode": "PERMISSION_DENIED", "code": "forbidden"},
+  {"case": "dependency-unavailable", "httpStatus": 503, "grpcCode": "UNAVAILABLE", "code": "unavailable"}
+]

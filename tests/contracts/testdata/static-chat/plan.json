@@ -1,0 +1,157 @@
+{
+  "schemaVersion": "plan/v1",
+  "releaseGroup": "local",
+  "revision": "revision-1",
+  "digest": "sha256:9886b8b8733b21f19a88ae31b051abe8e7d49f5846129a1a2265cd64d2de58b9",
+  "selectedDeclarations": [
+    {"namespace": "default", "kind": "BackendPool", "name": "pool-a", "revision": "decl-pool-a-1"},
+    {"namespace": "default", "kind": "BackendPool", "name": "pool-b", "revision": "decl-pool-b-1"},
+    {"namespace": "default", "kind": "Credential", "name": "mock-key", "revision": "decl-credential-1"},
+    {"namespace": "default", "kind": "Entry", "name": "chat", "revision": "decl-entry-1"},
+    {"namespace": "default", "kind": "ModelRoute", "name": "mock-gpt", "revision": "decl-route-1"}
+  ],
+  "entryMatches": [
+    {
+      "entryId": "chat",
+      "namespace": "default",
+      "listener": "data",
+      "host": "chat.example.test",
+      "pathPrefix": "/",
+      "matchMode": "by_model",
+      "protocolMountId": "entry-chat-protocol",
+      "authMountId": "entry-chat-auth"
+    }
+  ],
+  "authorizedRoutes": [
+    {
+      "entryId": "chat",
+      "routeKey": "mock-gpt",
+      "operationId": "openai.chat",
+      "poolTargets": [
+        {"poolId": "pool-a", "weight": 100},
+        {"poolId": "pool-b", "weight": 0}
+      ],
+      "requiredCapabilities": ["chat.v1", "streaming"]
+    }
+  ],
+  "pools": [
+    {
+      "id": "pool-a",
+      "namespace": "default",
+      "uid": "pool-uid-a",
+      "kind": "self_hosted",
+      "protocolMountId": "pool-a-protocol",
+      "upstreamModel": "mock-a",
+      "staticEndpoints": [
+        {
+          "id": "a-healthy",
+          "generation": "gen-a1",
+          "address": "http://192.0.2.10:8000",
+          "selectable": true,
+          "capabilities": {}
+        },
+        {
+          "id": "a-disabled",
+          "generation": "gen-a2",
+          "address": "http://192.0.2.11:8000",
+          "selectable": false,
+          "exclusionCode": "disabled_by_declaration",
+          "capabilities": {}
+        }
+      ],
+      "credentialVersionId": "default/mock-key@cred-v1",
+      "capabilities": {"operation": "openai.chat", "streaming": "true"}
+    },
+    {
+      "id": "pool-b",
+      "namespace": "default",
+      "uid": "pool-uid-b",
+      "kind": "self_hosted",
+      "protocolMountId": "pool-b-protocol",
+      "upstreamModel": "mock-b",
+      "staticEndpoints": [
+        {
+          "id": "b-healthy",
+          "generation": "gen-b1",
+          "address": "http://192.0.2.20:8000",
+          "selectable": true,
+          "capabilities": {}
+        }
+      ],
+      "upstreamAuth": "none",
+      "capabilities": {"operation": "openai.chat", "streaming": "true"}
+    }
+  ],
+  "discoveryBindings": [],
+  "stages": [
+    {
+      "mountId": "entry-chat-protocol",
+      "scope": "entry/chat",
+      "category": "protocol",
+      "stage": "Decode",
+      "pluginName": "openai-chat",
+      "pluginVersion": "builtin-v1",
+      "carrier": "builtin"
+    },
+    {
+      "mountId": "entry-chat-auth",
+      "scope": "entry/chat",
+      "category": "auth",
+      "stage": "Authenticate",
+      "pluginName": "api-key",
+      "pluginVersion": "builtin-v1",
+      "carrier": "builtin"
+    },
+    {
+      "mountId": "route-mock-gpt-select",
+      "scope": "route/chat/mock-gpt",
+      "category": "l1",
+      "stage": "Select",
+      "pluginName": "weighted",
+      "pluginVersion": "builtin-v1",
+      "carrier": "builtin",
+      "config": {"weights": {"pool-a": 100, "pool-b": 0}}
+    },
+    {
+      "mountId": "pool-a-filter",
+      "scope": "pool/pool-a",
+      "category": "l2",
+      "stage": "Filter",
+      "pluginName": "healthy",
+      "pluginVersion": "builtin-v1",
+      "carrier": "builtin"
+    },
+    {
+      "mountId": "pool-a-protocol",
+      "scope": "pool/pool-a",
+      "category": "protocol",
+      "stage": "EncodeUpstream",
+      "pluginName": "openai-chat",
+      "pluginVersion": "builtin-v1",
+      "carrier": "builtin"
+    },
+    {
+      "mountId": "pool-b-protocol",
+      "scope": "pool/pool-b",
+      "category": "protocol",
+      "stage": "EncodeUpstream",
+      "pluginName": "openai-chat",
+      "pluginVersion": "builtin-v1",
+      "carrier": "builtin"
+    }
+  ],
+  "pluginVersions": [
+    {"namespace": "default", "name": "api-key", "version": "builtin-v1", "implementationId": "builtin/api-key/1"},
+    {"namespace": "default", "name": "healthy", "version": "builtin-v1", "implementationId": "builtin/healthy/1"},
+    {"namespace": "default", "name": "openai-chat", "version": "builtin-v1", "implementationId": "builtin/openai-chat/1"},
+    {"namespace": "default", "name": "weighted", "version": "builtin-v1", "implementationId": "builtin/weighted/1"}
+  ],
+  "credentialVersions": [
+    {"namespace": "default", "name": "mock-key", "version": "cred-v1"}
+  ],
+  "requiredCapabilities": [
+    {"name": "chat.v1", "version": "1"},
+    {"name": "plugin.auth", "version": "1"},
+    {"name": "static-endpoints", "version": "1"}
+  ]
+}

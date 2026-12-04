@@ -1,0 +1,209 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it } from 'vitest'
+import App from './App'
+import { createAdminFixtureFetch, createDefaultFixtureState } from './api/fixture'
+import { CRD_DELETE_WARNING } from './lib/sources'
+
+beforeEach(() => {
+  localStorage.clear()
+  sessionStorage.clear()
+})
+
+async function signIn(user: ReturnType<typeof userEvent.setup>, token = 'test-token') {
+  const input = screen.getByTestId('token-input')
+  await user.clear(input)
+  await user.type(input, token)
+  await user.click(screen.getByRole('button', { name: /sign in/i }))
+}
+
+describe('Dashboard Admin flows', () => {
+  it('rejects unauthorized sign-in', async () => {
+    const user = userEvent.setup()
+    render(<App useFixture />)
+    await signIn(user, 'wrong-token')
+    expect(await screen.findByTestId('auth-error')).toHaveTextContent(/not authorized|unauthorized/i)
+  })
+
+  it('combines name search and resource type filters and can clear an empty result', async () => {
+    const user = userEvent.setup()
+    render(<App useFixture />)
+    await signIn(user)
+    const search = await screen.findByRole('searchbox', { name: 'Search resources' })
+    await user.type(search, 'DEFAULT/GPU')
+    expect(screen.getByTestId('resource-row-pool-gpu-pool')).toBeInTheDocument()
+    expect(screen.queryByTestId('resource-row-entry-chat')).not.toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Resource type'), 'entry')
+    expect(screen.getByText('No matching resources')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByTestId('resource-row-entry-chat')).toBeInTheDocument()
+    expect(screen.getByTestId('resource-row-pool-gpu-pool')).toBeInTheDocument()
+  })
+
+  it('shows sign-in progress and does not send duplicate requests', async () => {
+    const user = userEvent.setup()
+    const fixtureFetch = createAdminFixtureFetch(createDefaultFixtureState())
+    let finish = () => {}
+    const pending = new Promise<void>((resolve) => { finish = resolve })
+    let statusRequests = 0
+    render(<App useFixture fetchImpl={async (input, init) => {
+      if (String(input).endsWith('/status')) {
+        statusRequests++
+        await pending
+      }
+      return fixtureFetch(input, init)
+    }} />)
+    try {
+      await signIn(user)
+      const progress = screen.getByRole('button', { name: 'Signing in…' })
+      expect(progress).toBeDisabled()
+      await user.click(progress)
+      expect(statusRequests).toBe(1)
+    } finally {
+      finish()
+    }
+    await screen.findByTestId('resource-table')
+  })
+
+  it('can refresh the inventory without starting a new session', async () => {
+    const user = userEvent.setup()
+    const fixtureFetch = createAdminFixtureFetch(createDefaultFixtureState())
+    let snapshots = 0
+    render(<App useFixture fetchImpl={async (input, init) => {
+      if (String(input).endsWith('/snapshot') && ++snapshots === 1) {
+        return Response.json({ version: 'test', resources: {} })
+      }
+      return fixtureFetch(input, init)
+    }} />)
+    await signIn(user)
+    expect(await screen.findByText('No resources available')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByTestId('resource-row-entry-chat')).toBeInTheDocument()
+  })
+
+  it('returns to an empty sign-in form and clears the previous workspace after sign-out', async () => {
+    const user = userEvent.setup()
+    render(<App useFixture />)
+    await signIn(user)
+    await user.click(await screen.findByTestId('tab-explain'))
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(screen.getByTestId('token-input')).toHaveValue('')
+    expect(screen.queryByTestId('explain-panel')).not.toBeInTheDocument()
+    await signIn(user)
+    expect(await screen.findByTestId('tab-resources')).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('validates entry form fields before save', async () => {
+    const user = userEvent.setup()
+    render(<App useFixture />)
+    await signIn(user)
+    const open = await screen.findByRole('button', { name: 'Inspect default/chat' })
+    open.focus()
+    await user.keyboard('{Enter}')
+    const host = await screen.findByTestId('field-host')
+    await user.clear(host)
+    await user.click(screen.getByRole('button', { name: /save draft/i }))
+    expect(await screen.findByTestId('validation-error')).toHaveTextContent(/host/)
+  })
+
+  it('keeps draft input on revision conflict', async () => {
+    const state = createDefaultFixtureState()
+    const fixtureFetch = createAdminFixtureFetch(state)
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+      if (url.includes('/entries/') && (init?.method ?? 'GET').toUpperCase() === 'PUT') {
+        return new Response(
+          JSON.stringify({
+            code: 'precondition_mismatch',
+            message: 'If-Match does not match',
+            status: 412,
+          }),
+          { status: 412, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return fixtureFetch(input, init)
+    }
+    const user = userEvent.setup()
+    render(<App useFixture fixtureState={state} fetchImpl={fetchImpl} />)
+    await signIn(user)
+    await user.click(await screen.findByTestId('resource-row-entry-chat'))
+    const host = await screen.findByTestId('field-host')
+    await user.clear(host)
+    await user.type(host, 'kept.example.com')
+    await user.click(screen.getByRole('button', { name: /save draft/i }))
+    expect(await screen.findByTestId('conflict-banner')).toHaveTextContent(/conflict/i)
+    expect(host).toHaveValue('kept.example.com')
+  })
+
+  it('shows publish not-converged messaging', async () => {
+    const user = userEvent.setup()
+    render(<App useFixture />)
+    await signIn(user)
+    await user.click(screen.getByTestId('tab-publish'))
+    await user.click(screen.getByTestId('publish-button'))
+    expect(await screen.findByTestId('publish-message')).toHaveTextContent(/not converged/i)
+    expect(screen.getByTestId('convergence-banner')).toHaveTextContent(/not converged/i)
+    expect(screen.getByTestId('member-summary')).toHaveTextContent(/prepared/)
+  })
+
+  it('writes credentials without echoing material and without storage persistence', async () => {
+    const user = userEvent.setup()
+    render(<App useFixture />)
+    await signIn(user)
+    await user.click(await screen.findByTestId('resource-row-credential-upstream-key'))
+    const material = await screen.findByTestId('credential-material')
+    await user.type(material, 'plain-secret-value')
+    await user.click(screen.getByRole('button', { name: /write credential version/i }))
+    expect(await screen.findByTestId('credential-cleared')).toBeInTheDocument()
+    expect(material).toHaveValue('')
+    expect(screen.getAllByTestId('masked-meta')[0]).toHaveTextContent('[redacted]')
+    expect(localStorage.length).toBe(0)
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('clears credential material after a successful write even if the inventory refresh fails', async () => {
+    const user = userEvent.setup()
+    const fixtureFetch = createAdminFixtureFetch(createDefaultFixtureState())
+    let written = false
+    render(<App useFixture fetchImpl={async (input, init) => {
+      const path = String(input)
+      if (written && path.endsWith('/snapshot')) {
+        return Response.json({ message: 'Snapshot unavailable' }, { status: 503 })
+      }
+      const response = await fixtureFetch(input, init)
+      if (path.includes('/credentials/') && init?.method === 'PUT' && response.ok) written = true
+      return response
+    }} />)
+    await signIn(user)
+    await user.click(await screen.findByRole('button', { name: 'Inspect default/upstream-key' }))
+    const material = await screen.findByTestId('credential-material')
+    await user.type(material, 'fake-key')
+    await user.click(screen.getByRole('button', { name: /write credential version/i }))
+    expect(await screen.findByTestId('credential-cleared')).toBeInTheDocument()
+    expect(material).toHaveValue('')
+    expect(screen.getByText('Change saved, but inventory refresh failed.')).toBeInTheDocument()
+  })
+
+  it('shows CRD re-reconcile warning on delete', async () => {
+    const user = userEvent.setup()
+    render(<App useFixture />)
+    await signIn(user)
+    await user.click(await screen.findByTestId('delete-pool-gpu-pool'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByTestId('crd-reconcile-warning')).toHaveTextContent(CRD_DELETE_WARNING)
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete default/gpu-pool' })).toHaveFocus()
+  })
+
+  it('stubs Explain until I-03', async () => {
+    const user = userEvent.setup()
+    render(<App useFixture />)
+    await signIn(user)
+    await user.click(screen.getByTestId('tab-explain'))
+    await user.click(screen.getByRole('button', { name: /run explain/i }))
+    await waitFor(() => {
+      expect(screen.getByTestId('explain-result')).toHaveTextContent(/stub/i)
+    })
+  })
+})

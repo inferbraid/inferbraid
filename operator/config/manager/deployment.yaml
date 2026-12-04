@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbraid-operator
+  labels:
+    app.kubernetes.io/name: inferbraid-operator
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/version: "0.1.0"
+spec:
+  replicas: 1
+  # A release group has one Operator writer; there is no leader election.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: inferbraid-operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: inferbraid-operator
+        app.kubernetes.io/component: operator
+        app.kubernetes.io/version: "0.1.0"
+    spec:
+      serviceAccountName: inferbraid-operator
+      containers:
+        - name: operator
+          image: ghcr.io/inferbraid/inferbraid-operator:v0.1.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - --admin-endpoint=https://inferbraid-control-plane.inferbraid-system.svc:8443
+            - --identity-token-file=/var/run/inferbraid-identity/token
+            - --tls-ca-file=/var/run/inferbraid-identity/ca.crt
+            - --tls-cert-file=/var/run/inferbraid-identity/tls.crt
+            - --tls-key-file=/var/run/inferbraid-identity/tls.key
+            - --watch-namespace=$(WATCH_NAMESPACE)
+            - --release-group=default
+            - --health-address=:8081
+          env:
+            - name: WATCH_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: health
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+          volumeMounts:
+            - name: control-plane-identity
+              mountPath: /var/run/inferbraid-identity
+              readOnly: true
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: control-plane-identity
+          secret:
+            secretName: inferbraid-operator-control-plane-identity

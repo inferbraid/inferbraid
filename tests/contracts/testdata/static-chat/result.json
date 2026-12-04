@@ -1,0 +1,27 @@
+{
+  "status": 200,
+  "contentType": "text/event-stream",
+  "planRevision": "revision-1",
+  "poolId": "pool-a",
+  "endpointId": "a-healthy",
+  "events": [
+    {"type": "content_delta", "outputIndex": 0, "blockIndex": 0, "text": "hello"},
+    {"type": "finish_reason", "outputIndex": 0, "reason": "stop"},
+    {
+      "type": "usage",
+      "usage": {
+        "availability": "reported",
+        "inputTokens": 0,
+        "outputTokens": 1,
+        "totalTokens": 1,
+        "semantics": "cumulative"
+      }
+    },
+    {"type": "end"}
+  ],
+  "sse": [
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":1,\"total_tokens\":1}}",
+    "data: [DONE]"
+  ]
+}
