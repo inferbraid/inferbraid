@@ -35,6 +35,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 	result, err := execute(context.Background(), command, args[1:], stderr)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		fmt.Fprintf(stderr, "%s: %v\n", command, err)
 		return 2
 	}
@@ -70,9 +73,6 @@ func execute(ctx context.Context, command string, args []string, stderr io.Write
 	wait := fs.Duration("wait", 0, "publish wait timeout (0 disables waiting)")
 	poll := fs.Duration("poll-interval", 200*time.Millisecond, "publish poll interval")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return Result{}, err
-		}
 		return Result{}, err
 	}
 

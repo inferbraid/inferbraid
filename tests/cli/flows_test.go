@@ -12,6 +12,28 @@ import (
 	"github.com/inferbraid/inferbraid/internal/cli"
 )
 
+func TestAdminSubcommandHelp(t *testing.T) {
+	t.Parallel()
+
+	for _, command := range []string{"apply", "preview", "publish", "status", "explain"} {
+		for _, option := range []string{"-h", "--help"} {
+			t.Run(command+"/"+option, func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				exit := cli.Run([]string{command, option}, &stdout, &stderr)
+				if exit != 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "Usage of "+command+":") ||
+					strings.Contains(stderr.String(), "flag: help requested") {
+					t.Fatalf("exit = %d, stdout = %q, stderr = %q", exit, stdout.String(), stderr.String())
+				}
+			})
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if exit := cli.Run([]string{"status", "--unknown"}, &stdout, &stderr); exit != 2 || stdout.Len() != 0 {
+		t.Fatalf("invalid flag: exit = %d, stdout = %q", exit, stdout.String())
+	}
+}
+
 func TestVersionConflictDoesNotOverwrite(t *testing.T) {
 	t.Parallel()
 
