@@ -63,8 +63,7 @@ REQUIRE_ENV=INFERBRAID_TEST_POSTGRES_DSN \
 REQUIRE_ENV=INFERBRAID_TEST_POSTGRES_DSN \
   ./scripts/run-required-go-test.sh postgres-split-mtls ./tests/integration \
   -run '^TestSplitDeploymentMTLSFailoverAndGatePostgres$'
-REQUIRE_ENV=INFERBRAID_TEST_POSTGRES_DSN \
-  ./scripts/run-required-go-test.sh upgrade-recovery ./tests/upgrade
+make test-upgrade-required
 REQUIRE_ENV='INFERBRAID_UPSTREAM_URL,INFERBRAID_UPSTREAM_VERSION,INFERBRAID_SECOND_UPSTREAM_URL,INFERBRAID_MODEL,INFERBRAID_UPSTREAM_KEY,INFERBRAID_INPUT_TOKEN_LENGTHS,INFERBRAID_OUTPUT_TOKEN_LENGTHS,INFERBRAID_MEASURE_WINDOW_SECONDS,INFERBRAID_MEASURE_CONCURRENCY' \
   ./scripts/run-required-go-test.sh real-model-candidate ./tests/perf \
   -run '^TestRealModelProductionCandidate$'

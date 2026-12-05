@@ -75,7 +75,8 @@ func isolatedPostgresDSN(t *testing.T, base string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
+	// Cleanups run in reverse order, so the schema is dropped before closing db.
+	t.Cleanup(func() { _ = db.Close() })
 	schema := fmt.Sprintf("inferbraid_it_%d", time.Now().UnixNano())
 	if _, err := db.ExecContext(ctx, fmt.Sprintf("CREATE SCHEMA %q", schema)); err != nil {
 		t.Fatalf("create isolated schema: %v", err)

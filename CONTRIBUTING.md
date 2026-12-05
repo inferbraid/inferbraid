@@ -77,8 +77,10 @@ absent; do not replace it with a skip. Operator follows its own release flow.
   Kubernetes cluster.
 - `make test-dashboard` will require the Dashboard Node.js toolchain. CI also
   runs `npm run lint`, `npm run build`, and `git diff --check`.
-- `make test-upgrade` runs local drain fixtures. `make test-upgrade-required`
-  fails on any skip.
+- `make test-upgrade` runs the upgrade suite. `make test-upgrade-required`
+  requires the local drain and PostgreSQL recovery tests to pass without
+  skips. The external L7 HTTP/2 test runs as a separate required step in
+  `scripts/verify-production-candidate.sh`.
 - `make test-store-pg` and `make test-integration-pg` require
   `INFERBRAID_TEST_POSTGRES_DSN`. The latter runs two CPs and two DPs over mTLS
   with a real PostgreSQL Store and asserts the reported driver.

@@ -112,9 +112,9 @@ dashboard-build: ## Build static Dashboard assets into dashboard/dist
 test-upgrade: ## Run upgrade suites when implemented
 	@./scripts/run-future-suite.sh test-upgrade tests/upgrade "$(GO) test $(GOTESTFLAGS) ./tests/upgrade/..."
 
-test-upgrade-required: ## Required upgrade/drain + PostgreSQL recovery gate; skips fail
+test-upgrade-required: ## Required local drain + PostgreSQL recovery gate; skips fail
 	@REQUIRE_ENV=INFERBRAID_TEST_POSTGRES_DSN GO="$(GO)" ./scripts/run-required-go-test.sh \
-		upgrade-recovery ./tests/upgrade
+		upgrade-recovery ./tests/upgrade -skip '^TestRealL7HTTP2NewStreamAfterBarrier$$'
 
 test-perf: ## Run repeatable performance suites when implemented
 	@./scripts/run-future-suite.sh test-perf tests/perf "$(GO) test $(GOTESTFLAGS) ./tests/perf/..."

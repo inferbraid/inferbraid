@@ -66,35 +66,46 @@ func TestAccessLogUsesNormalizedWhitelistedFields(t *testing.T) {
 func TestAccessLogDropsWhenQueueFull(t *testing.T) {
 	t.Parallel()
 
-	release := make(chan struct{})
-	inst, err := (accesslog.Factory{Writer: &blockingWriter{release: release}}).Create(
+	writer := &blockingWriter{started: make(chan struct{}), release: make(chan struct{})}
+	inst, err := (accesslog.Factory{Writer: writer}).Create(
 		context.Background(), []byte(`{"queueSize":1,"workers":1}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		close(release)
+		close(writer.release)
 		_ = inst.Close(context.Background())
 	})
 	observer := inst.(plugin.Observer)
-	for i := range 3 {
+	consume := func(id string, want plugin.EventAck) {
+		t.Helper()
 		ack, err := observer.ConsumeEvents(context.Background(), plugin.EventBatch{Events: []plugin.Event{{
-			ID: string(rune('a' + i)), Type: "request.completed",
+			ID: id, Type: "request.completed",
 			Payload: map[string]any{"event": "request.completed", "status": 200},
 		}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i == 2 && ack.Dropped != 1 {
-			t.Fatalf("ack = %+v", ack)
+		if ack != want {
+			t.Fatalf("%s ack = %+v, want %+v", id, ack, want)
 		}
 	}
-	if got := inst.(interface{ DroppedCount() int64 }).DroppedCount(); got < 1 {
-		t.Fatalf("dropped = %d", got)
+
+	consume("in-flight", plugin.EventAck{Accepted: 1})
+	select {
+	case <-writer.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not dequeue the first event")
+	}
+	consume("queued", plugin.EventAck{Accepted: 1})
+	consume("overflow", plugin.EventAck{Dropped: 1})
+	if got := inst.(interface{ DroppedCount() int64 }).DroppedCount(); got != 1 {
+		t.Fatalf("dropped = %d, want 1", got)
 	}
 }
 
 type blockingWriter struct {
+	started chan struct{}
 	release chan struct{}
 	once    bool
 }
@@ -102,6 +113,7 @@ type blockingWriter struct {
 func (w *blockingWriter) Write(p []byte) (int, error) {
 	if !w.once {
 		w.once = true
+		close(w.started)
 		<-w.release
 	}
 	return len(p), nil
