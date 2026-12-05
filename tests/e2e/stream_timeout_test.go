@@ -43,7 +43,8 @@ func TestConfiguredStreamOutlivesLegacyTimeout(t *testing.T) {
 	go func() {
 		process.errCh <- app.Serve(ctx, app.ServeOptions{
 			StoreDSN: "sqlite://" + dbPath, Listen: dataAddr, AdminListen: adminAddr,
-			ReleaseGroup: "configured-e2e", AllowLoopback: true, WriteTimeout: legacyBudget,
+			ReleaseGroup: "configured-e2e", AllowLoopback: true,
+			WriteTimeout: legacyBudget, RequestTimeout: 5 * time.Second,
 		})
 	}()
 	client := &http.Client{Timeout: 5 * time.Second}

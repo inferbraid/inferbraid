@@ -19,12 +19,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-./bin/mockopenai --listen "$MOCK_LISTEN" &
+./bin/mockopenai --listen "127.0.0.1${MOCK_LISTEN}" &
 MOCK_PID=$!
 ./bin/inferbraid serve \
   --store "$STORE_DSN" \
-  --listen "$DATA_LISTEN" \
-  --admin-listen "$ADMIN_LISTEN" \
+  --listen "127.0.0.1${DATA_LISTEN}" \
+  --admin-listen "127.0.0.1${ADMIN_LISTEN}" \
   --upstream "http://127.0.0.1${MOCK_LISTEN}" &
 GW_PID=$!
 

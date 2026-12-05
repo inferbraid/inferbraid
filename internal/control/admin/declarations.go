@@ -1,20 +1,128 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/control/discovery"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
 var errPreconditionMismatch = errors.New("admin: precondition mismatch")
+
+// declarationSource derives provenance from the authenticated grant and
+// dedicated sync headers. JSON bodies cannot set provenance.
+func declarationSource(r *http.Request, grant TokenGrant) (adminv1.Source, *adminv1.APIError) {
+	kinds := r.Header.Values(adminv1.HeaderSourceKind)
+	ids := r.Header.Values(adminv1.HeaderSourceExternalID)
+	generations := r.Header.Values(adminv1.HeaderSourceGeneration)
+	if !grant.AllowCRDSource {
+		if len(kinds)+len(ids)+len(generations) != 0 {
+			return adminv1.Source{}, &adminv1.APIError{
+				Code: adminv1.ErrorForbidden, Status: http.StatusForbidden,
+				Message: "CRD source headers require an authorized Operator credential",
+			}
+		}
+		return adminv1.Source{Kind: adminv1.SourceKindAdmin, ExternalID: grant.Subject}, nil
+	}
+	if len(kinds) != 1 || strings.TrimSpace(kinds[0]) != adminv1.SourceKindCRD ||
+		len(ids) != 1 || strings.TrimSpace(ids[0]) == "" || len(generations) > 1 {
+		return adminv1.Source{}, invalidArgumentError("CRD source requires one X-InferBraid-Source-Kind=crd and one X-InferBraid-Source-External-Id")
+	}
+	return adminv1.Source{
+		Kind:       adminv1.SourceKindCRD,
+		ExternalID: strings.TrimSpace(ids[0]),
+		Generation: strings.TrimSpace(r.Header.Get(adminv1.HeaderSourceGeneration)),
+	}, nil
+}
+
+func (s *Server) beginWrite(w http.ResponseWriter, r *http.Request, grant TokenGrant) (adminv1.Source, bool) {
+	source, err := declarationSource(r, grant)
+	if err != nil {
+		writeAPIError(w, err)
+		return adminv1.Source{}, false
+	}
+	return source, true
+}
+
+// strictEntryAuth makes an explicit public/trusted auth mode mandatory. The
+// default stays permissive for existing declarations; production wiring calls
+// SetStrictEntryAuth at startup.
+var strictEntryAuth atomic.Bool
+
+// SetStrictEntryAuth enables or disables the production declaration checks.
+func SetStrictEntryAuth(enabled bool) { strictEntryAuth.Store(enabled) }
+
+// entryInput is the PUT body: EntrySpec fields at the top level (the existing
+// Admin contract) plus the declaration-level auth mode.
+type entryInput struct {
+	adminv1.EntrySpec
+	AuthMode string `json:"authMode,omitempty"`
+}
+
+// entryWithAuthMode keeps Admin-only caller metadata outside the public Entry
+// declaration. Older declarations without Entry.AuthMode stay readable.
+type entryWithAuthMode struct {
+	adminv1.Entry
+	// CallerKeys is Admin-only metadata. It is deliberately outside spec so
+	// declaration compilation never sees it as plugin configuration.
+	CallerKeys []callerKeyMetadata `json:"callerKeys,omitempty"`
+}
+
+type callerKeyMetadata struct {
+	ID            string            `json:"id"`
+	Subject       string            `json:"subject"`
+	Attrs         map[string]string `json:"attrs,omitempty"`
+	AllowedModels *[]string         `json:"allowedModels,omitempty"`
+}
+
+type callerKeyInput struct {
+	ID            string            `json:"id,omitempty"`
+	Secret        string            `json:"secret,omitempty"`
+	Subject       string            `json:"subject"`
+	Attrs         map[string]string `json:"attrs,omitempty"`
+	AllowedModels *[]string         `json:"allowedModels,omitempty"`
+}
+
+type hashedCallerKey struct {
+	Algorithm     string            `json:"algorithm,omitempty"`
+	Salt          string            `json:"salt"`
+	Hash          string            `json:"hash"`
+	Subject       string            `json:"subject"`
+	Attrs         map[string]string `json:"attrs,omitempty"`
+	AllowedModels *[]string         `json:"allowedModels,omitempty"`
+}
+
+type legacyKeyBinding struct {
+	Subject       string            `json:"subject"`
+	Attrs         map[string]string `json:"attrs,omitempty"`
+	AllowedModels *[]string         `json:"allowedModels,omitempty"`
+	Secret        string            `json:"secret,omitempty"`
+}
+
+type entryAuthConfig struct {
+	keys          map[string]json.RawMessage
+	keyHashes     map[string]json.RawMessage
+	callerKeys    []callerKeyInput
+	useGlobalKeys bool
+	hasGlobalFlag bool
+	hmac          json.RawMessage
+	raw           map[string]json.RawMessage
+}
 
 func (s *Server) handlePutEntry(w http.ResponseWriter, r *http.Request) {
 	namespace, name := namespaceAndName(r, "id")
@@ -22,22 +130,43 @@ func (s *Server) handlePutEntry(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var spec adminv1.EntrySpec
-	if !decodeJSON(w, r, &spec) {
+	source, ok := s.beginWrite(w, r, grant)
+	if !ok {
 		return
 	}
-	var result adminv1.Entry
-	err := s.saveDeclaration(r.Context(), store.Key{
+	var input entryInput
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	if err := validateEntryAuthMode(input.AuthMode, input.EntrySpec); err != nil {
+		writeAPIError(w, invalidArgumentError(err.Error()))
+		return
+	}
+	current := s.currentEntryAuthConfig(r.Context(), namespace, name)
+	spec := input.EntrySpec
+	normalized, err := normalizeEntryAuthConfig(spec.PrimaryAuth, current)
+	if err != nil {
+		writeAPIError(w, invalidArgumentError(err.Error()))
+		return
+	}
+	spec.PrimaryAuth = normalized
+	var result entryWithAuthMode
+	err = s.saveDeclaration(r.Context(), store.Key{
 		Namespace: namespace, Kind: "Entry", Name: name,
-	}, r.Header.Get("If-Match"), grant, func(meta adminv1.ResourceMeta) ([]byte, error) {
-		result = adminv1.Entry{Meta: meta, Spec: spec}
+	}, r.Header.Get("If-Match"), source, func(meta adminv1.ResourceMeta) ([]byte, error) {
+		result = entryWithAuthMode{
+			Entry: adminv1.Entry{Meta: meta, Spec: spec, AuthMode: input.AuthMode},
+		}
 		return json.Marshal(result)
 	})
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	// The PUT response is also persisted as an immutable declaration version
+	// in merged mode. Keep only compiler-safe plugin config here; caller key
+	// metadata stays at the Entry top level.
+	writeJSON(w, http.StatusOK, declarationEntry(result))
 }
 
 func (s *Server) handleGetEntry(w http.ResponseWriter, r *http.Request) {
@@ -45,11 +174,439 @@ func (s *Server) handleGetEntry(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authorize(w, r, adminv1.PermissionEntryRead, namespace, ""); !ok {
 		return
 	}
-	var result adminv1.Entry
+	var result entryWithAuthMode
 	if !s.readDeclaration(w, r, store.Key{Namespace: namespace, Kind: "Entry", Name: name}, &result) {
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, sanitizedEntry(result))
+}
+
+// validateEntryAuthMode rejects missing or conflicting entry trust modes.
+// Request Host is deliberately never inspected: trust comes from the signed
+// declaration and the explicitly selected plugin mount.
+func validateEntryAuthMode(mode string, spec adminv1.EntrySpec) error {
+	switch mode {
+	case "public":
+		if spec.PrimaryAuth == nil || strings.TrimSpace(spec.PrimaryAuth.Active) == "" {
+			return errors.New("authMode public requires spec.primaryAuth with an active authentication plugin")
+		}
+	case "trusted":
+		if spec.PrimaryAuth == nil && len(spec.AuthPipeline) > 0 {
+			return errors.New("authMode trusted with anonymous callers cannot mount spec.authPipeline without spec.primaryAuth")
+		}
+	case "":
+		if strictEntryAuth.Load() {
+			return errors.New("authMode must be explicitly public or trusted in production")
+		}
+	default:
+		return fmt.Errorf("authMode %q is invalid; use public or trusted", mode)
+	}
+	return nil
+}
+
+func parseEntryAuthConfig(raw json.RawMessage) entryAuthConfig {
+	cfg := entryAuthConfig{raw: make(map[string]json.RawMessage)}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return cfg
+	}
+	if err := json.Unmarshal(raw, &cfg.raw); err != nil {
+		return entryAuthConfig{raw: make(map[string]json.RawMessage)}
+	}
+	cfg.keys = decodeRawObject(cfg.raw["keys"])
+	cfg.keyHashes = decodeRawObject(cfg.raw["keyHashes"])
+	cfg.hmac = cfg.raw["hmacSecret"]
+	if rawGlobal, ok := cfg.raw["useGlobalKeys"]; ok {
+		cfg.hasGlobalFlag = true
+		_ = json.Unmarshal(rawGlobal, &cfg.useGlobalKeys)
+	}
+	if rawKeys, ok := cfg.raw["callerKeys"]; ok {
+		_ = json.Unmarshal(rawKeys, &cfg.callerKeys)
+	}
+	return cfg
+}
+
+func decodeRawObject(raw json.RawMessage) map[string]json.RawMessage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var out map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+// authConfigFields mirrors the builtin auth plugin schemas. Declaration
+// writes must not carry write-only callerKeys keys or arbitrary fields that
+// the plugin registry would reject during warmup.
+var authConfigFields = map[string]map[string]bool{
+	"api-key@builtin": {
+		"header": true, "keyHashes": true, "useGlobalKeys": true, "authDomain": true,
+		"mode": true, "allowedAttrKeys": true, "allowedModels": true,
+	},
+	"jwt@builtin": {
+		"header": true, "issuer": true, "audience": true, "audiences": true,
+		"algorithm": true, "hmacSecret": true, "rsaPublicKeyPEM": true,
+		"subjectClaim": true, "authDomain": true, "attrClaims": true,
+		"allowedModelsClaim": true, "allowedAttrKeys": true,
+		"mode": true, "clockSkewSeconds": true,
+	},
+}
+
+// schemaAuthConfig keeps only fields declared by a known auth plugin schema.
+// Unknown plugins keep their existing config so this fix stays scoped to the
+// builtin credential mounts.
+func (c entryAuthConfig) schemaAuthConfig(active string) map[string]json.RawMessage {
+	allowed, known := authConfigFields[active]
+	if !known {
+		return c.withoutSecrets()
+	}
+	out := make(map[string]json.RawMessage, len(c.raw))
+	for key, value := range c.raw {
+		if allowed[key] {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+func (c entryAuthConfig) withoutSecrets() map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(c.raw))
+	for key, value := range c.raw {
+		switch key {
+		case "keys", "keyHashes", "callerKeys", "hmacSecret":
+			continue
+		}
+		out[key] = value
+	}
+	return out
+}
+
+func (s *Server) currentEntryAuthConfig(ctx context.Context, namespace, name string) entryAuthConfig {
+	empty := entryAuthConfig{raw: make(map[string]json.RawMessage)}
+	if s.Store == nil {
+		return empty
+	}
+	object, err := s.Store.Snapshot(ctx, store.Key{Namespace: namespace, Kind: "Entry", Name: name})
+	if err != nil {
+		return empty
+	}
+	var current entryWithAuthMode
+	if err := json.Unmarshal(object.Payload, &current); err != nil || current.Spec.PrimaryAuth == nil {
+		return empty
+	}
+	return parseEntryAuthConfig(current.Spec.PrimaryAuth.Config)
+}
+
+// normalizeEntryAuthConfig converts write-only caller key material into
+// irreversible verification material before it reaches the Store or a plan.
+func normalizeEntryAuthConfig(mount *adminv1.PluginMount, current entryAuthConfig) (*adminv1.PluginMount, error) {
+	if mount == nil {
+		return nil, nil
+	}
+	incoming := parseEntryAuthConfig(mount.Config)
+	out := incoming.schemaAuthConfig(mount.Active)
+	switch mount.Active {
+	case "api-key@builtin":
+		useGlobal := incoming.useGlobalKeys
+		if !incoming.hasGlobalFlag && current.useGlobalKeys {
+			useGlobal = true
+		}
+		if useGlobal {
+			out["useGlobalKeys"] = json.RawMessage("true")
+		}
+		hashes, err := mergeCallerKeyHashes(incoming, current, useGlobal)
+		if err != nil {
+			return nil, err
+		}
+		if len(hashes) > 0 {
+			encoded, err := json.Marshal(hashes)
+			if err != nil {
+				return nil, fmt.Errorf("encode caller key hashes: %w", err)
+			}
+			out["keyHashes"] = encoded
+		} else {
+			delete(out, "keyHashes")
+		}
+	case "jwt@builtin":
+		// HS256 signing keys are write-only as well. An empty field means keep.
+		var secret string
+		if incoming.hmac != nil {
+			_ = json.Unmarshal(incoming.hmac, &secret)
+		}
+		switch {
+		case strings.TrimSpace(secret) != "":
+			out["hmacSecret"] = incoming.hmac
+		case current.hmac != nil:
+			out["hmacSecret"] = current.hmac
+		default:
+			return nil, errors.New("jwt hmacSecret is required for HS256")
+		}
+	default:
+		if incoming.hmac != nil {
+			out["hmacSecret"] = incoming.hmac
+		}
+	}
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("encode auth config: %w", err)
+	}
+	updated := *mount
+	updated.Config = encoded
+	return &updated, nil
+}
+
+func mergeCallerKeyHashes(incoming, current entryAuthConfig, allowEmpty bool) (map[string]hashedCallerKey, error) {
+	result := make(map[string]hashedCallerKey)
+	for id, raw := range incoming.keyHashes {
+		var hashed hashedCallerKey
+		if err := json.Unmarshal(raw, &hashed); err != nil || strings.TrimSpace(hashed.Subject) == "" {
+			return nil, fmt.Errorf("invalid caller key hash %q", id)
+		}
+		result[id] = hashed
+	}
+	for _, input := range incoming.callerKeys {
+		if strings.TrimSpace(input.Secret) != "" {
+			id, hashed, err := newHashedCallerKey(input.Secret, input.Subject, input.Attrs, input.AllowedModels)
+			if err != nil {
+				return nil, err
+			}
+			result[id] = hashed
+			continue
+		}
+		binding, err := existingCallerKeyBinding(current, input.ID)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(input.Subject) != "" {
+			binding.Subject = strings.TrimSpace(input.Subject)
+		}
+		binding.Attrs = input.Attrs
+		if input.AllowedModels != nil {
+			binding.AllowedModels = input.AllowedModels
+		}
+		result[input.ID] = binding
+	}
+	for secret, raw := range incoming.keys {
+		binding, err := decodeLegacyKeyBinding(raw)
+		if err != nil {
+			return nil, err
+		}
+		id, hashed, err := newHashedCallerKey(secret, binding.Subject, binding.Attrs, binding.AllowedModels)
+		if err != nil {
+			return nil, err
+		}
+		result[id] = hashed
+	}
+	// If callerKeys was explicitly supplied as an empty array alongside
+	// useGlobalKeys, allow clearing legacy inline keys instead of copying them.
+	explicitEmptyCallerKeys := false
+	if rawCK, exists := incoming.raw["callerKeys"]; exists && len(incoming.callerKeys) == 0 {
+		trimmed := bytes.TrimSpace(rawCK)
+		explicitEmptyCallerKeys = string(trimmed) == "[]"
+	}
+	if len(result) == 0 && !explicitEmptyCallerKeys {
+		// A normal edit that does not touch credentials keeps all stored material.
+		for id, raw := range current.keyHashes {
+			var hashed hashedCallerKey
+			if err := json.Unmarshal(raw, &hashed); err != nil {
+				return nil, fmt.Errorf("stored caller key hash %q is invalid", id)
+			}
+			result[id] = hashed
+		}
+		for _, secret := range sortedRawKeys(current.keys) {
+			binding, err := decodeLegacyKeyBinding(current.keys[secret])
+			if err != nil {
+				return nil, err
+			}
+			id, hashed, err := newHashedCallerKey(secret, binding.Subject, binding.Attrs, binding.AllowedModels)
+			if err != nil {
+				return nil, err
+			}
+			result[id] = hashed
+		}
+	}
+	if len(result) == 0 && !allowEmpty {
+		return nil, errors.New("api-key requires at least one caller key")
+	}
+	return result, nil
+}
+
+func existingCallerKeyBinding(current entryAuthConfig, id string) (hashedCallerKey, error) {
+	if raw, ok := current.keyHashes[id]; ok {
+		var binding hashedCallerKey
+		if err := json.Unmarshal(raw, &binding); err != nil || strings.TrimSpace(binding.Subject) == "" {
+			return hashedCallerKey{}, fmt.Errorf("stored caller key %q is invalid", id)
+		}
+		return binding, nil
+	}
+	// Legacy declarations are migrated on the next authenticated edit: the
+	// opaque id is an index, never the old secret itself.
+	if index, err := strconv.Atoi(strings.TrimPrefix(id, "legacy-")); err == nil &&
+		strings.HasPrefix(id, "legacy-") && index >= 0 {
+		keys := sortedRawKeys(current.keys)
+		if index < len(keys) {
+			secret := keys[index]
+			binding, err := decodeLegacyKeyBinding(current.keys[secret])
+			if err != nil {
+				return hashedCallerKey{}, err
+			}
+			_, hashed, err := newHashedCallerKey(secret, binding.Subject, binding.Attrs, binding.AllowedModels)
+			if err != nil {
+				return hashedCallerKey{}, err
+			}
+			return hashed, nil
+		}
+	}
+	return hashedCallerKey{}, fmt.Errorf("caller key %q is not stored; provide a new secret", id)
+}
+
+func decodeLegacyKeyBinding(raw json.RawMessage) (legacyKeyBinding, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return legacyKeyBinding{}, errors.New("empty caller key binding")
+	}
+	if trimmed[0] == '"' {
+		var subject string
+		if err := json.Unmarshal(trimmed, &subject); err != nil {
+			return legacyKeyBinding{}, err
+		}
+		return legacyKeyBinding{Subject: subject}, nil
+	}
+	var binding legacyKeyBinding
+	if err := json.Unmarshal(trimmed, &binding); err != nil {
+		return legacyKeyBinding{}, err
+	}
+	return binding, nil
+}
+
+func newHashedCallerKey(secret, subject string, attrs map[string]string, models *[]string) (string, hashedCallerKey, error) {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return "", hashedCallerKey{}, errors.New("each caller key needs a subject")
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", hashedCallerKey{}, fmt.Errorf("generate caller key salt: %w", err)
+	}
+	sum := sha256.New()
+	_, _ = sum.Write(salt)
+	_, _ = sum.Write([]byte(secret))
+	id := make([]byte, 8)
+	if _, err := rand.Read(id); err != nil {
+		return "", hashedCallerKey{}, fmt.Errorf("generate caller key id: %w", err)
+	}
+	return "key-" + hex.EncodeToString(id), hashedCallerKey{
+		Algorithm:     "sha256",
+		Salt:          hex.EncodeToString(salt),
+		Hash:          hex.EncodeToString(sum.Sum(nil)),
+		Subject:       subject,
+		Attrs:         attrs,
+		AllowedModels: models,
+	}, nil
+}
+
+func sortedRawKeys(values map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// declarationEntry is the compiler-safe PUT response. In merged mode the
+// response body is saved as an immutable declaration version, so its plugin
+// config must contain only schema fields and no Admin-only callerKeys.
+func declarationEntry(entry entryWithAuthMode) entryWithAuthMode {
+	result := entry
+	result.CallerKeys = callerKeyMetadataFromConfig(parseEntryAuthConfig(primaryAuthConfig(entry.Spec.PrimaryAuth)))
+	result.Spec.PrimaryAuth = primaryAuthForDeclaration(entry.Spec.PrimaryAuth)
+	return result
+}
+
+// sanitizedEntry strips write-only credentials and verification material from
+// read responses while keeping non-sensitive caller key metadata at the top
+// level for ordinary edits.
+func sanitizedEntry(entry entryWithAuthMode) entryWithAuthMode {
+	result := entry
+	result.CallerKeys = callerKeyMetadataFromConfig(parseEntryAuthConfig(primaryAuthConfig(entry.Spec.PrimaryAuth)))
+	result.Spec.PrimaryAuth = sanitizedPrimaryAuth(entry.Spec.PrimaryAuth)
+	return result
+}
+
+func primaryAuthConfig(mount *adminv1.PluginMount) json.RawMessage {
+	if mount == nil {
+		return nil
+	}
+	return mount.Config
+}
+
+func primaryAuthForDeclaration(mount *adminv1.PluginMount) *adminv1.PluginMount {
+	if mount == nil {
+		return nil
+	}
+	current := parseEntryAuthConfig(mount.Config)
+	return mountWithConfig(mount, current.schemaAuthConfig(mount.Active))
+}
+
+func sanitizedPrimaryAuth(mount *adminv1.PluginMount) *adminv1.PluginMount {
+	if mount == nil {
+		return nil
+	}
+	current := parseEntryAuthConfig(mount.Config)
+	out := current.schemaAuthConfig(mount.Active)
+	delete(out, "keyHashes")
+	delete(out, "hmacSecret")
+	return mountWithConfig(mount, out)
+}
+
+func mountWithConfig(mount *adminv1.PluginMount, config map[string]json.RawMessage) *adminv1.PluginMount {
+	encoded, err := json.Marshal(config)
+	if err != nil {
+		updated := *mount
+		return &updated
+	}
+	updated := *mount
+	updated.Config = encoded
+	return &updated
+}
+
+func callerKeyMetadataFromConfig(cfg entryAuthConfig) []callerKeyMetadata {
+	out := make([]callerKeyMetadata, 0, len(cfg.keyHashes)+len(cfg.keys))
+	for id, raw := range cfg.keyHashes {
+		var hashed hashedCallerKey
+		if err := json.Unmarshal(raw, &hashed); err != nil || strings.TrimSpace(hashed.Subject) == "" {
+			continue
+		}
+		out = append(out, callerKeyMetadata{
+			ID: id, Subject: hashed.Subject, Attrs: hashed.Attrs, AllowedModels: hashed.AllowedModels,
+		})
+	}
+	for index, secret := range sortedRawKeys(cfg.keys) {
+		binding, err := decodeLegacyKeyBinding(cfg.keys[secret])
+		if err != nil || strings.TrimSpace(binding.Secret) != "" {
+			continue
+		}
+		out = append(out, callerKeyMetadata{
+			ID: fmt.Sprintf("legacy-%d", index), Subject: binding.Subject,
+			Attrs: binding.Attrs, AllowedModels: binding.AllowedModels,
+		})
+	}
+	slices.SortFunc(out, func(a, b callerKeyMetadata) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+func sanitizeEntryPayload(payload []byte) json.RawMessage {
+	var entry entryWithAuthMode
+	if err := json.Unmarshal(payload, &entry); err != nil {
+		return json.RawMessage(`{}`)
+	}
+	encoded, err := json.Marshal(sanitizedEntry(entry))
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return encoded
 }
 
 func (s *Server) handleDeleteEntry(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +621,10 @@ func (s *Server) handlePutRoute(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	source, ok := s.beginWrite(w, r, grant)
+	if !ok {
+		return
+	}
 	var spec adminv1.ModelRouteSpec
 	if !decodeJSON(w, r, &spec) {
 		return
@@ -71,7 +632,7 @@ func (s *Server) handlePutRoute(w http.ResponseWriter, r *http.Request) {
 	var result adminv1.ModelRoute
 	err := s.saveDeclaration(r.Context(), store.Key{
 		Namespace: namespace, Kind: "ModelRoute", Name: name,
-	}, r.Header.Get("If-Match"), grant, func(meta adminv1.ResourceMeta) ([]byte, error) {
+	}, r.Header.Get("If-Match"), source, func(meta adminv1.ResourceMeta) ([]byte, error) {
 		result = adminv1.ModelRoute{Meta: meta, EntryID: r.PathValue("id"), Spec: spec}
 		return json.Marshal(result)
 	})
@@ -121,6 +682,10 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	source, ok := s.beginWrite(w, r, grant)
+	if !ok {
+		return
+	}
 	var spec adminv1.BackendPoolSpec
 	if !decodeJSON(w, r, &spec) {
 		return
@@ -128,7 +693,7 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 	var result adminv1.BackendPool
 	err := s.saveDeclaration(r.Context(), store.Key{
 		Namespace: namespace, Kind: "BackendPool", Name: name,
-	}, r.Header.Get("If-Match"), grant, func(meta adminv1.ResourceMeta) ([]byte, error) {
+	}, r.Header.Get("If-Match"), source, func(meta adminv1.ResourceMeta) ([]byte, error) {
 		result = adminv1.BackendPool{Meta: meta, Spec: spec}
 		return json.Marshal(result)
 	})
@@ -136,7 +701,58 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err)
 		return
 	}
+	if err := s.ensureDiscoveryBindingForPool(r.Context(), namespace, result); err != nil {
+		s.writeStoreError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) ensureDiscoveryBindingForPool(ctx context.Context, namespace string, pool adminv1.BackendPool) error {
+	if s.DiscoveryAuthority == nil || pool.Spec.Discovery == nil || pool.Meta.UID == "" {
+		return nil
+	}
+	bindingID := pool.Spec.Discovery.EffectiveBindingID(pool.Meta.UID)
+	source := pool.Spec.Discovery.EffectiveSource()
+	if source == "" {
+		source = "dynamic"
+	}
+	return s.DiscoveryAuthority.CreateBinding(ctx, discovery.BindingKey{
+		Namespace: namespace,
+		PoolUID:   pool.Meta.UID,
+		BindingID: bindingID,
+	}, discovery.Definition{
+		Source:      source,
+		AddressMode: pool.Spec.Discovery.EffectiveAddressMode(),
+		Selector:    maps.Clone(pool.Spec.Discovery.Selector),
+	})
+}
+
+func (s *Server) ensurePlanDiscoveryBindings(ctx context.Context, plan planv1.Plan) error {
+	if s.DiscoveryAuthority == nil {
+		return nil
+	}
+	for _, pool := range plan.Pools {
+		if pool.DiscoveryBindingID == "" || pool.UID == "" {
+			continue
+		}
+		key := discovery.BindingKey{
+			Namespace: pool.PoolNamespace(),
+			PoolUID:   pool.UID,
+			BindingID: pool.DiscoveryBindingID,
+		}
+		if _, err := s.DiscoveryAuthority.Snapshot(ctx, key); err == nil {
+			continue
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err := s.DiscoveryAuthority.CreateBinding(ctx, key, discovery.Definition{
+			Source: "dynamic",
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleGetPool(w http.ResponseWriter, r *http.Request) {
@@ -164,6 +780,10 @@ func (s *Server) handlePutPlugin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	source, ok := s.beginWrite(w, r, grant)
+	if !ok {
+		return
+	}
 	var spec adminv1.PluginVersionSpec
 	if !decodeJSON(w, r, &spec) {
 		return
@@ -176,7 +796,7 @@ func (s *Server) handlePutPlugin(w http.ResponseWriter, r *http.Request) {
 	var result adminv1.PluginVersion
 	err := s.saveDeclaration(r.Context(), store.Key{
 		Namespace: namespace, Kind: "PluginVersion", Name: name + "@" + version,
-	}, r.Header.Get("If-Match"), grant, func(meta adminv1.ResourceMeta) ([]byte, error) {
+	}, r.Header.Get("If-Match"), source, func(meta adminv1.ResourceMeta) ([]byte, error) {
 		result = adminv1.PluginVersion{Meta: meta, Spec: spec}
 		return json.Marshal(result)
 	})
@@ -214,6 +834,10 @@ func (s *Server) handlePutCredential(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	source, ok := s.beginWrite(w, r, grant)
+	if !ok {
+		return
+	}
 	if s.Credentials == nil {
 		writeAPIError(w, unavailableError("credential service is not configured"))
 		return
@@ -222,7 +846,6 @@ func (s *Server) handlePutCredential(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	source := adminv1.Source{Kind: "admin", ExternalID: grant.Subject}
 	result, err := s.Credentials.PutCredential(
 		contextWithSource(r.Context(), source),
 		namespace,
@@ -280,7 +903,7 @@ func (s *Server) saveDeclaration(
 	ctx context.Context,
 	key store.Key,
 	ifMatch string,
-	grant TokenGrant,
+	source adminv1.Source,
 	payload func(adminv1.ResourceMeta) ([]byte, error),
 ) error {
 	if s.Store == nil {
@@ -308,9 +931,11 @@ func (s *Server) saveDeclaration(
 			Namespace: key.Namespace,
 			Name:      declarationName(key),
 			Revision:  revision,
-			Source:    adminv1.Source{Kind: "admin", ExternalID: grant.Subject},
+			Source:    source,
 		}
-		if key.Kind == "BackendPool" || key.Kind == "Entry" || key.Kind == "ModelRoute" {
+		if source.Kind == adminv1.SourceKindCRD && source.ExternalID != "" {
+			meta.UID = source.ExternalID
+		} else if key.Kind == "BackendPool" || key.Kind == "Entry" || key.Kind == "ModelRoute" {
 			meta.UID = key.Kind + "/" + key.Namespace + "/" + declarationName(key)
 		}
 		data, err := payload(meta)

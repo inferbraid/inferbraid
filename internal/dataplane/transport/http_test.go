@@ -159,9 +159,11 @@ func TestExecuteRejectsLoopbackBeforeSending(t *testing.T) {
 
 func TestExecuteAllowsLoopbackAndInjectsCredentialAfterValidation(t *testing.T) {
 	t.Parallel()
-	var gotAuth string
+	var gotAuth, gotAPIKey, gotCookie string
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
+		gotAPIKey = r.Header.Get("X-Api-Key")
+		gotCookie = r.Header.Get("Cookie")
 	}))
 	t.Cleanup(srv.Close)
 
@@ -175,11 +177,14 @@ func TestExecuteAllowsLoopbackAndInjectsCredentialAfterValidation(t *testing.T) 
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer caller")
+	req.Header.Set("X-Api-Key", "caller-secret")
+	req.Header.Set("Cookie", "session=caller-secret")
 	resp, evidence, err := client.Execute(context.Background(), transport.Attempt{
 		Request:          req,
 		TargetID:         "endpoint-a",
 		TargetGeneration: "generation-1",
 		Revalidate:       func(_, _ string) bool { return true },
+		CallerAuthFields: []string{"X-Api-Key"},
 		Credential:       &transport.Credential{Header: "Authorization", Value: "Bearer upstream"},
 	})
 	if resp != nil && resp.Body != nil {
@@ -193,6 +198,12 @@ func TestExecuteAllowsLoopbackAndInjectsCredentialAfterValidation(t *testing.T) 
 	}
 	if gotAuth != "Bearer upstream" {
 		t.Fatalf("authorization = %q", gotAuth)
+	}
+	if gotAPIKey != "" {
+		t.Fatalf("x-api-key leaked upstream: %q", gotAPIKey)
+	}
+	if gotCookie != "" {
+		t.Fatalf("cookie leaked upstream: %q", gotCookie)
 	}
 }
 

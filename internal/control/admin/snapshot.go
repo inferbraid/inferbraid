@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/internal/control/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/version"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
@@ -27,6 +28,7 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		"entries":     {},
 		"pools":       {},
 		"credentials": {},
+		"callerKeys":  {},
 		"routes":      {},
 		"plugins":     {},
 	}
@@ -38,12 +40,17 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	for _, obj := range objects {
 		switch obj.Key.Kind {
 		case "Entry":
-			resources["entries"] = append(resources["entries"], json.RawMessage(obj.Payload))
+			// Caller key material is write-only; snapshots carry only metadata.
+			resources["entries"] = append(resources["entries"], sanitizeEntryPayload(obj.Payload))
 		case "BackendPool":
 			resources["pools"] = append(resources["pools"], json.RawMessage(obj.Payload))
 		case "credential":
 			// Credential Admin payloads are already redacted metadata.
 			resources["credentials"] = append(resources["credentials"], json.RawMessage(obj.Payload))
+		case callerkeys.StoreKind:
+			if redacted, ok := callerkeys.RedactPayload(obj.Payload); ok {
+				resources["callerKeys"] = append(resources["callerKeys"], redacted)
+			}
 		case "ModelRoute":
 			resources["routes"] = append(resources["routes"], json.RawMessage(obj.Payload))
 		case "PluginVersion":

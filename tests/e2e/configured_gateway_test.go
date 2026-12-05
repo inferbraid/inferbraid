@@ -275,14 +275,20 @@ func putConfiguredDeclarations(
 ) declarationRevisions {
 	t.Helper()
 	authConfig := json.RawMessage(fmt.Sprintf(`{"keys":{%q:"configured-user"}}`, configuredAPIKey))
-	entry := adminv1.EntrySpec{
-		ReleaseGroup: "configured-e2e",
-		Listener:     "data",
-		Host:         configuredHost,
-		PathPrefix:   "/",
-		MatchMode:    "by_model",
-		Protocol:     adminv1.PluginMount{Active: "openai-chat@builtin"},
-		PrimaryAuth:  &adminv1.PluginMount{Active: "api-key@builtin", Config: authConfig},
+	entry := struct {
+		adminv1.EntrySpec
+		AuthMode string `json:"authMode"`
+	}{
+		EntrySpec: adminv1.EntrySpec{
+			ReleaseGroup: "configured-e2e",
+			Listener:     "data",
+			Host:         configuredHost,
+			PathPrefix:   "/",
+			MatchMode:    "by_model",
+			Protocol:     adminv1.PluginMount{Active: "openai-chat@builtin"},
+			PrimaryAuth:  &adminv1.PluginMount{Active: "api-key@builtin", Config: authConfig},
+		},
+		AuthMode: "public",
 	}
 	poolA := adminv1.BackendPoolSpec{
 		Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
@@ -399,6 +405,13 @@ func publishPlan(
 
 func waitAdmitted(t *testing.T, client *http.Client, adminURL, revision string) {
 	t.Helper()
+	type admissionStatus struct {
+		CommittedRevision string `json:"committedRevision"`
+		AppliedRevision   string `json:"appliedRevision"`
+		Admitted          bool   `json:"admitted"`
+		Error             string `json:"error,omitempty"`
+	}
+	var last admissionStatus
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, adminURL+"/admin/v1/status", nil)
@@ -407,13 +420,12 @@ func waitAdmitted(t *testing.T, client *http.Client, adminURL, revision string) 
 		}
 		response, err := client.Do(request)
 		if err == nil {
-			var status struct {
-				CommittedRevision string `json:"committedRevision"`
-				AppliedRevision   string `json:"appliedRevision"`
-				Admitted          bool   `json:"admitted"`
-			}
+			var status admissionStatus
 			decodeErr := json.NewDecoder(response.Body).Decode(&status)
 			_ = response.Body.Close()
+			if decodeErr == nil && response.StatusCode == http.StatusOK {
+				last = status
+			}
 			if decodeErr == nil && response.StatusCode == http.StatusOK &&
 				status.CommittedRevision == revision &&
 				status.AppliedRevision == revision && status.Admitted {
@@ -422,7 +434,7 @@ func waitAdmitted(t *testing.T, client *http.Client, adminURL, revision string) 
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("revision %q was not applied and admitted", revision)
+	t.Fatalf("revision %q was not applied and admitted; last status=%+v", revision, last)
 }
 
 func adminRequest(t *testing.T, client *http.Client, method, target, ifMatch string, value any) *http.Response {

@@ -11,7 +11,7 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
-func TestAccessLogRedactsSecrets(t *testing.T) {
+func TestAccessLogUsesNormalizedWhitelistedFields(t *testing.T) {
 	t.Parallel()
 
 	var buf bytes.Buffer
@@ -23,11 +23,16 @@ func TestAccessLogRedactsSecrets(t *testing.T) {
 
 	_, err = inst.(plugin.Observer).ConsumeEvents(context.Background(), plugin.EventBatch{
 		Events: []plugin.Event{{
-			ID: "1", RequestID: "r", AttemptID: "a", Type: "access",
+			ID: "1", RequestID: "r", AttemptID: "a", Type: "request.completed",
 			Payload: map[string]any{
+				"event":         "request.completed",
+				"entryId":       "chat",
+				"routeKey":      "model-a",
+				"status":        200,
+				"durationMs":    12,
+				"host":          "caller.example.test",
+				"path":          "/v1/chat/completions",
 				"authorization": "Bearer abc",
-				"path":          "/v1/models",
-				"apiKey":        "secret-key",
 			},
 		}},
 	})
@@ -46,13 +51,58 @@ func TestAccessLogRedactsSecrets(t *testing.T) {
 	if text == "" {
 		t.Fatal("expected log line")
 	}
-	if strings.Contains(text, "Bearer abc") || strings.Contains(text, "secret-key") {
-		t.Fatalf("secrets leaked: %s", text)
+	for _, forbidden := range []string{"Bearer abc", "caller.example.test", "/v1/chat/completions"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("unexpected raw field %q in %s", forbidden, text)
+		}
 	}
-	if !strings.Contains(text, "[redacted]") {
-		t.Fatalf("missing redaction: %s", text)
+	for _, want := range []string{"request.completed", "chat", "model-a", "200"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing normalized field %q in %s", want, text)
+		}
 	}
-	if !strings.Contains(text, "/v1/models") {
-		t.Fatalf("safe fields should remain: %s", text)
+}
+
+func TestAccessLogDropsWhenQueueFull(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	inst, err := (accesslog.Factory{Writer: &blockingWriter{release: release}}).Create(
+		context.Background(), []byte(`{"queueSize":1,"workers":1}`))
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		close(release)
+		_ = inst.Close(context.Background())
+	})
+	observer := inst.(plugin.Observer)
+	for i := range 3 {
+		ack, err := observer.ConsumeEvents(context.Background(), plugin.EventBatch{Events: []plugin.Event{{
+			ID: string(rune('a' + i)), Type: "request.completed",
+			Payload: map[string]any{"event": "request.completed", "status": 200},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 && ack.Dropped != 1 {
+			t.Fatalf("ack = %+v", ack)
+		}
+	}
+	if got := inst.(interface{ DroppedCount() int64 }).DroppedCount(); got < 1 {
+		t.Fatalf("dropped = %d", got)
+	}
+}
+
+type blockingWriter struct {
+	release chan struct{}
+	once    bool
+}
+
+func (w *blockingWriter) Write(p []byte) (int, error) {
+	if !w.once {
+		w.once = true
+		<-w.release
+	}
+	return len(p), nil
 }

@@ -108,20 +108,27 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return !control.Ready() })
+	if api.writes(entryPath) != 2 || api.deletes.Load() != 0 {
+		t.Fatal("incomplete list deleted or rewrote the Admin mirror")
+	}
 	if _, err := resource.Create(ctx, declaration(t, &v1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "team", UID: "entry-2", Generation: 1},
 		Spec:       adminv1.EntrySpec{Host: "new.example.com"},
 	}, "Entry"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	if api.writes(entryPath) != 2 || api.deletes.Load() != 0 {
+		t.Fatal("recreated UID mutated the Admin mirror before the list recovered")
+	}
 	failLists.Store(false)
 	waitFor(t, func() bool {
-		value, _ := resource.Get(ctx, "chat", metav1.GetOptions{})
-		return conditionMatches(t, value, "Degraded", metav1.ConditionTrue, 1)
+		value, err := resource.Get(ctx, "chat", metav1.GetOptions{})
+		if err != nil || value.Object["status"] == nil {
+			return false
+		}
+		return api.deletes.Load() == 1 && api.writes(entryPath) == 3 &&
+			conditionMatches(t, value, "Programmed", metav1.ConditionTrue, 1)
 	})
-	if api.writes(entryPath) != 2 || api.releaseCount() != 2 || api.deletes.Load() != 0 {
-		t.Fatal("incomplete list or recreated UID mutated the Admin mirror or live plan")
-	}
 }
 
 func TestControllerUsesExplicitCoreSelectionsAndRotatesOnlyReferencedSecret(t *testing.T) {
@@ -212,6 +219,92 @@ func TestControllerReportsDynamicDiscoveryUnavailableWithoutSendingInventory(t *
 	}
 }
 
+func TestControllerWatchesPodsAndPushesDynamicDiscoveryWithoutExtraRelease(t *testing.T) {
+	api := newAdminFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	podResource := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	makePod := func(name, uid, ip string, ready bool) *unstructured.Unstructured {
+		status := "False"
+		if ready {
+			status = "True"
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Pod",
+			"metadata": map[string]any{
+				"namespace": "team",
+				"name":      name,
+				"uid":       uid,
+				"labels":    map[string]any{"app": "qwen3"},
+			},
+			"status": map[string]any{
+				"phase": "Running",
+				"podIP": ip,
+				"conditions": []any{
+					map[string]any{"type": "Ready", "status": status},
+				},
+			},
+		}}
+	}
+
+	kube := testKubeWithPods(t,
+		declaration(t, &v1alpha1.BackendPool{
+			ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: "team", UID: "k8s-pool-uid", Generation: 1},
+			Spec: adminv1.BackendPoolSpec{
+				Kind: "self_hosted",
+				Discovery: &adminv1.DiscoverySpec{
+					Source:   "selector",
+					Selector: map[string]string{"app": "qwen3"},
+					Port:     8000,
+					Scheme:   "http",
+				},
+			},
+		}, "BackendPool"),
+		makePod("qwen-0", "pod-0", "10.0.0.10", true),
+		makePod("qwen-1", "pod-1", "10.0.0.11", false),
+	)
+
+	control := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 50*time.Millisecond)
+	done := make(chan struct{})
+	go func() { defer close(done); control.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	// Wait for initial publish + Ready pod inventory push.
+	waitFor(t, func() bool {
+		return control.Ready() && api.releaseCount() == 1 && len(api.latestEndpoints()) == 1
+	})
+	initial := api.latestEndpoints()
+	if initial[0].Address != "http://10.0.0.10:8000" {
+		t.Fatalf("unexpected initial discovered endpoint: %+v", initial)
+	}
+	if api.lastDiscoveryPoolUID() != "k8s-pool-uid" {
+		t.Fatalf("expected discovery calls to use the CRD-sourced Admin pool UID, got %q", api.lastDiscoveryPoolUID())
+	}
+
+	// Add a second Ready pod -> Operator pushes 2 endpoints without creating a new release.
+	if _, err := kube.Resource(podResource).Namespace("team").Create(ctx, makePod("qwen-2", "pod-2", "10.0.0.12", true), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(api.latestEndpoints()) == 2 })
+	if api.releaseCount() != 1 {
+		t.Fatalf("pod scale-up must not create a new release; releases=%d", api.releaseCount())
+	}
+
+	// Delete the first pod -> Operator pushes only qwen-2 without creating a new release.
+	if err := kube.Resource(podResource).Namespace("team").Delete(ctx, "qwen-0", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		eps := api.latestEndpoints()
+		return len(eps) == 1 && eps[0].Address == "http://10.0.0.12:8000"
+	})
+	if api.releaseCount() != 1 {
+		t.Fatalf("pod scale-down must not create a new release; releases=%d", api.releaseCount())
+	}
+}
+
 func probeCode(handler http.Handler, path string) int {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
@@ -225,6 +318,19 @@ func testKube(t *testing.T, objects ...runtime.Object) *fake.FakeDynamicClient {
 		t.Fatal(err)
 	}
 	return fake.NewSimpleDynamicClient(scheme, objects...)
+}
+
+func testKubeWithPods(t *testing.T, objects ...runtime.Object) *fake.FakeDynamicClient {
+	t.Helper()
+	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		v1alpha1.GroupVersion.WithResource("entries"):        "EntryList",
+		v1alpha1.GroupVersion.WithResource("modelroutes"):    "ModelRouteList",
+		v1alpha1.GroupVersion.WithResource("backendpools"):   "BackendPoolList",
+		v1alpha1.GroupVersion.WithResource("pluginversions"): "PluginVersionList",
+		v1alpha1.GroupVersion.WithResource("credentials"):    "CredentialList",
+		{Version: "v1", Resource: "pods"}:                    "PodList",
+		{Version: "v1", Resource: "secrets"}:                 "SecretList",
+	}, objects...)
 }
 
 func declaration(t *testing.T, object runtime.Object, kind string) *unstructured.Unstructured {
@@ -277,17 +383,20 @@ func waitFor(t *testing.T, condition func() bool) {
 }
 
 type adminFixture struct {
-	mu             sync.Mutex
-	client         *adminclient.Client
-	objects        map[string]map[string]any
-	calls          map[string]int
-	releases       []adminv1.ReleaseRequest
-	byID           map[string]adminv1.Release
-	base           string
-	material       string
-	admitted       atomic.Bool
-	deletes        atomic.Int32
-	loseReleaseAck atomic.Bool
+	mu               sync.Mutex
+	client           *adminclient.Client
+	objects          map[string]map[string]any
+	calls            map[string]int
+	releases         []adminv1.ReleaseRequest
+	byID             map[string]adminv1.Release
+	base             string
+	material         string
+	admitted         atomic.Bool
+	deletes          atomic.Int32
+	loseReleaseAck   atomic.Bool
+	writerGen        int
+	discoveryPoolUID string
+	endpoints        []adminv1.Endpoint
 }
 
 func newAdminFixture(t *testing.T) *adminFixture {
@@ -319,6 +428,18 @@ func (a *adminFixture) writes(path string) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.calls[path]
+}
+
+func (a *adminFixture) latestEndpoints() []adminv1.Endpoint {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]adminv1.Endpoint(nil), a.endpoints...)
+}
+
+func (a *adminFixture) lastDiscoveryPoolUID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.discoveryPoolUID
 }
 
 func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
@@ -375,6 +496,38 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 			return
 		}
 		reply(202, release)
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/discovery/bindings"):
+		reply(200, map[string]any{"bindings": []adminv1.DiscoveryBinding{}})
+	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/writer"):
+		var req adminv1.SetWriterRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode set writer: %v", err)
+			reply(400, adminv1.APIError{Code: adminv1.ErrorInvalidArgument})
+			return
+		}
+		a.writerGen++
+		a.discoveryPoolUID = req.PoolUID
+		reply(200, adminv1.DiscoveryBinding{
+			Namespace:        "team",
+			PoolUID:          req.PoolUID,
+			WriterGeneration: "1",
+		})
+	case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/endpoints"):
+		var req adminv1.ReplaceEndpointsRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode replace endpoints: %v", err)
+			reply(400, adminv1.APIError{Code: adminv1.ErrorInvalidArgument})
+			return
+		}
+		a.discoveryPoolUID = req.PoolUID
+		a.endpoints = append([]adminv1.Endpoint(nil), req.Endpoints...)
+		reply(200, adminv1.EndpointInventory{
+			WriterGeneration: req.WriterGeneration,
+			InventoryVersion: req.InventoryVersion,
+			Endpoints:        a.endpoints,
+		})
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/observations"):
+		reply(422, adminv1.APIError{Code: adminv1.ErrorDependencyUnsatisfied, Message: "no pending refresh"})
 	case r.Method == http.MethodGet:
 		value, ok := a.objects[r.URL.Path]
 		if !ok {
@@ -391,7 +544,23 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 		if _, ok := spec["meta"]; ok {
 			t.Error("Core PUT expects a spec (or CredentialWrite), not client provenance")
 		}
-		metadata := adminv1.ResourceMeta{Source: adminv1.Source{Kind: "admin", ExternalID: "test-user"}}
+		metadata := adminv1.ResourceMeta{Source: adminv1.Source{Kind: adminv1.SourceKindAdmin, ExternalID: "test-user"}}
+		if r.Header.Get(adminv1.HeaderSourceKind) == adminv1.SourceKindCRD {
+			externalID := r.Header.Get(adminv1.HeaderSourceExternalID)
+			if externalID == "" {
+				reply(http.StatusBadRequest, adminv1.APIError{Code: adminv1.ErrorInvalidArgument, Message: "missing CRD external id"})
+				return
+			}
+			metadata.Source = adminv1.Source{
+				Kind:       adminv1.SourceKindCRD,
+				ExternalID: externalID,
+				Generation: r.Header.Get(adminv1.HeaderSourceGeneration),
+			}
+			metadata.UID = externalID
+		} else if strings.Contains(r.URL.Path, "/pools/") {
+			name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			metadata.UID = "admin-uid-" + name
+		}
 		if current, ok := a.objects[r.URL.Path]; ok {
 			expected := current["meta"].(adminv1.ResourceMeta).Revision
 			if r.Header.Get("If-Match") != expected {
@@ -417,9 +586,24 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 		a.objects[r.URL.Path] = value
 		reply(200, value)
 	case r.Method == http.MethodDelete:
+		current, ok := a.objects[r.URL.Path]
+		if !ok {
+			notFound()
+			return
+		}
+		meta := current["meta"].(adminv1.ResourceMeta)
+		if r.Header.Get("If-Match") != meta.Revision {
+			reply(http.StatusPreconditionFailed, adminv1.APIError{Code: adminv1.ErrorPreconditionMismatch})
+			return
+		}
+		if meta.Source.Kind != adminv1.SourceKindCRD || meta.Source.ExternalID == "" {
+			t.Error("delete requested without CRD provenance")
+			reply(http.StatusConflict, adminv1.APIError{Code: adminv1.ErrorConflict})
+			return
+		}
+		delete(a.objects, r.URL.Path)
 		a.deletes.Add(1)
-		t.Error("Core source metadata does not prove a Kubernetes UID for deletion")
-		w.WriteHeader(204)
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		t.Errorf("unexpected Admin call: %s %s", r.Method, r.URL.Path)
 		notFound()

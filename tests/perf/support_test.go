@@ -67,6 +67,8 @@ func startMerged(t *testing.T, storePath, upstream string) *serveProcess {
 	t.Helper()
 	dataAddr := reserveAddress(t)
 	adminAddr := reserveAddress(t)
+	// Keep the metrics server goroutine alive for the fixture lifetime.
+	metricsAddr := reserveAddress(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
@@ -74,6 +76,7 @@ func startMerged(t *testing.T, storePath, upstream string) *serveProcess {
 			StoreDSN:      "sqlite://" + storePath,
 			Listen:        dataAddr,
 			AdminListen:   adminAddr,
+			MetricsAddr:   metricsAddr,
 			ReleaseGroup:  perfGroup,
 			Upstream:      upstream,
 			ReadTimeout:   10 * time.Second,
@@ -278,14 +281,20 @@ func putPerfDeclarations(
 ) declarationSet {
 	t.Helper()
 	authConfig := json.RawMessage(fmt.Sprintf(`{"keys":{%q:"perf-user"}}`, perfAPIKey))
-	entry := adminv1.EntrySpec{
-		ReleaseGroup: perfGroup,
-		Listener:     "data",
-		Host:         perfHost,
-		PathPrefix:   "/",
-		MatchMode:    "by_model",
-		Protocol:     adminv1.PluginMount{Active: "openai-chat@builtin"},
-		PrimaryAuth:  &adminv1.PluginMount{Active: "api-key@builtin", Config: authConfig},
+	entry := struct {
+		adminv1.EntrySpec
+		AuthMode string `json:"authMode"`
+	}{
+		EntrySpec: adminv1.EntrySpec{
+			ReleaseGroup: perfGroup,
+			Listener:     "data",
+			Host:         perfHost,
+			PathPrefix:   "/",
+			MatchMode:    "by_model",
+			Protocol:     adminv1.PluginMount{Active: "openai-chat@builtin"},
+			PrimaryAuth:  &adminv1.PluginMount{Active: "api-key@builtin", Config: authConfig},
+		},
+		AuthMode: "public",
 	}
 	endpoints := []adminv1.Endpoint{
 		{ID: "a-1", Generation: "g1", Address: poolAURL, Selectable: true},

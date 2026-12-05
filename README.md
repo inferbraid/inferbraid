@@ -1,80 +1,89 @@
-# InferBraid
+<p align="center">
+  <img src="assets/logo/inferbraid-icon.svg" width="100" height="100" alt="InferBraid Logo">
+</p>
 
-微内核、全插件化的双层（L1/L2）云原生 AI 推理网关。
+<h1 align="center">InferBraid</h1>
 
-> 当前仓库处于 Core 工程化落地阶段：**Operator 暂缓**；优先交付控制面/数据面、插件协议与内置插件。
+<p align="center"><strong>One inference endpoint. Two levels of routing. Built to extend.</strong></p>
 
-## 文档
+<p align="center">
+  <a href="#overview">Overview</a> ·
+  <a href="#key-features">Key Features</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#getting-started">Getting Started</a> ·
+  <a href="#dashboard">Dashboard</a> ·
+  <a href="https://github.com/inferbraid/inferbraid/releases">Releases</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-| 文档 | 用途 |
-| --- | --- |
-| [架构总纲](docs/inferbraid-architecture-design.md) | 资源模型与系统边界 |
-| [开发指南](docs/inferbraid-development-guide.md) | 代码布局与验收门槛 |
-| [组件开发手册](docs/inferbraid-component-development.md) | 组件协议与职责 |
-| [插件开发手册](docs/inferbraid-plugin-development.md) | 九类插件与载体 |
-| [支持矩阵](docs/inferbraid-support-matrix.md) | 设计 vs Mock/真实依赖证据；Gateway API/EPP 延后 |
+## Overview
 
-## 快速开始
+InferBraid is an open-source AI inference gateway for self-hosted replicas and external model APIs. Clients send OpenAI Chat requests using a stable model name. Operators can shift traffic between pools, change the upstream model, or publish a new scheduling policy without changing client code.
 
-```bash
-# 依赖：Go 1.26+、golangci-lint、Make
-make tidy
-make check
-make build
-./bin/inferbraid version
-./bin/inferbraid serve --help
-```
+## Key Features
 
-合并模式（开发/单机）：
+- **Designed for full pluggability.** Typed stages separate protocol handling, authentication, routing, and other policies from host-owned safety checks. Today, third-party plugins can implement L1 `Match` / `Filter` and L2 `Filter` / `Score` using public Protobuf over a Unix socket, with no gateway rebuild.
+- **Two-level routing.** L1 selects a service pool; L2 selects a replica inside a self-hosted pool. External API pools skip L2.
+- **Versioned releases.** Save drafts, preview changes, and publish through the Dashboard, CLI, or Admin REST API. A candidate that fails preparation does not replace the active plan.
+- **JSON and streaming.** Use the same Chat endpoint for JSON responses and Server-Sent Events (SSE).
+- **Separate credentials.** Admin tokens, caller API keys, and upstream credentials serve different roles. The gateway does not forward the caller's key to the model provider.
 
-```bash
-./bin/inferbraid serve \
-  --store sqlite:///tmp/inferbraid.db \
-  --listen :8080 \
-  --admin-listen :9090
-```
+## Architecture
 
-该模式支持通过 Admin 写入声明、预览并发布执行计划；数据面在计划应用并获准入流后按配置提供推理服务。可运行的本地 Mock 示例见
-[examples/standalone](examples/standalone/README.md)，该示例不使用 `--upstream`。
+![InferBraid architecture: versioned releases, two-level routing, and external decision plugins](assets/architecture.svg)
 
-## 仓库布局
+- **Control plane:** Owns configuration and the Store, compiles immutable plans, and coordinates releases.
+- **Data plane:** Authenticates callers, selects a pool and, where applicable, a replica, then sends the request to an authorized backend. It runs from a local plan without contacting the control plane for each request.
+- **Plugin runtime:** Loads pinned implementations during preparation and exposes only the inputs a stage needs. The host validates routing decisions before forwarding a request.
 
-```
-cmd/inferbraid/          # 进程入口
-api/                     # Admin / Sync / Plugin / Plan 契约
-sdk/go/                  # 对外 Go SPI（插件与 Store）
-internal/control/        # 控制面
-internal/dataplane/      # 数据面
-internal/plugins/        # 内置插件与载体适配
-operator/                # （延后）独立 Operator 模块
-```
+Run both planes in one process or split them into separate processes using mTLS for control sync. The [architecture guide](docs/architecture.md) covers component responsibilities, resource definitions, release and request paths, and developer integration points.
 
-## 质量门禁
+## Getting Started
+
+1. **Deploy Core.** Follow the [binary or Docker quickstart](docs/quickstart.md) to start the gateway, open the embedded Dashboard, and publish your first model.
+2. **Try the gateway without a model server.** Run the example below. It publishes a plan and sends a Chat request to a local mock model.
+3. **Write a plugin.** Follow the [plugin development guide](docs/plugins.md) and run the [L2 scorer example](examples/plugins/l2-score-grpc/README.md) to see the gateway select the `preferred` replica.
+
+Run the mock example from the repository root on Linux with the Go toolchain from `go.mod`, Make, Bash, Python 3, and curl:
 
 ```bash
-make fmt      # gofmt + goimports
-make vet
-make test
-make test-e2e # 配置发布链路及隔离的 --upstream 演示链路
-make test-perf # 本地 Mock 性能基线；报告写入 tests/perf/out/
-make lint     # golangci-lint
-make check    # 本地一键门禁
-make ci       # CI 门禁（不改写格式）
-```
-
-`make test-perf` 数字仅对当次报告中的机器与负载有效，**不是**生产 SLO。支持声明以
-[支持矩阵](docs/inferbraid-support-matrix.md) 为准；Gateway API / EPP 未支持。
-
-本地冒烟（手动）：
-
-```bash
-./scripts/local-smoke.sh
-# 或
 make build build-mock
-./bin/mockopenai --listen :18081 &
-./bin/inferbraid serve --listen :18080 --admin-listen :19090 --upstream http://127.0.0.1:18081
+bash ./examples/standalone/run.sh
 ```
+
+## Dashboard
+
+The Core binary and Docker image ship with an embedded Admin Dashboard. Open it on the Admin listener (`http://127.0.0.1:9090/` in the [quickstart](docs/quickstart.md)); there is no separate frontend to deploy. Use it to manage caller keys, configure entries, model routes and backend pools, and preview and publish configuration changes.
+
+![InferBraid Dashboard plugin catalog showing stages and publishability](assets/dashboard/plugin-catalog.png)
+
+The plugin catalog distinguishes versions available for publishing from registered-only implementations.
+
+<details>
+<summary>More Dashboard screenshots</summary>
+
+**Caller API keys:** manage inbound credentials and review entry and model scopes.
+
+![Caller API keys and their scopes, with the key prefix redacted](assets/dashboard/caller-api-keys.png)
+
+**Entries:** configure the gateway's request entry points.
+
+![Dashboard Entries page showing a configured Chat entry](assets/dashboard/entries.png)
+
+**Backend pools:** configure the upstream and choose filter, score, and pick stages for a self-hosted pool.
+
+![New self-hosted backend pool form showing the L2 pipeline editor](assets/dashboard/backend-pool.png)
+
+</details>
+
+## Current Scope
+
+Start with single-node SQLite, static backends, OpenAI Chat JSON/SSE, and the four external routing stages above. Mock-backed tests cover these paths; they do not establish compatibility with a specific inference engine or a production SLO. Other external stages, WASM/CEL carrier experiments, and Gateway API / EPP are outside the current Core release scope. See the [architecture guide](docs/architecture.md#current-scope) for details.
+
+## Contribute
+
+Read [CONTRIBUTING](CONTRIBUTING.md) for the development setup and test commands. Use [GitHub Issues](https://github.com/inferbraid/inferbraid/issues) for bugs and feature proposals. Report vulnerabilities privately as described in the [security policy](SECURITY.md).
 
 ## License
 
-Apache-2.0
+[Apache License 2.0](LICENSE)

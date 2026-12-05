@@ -55,6 +55,9 @@ func TestStaticChatPlanGoldenDigest(t *testing.T) {
 	if plan.SchemaVersion != planv1.SchemaVersion || plan.ReleaseGroup != "local" {
 		t.Fatalf("unexpected plan identity: schema=%q group=%q", plan.SchemaVersion, plan.ReleaseGroup)
 	}
+	if len(plan.EntryMatches) != 1 || plan.EntryMatches[0].AuthMode != "public" {
+		t.Fatalf("entry auth mode was not compiled: %#v", plan.EntryMatches)
+	}
 	if len(plan.AuthorizedRoutes) != 1 || len(plan.AuthorizedRoutes[0].PoolTargets) != 2 {
 		t.Fatal("expected one route with two ordered pool targets")
 	}

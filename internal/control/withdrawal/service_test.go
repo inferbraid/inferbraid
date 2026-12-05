@@ -269,6 +269,43 @@ func TestSchemaRollbackAndPluginRetention(t *testing.T) {
 	}
 }
 
+func TestExpireAllAdvancesOverdueOperations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, _ := newService(t)
+	future := time.Now().Add(time.Hour)
+	if _, err := svc.Create(ctx, withdrawal.CreateRequest{
+		ID: "w-expire", ReleaseGroup: "rg", InstanceID: "dp-1",
+		AdmissionGeneration: "11", CoverageVersion: "cov-1", ExpiresAt: time.Now().Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(ctx, withdrawal.CreateRequest{
+		ID: "w-future", ReleaseGroup: "rg", InstanceID: "dp-2",
+		AdmissionGeneration: "12", CoverageVersion: "cov-2", ExpiresAt: future,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	expired, err := svc.ExpireAll(ctx, time.Now().Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(expired) != 1 || expired[0].ID != "w-expire" || expired[0].State != withdrawal.StateExpired {
+		t.Fatalf("expired operations = %+v", expired)
+	}
+	if err := svc.MayReplace(expired[0]); err == nil {
+		t.Fatal("expired operation must not allow replacement")
+	}
+	second, err := svc.ExpireAll(ctx, time.Now().Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second) != 0 {
+		t.Fatalf("second scan wrote terminal state again: %+v", second)
+	}
+}
+
 func newService(t *testing.T) (*withdrawal.Service, *fakeDispatcher, *fakeGate) {
 	t.Helper()
 	st, err := sqlite.Open(filepath.Join(t.TempDir(), "withdrawal.db"))

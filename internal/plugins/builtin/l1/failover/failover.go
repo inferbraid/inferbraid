@@ -47,7 +47,7 @@ type instance struct {
 
 // Create implements plugin.Factory.
 func (Factory) Create(_ context.Context, raw []byte) (plugin.Instance, error) {
-	cfg := config{MaxAttempts: 2, RetryOn: []string{"upstream_not_sent"}}
+	cfg := config{RetryOn: []string{"upstream_not_sent"}}
 	if len(bytes.TrimSpace(raw)) > 0 {
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
@@ -62,9 +62,6 @@ func (Factory) Create(_ context.Context, raw []byte) (plugin.Instance, error) {
 		if strings.TrimSpace(id) == "" {
 			return nil, plugin.NewError(plugin.KindInvalidOutput, "bad_config", "failover order entries must be named")
 		}
-	}
-	if cfg.MaxAttempts <= 0 {
-		cfg.MaxAttempts = 2
 	}
 	if len(cfg.RetryOn) == 0 {
 		cfg.RetryOn = []string{"upstream_not_sent"}
@@ -89,11 +86,7 @@ func (i *instance) Failover(_ context.Context, in plugin.FailoverInput) (plugin.
 	if nextIdx < 0 || nextIdx >= len(i.cfg.Order) {
 		return plugin.FailoverResult{}, nil
 	}
-	// maxAttempts counts total pool tries including the failed one.
-	attempt := nextIdx + 1
-	if attempt > i.cfg.MaxAttempts {
-		return plugin.FailoverResult{}, nil
-	}
+	// The host counts actual attempts, which need not start at Order[0].
 	return plugin.FailoverResult{NextPoolID: i.cfg.Order[nextIdx]}, nil
 }
 

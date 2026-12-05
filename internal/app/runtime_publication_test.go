@@ -15,6 +15,7 @@ import (
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
+	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/internal/control/store/sqlite"
 	ctrlsync "github.com/inferbraid/inferbraid/internal/control/sync"
 	"github.com/inferbraid/inferbraid/internal/control/withdrawal"
@@ -38,15 +39,18 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 	}
 	credentialStore := credentials.NewStore(st, key)
 	bindings := credentials.NewMemoryBindings()
-	delivery := credentials.NewDeliveryService(credentialStore, bindings, nil)
+	revocationAuthority := revocations.NewAuthority(st)
+	delivery := credentials.NewDeliveryService(credentialStore, bindings, revocationAuthority)
+	hub := ctrlsync.NewHub(st, []string{"sync/v1"})
+	hub.SetRevocations(revocationAuthority)
 	reg := registry.New()
 	finishGate := make(chan struct{})
 	old := &publicationLease{tag: "old", renew: make(chan struct{}, 10), finish: make(chan string, 1), finishGate: finishGate}
 	newVersion := &publicationLease{tag: "new", renew: make(chan struct{}, 10), finish: make(chan string, 1)}
 	reg.MustRegister(publicationLeaseFactory{versions: map[string]*publicationLease{`"old"`: old, `"new"`: newVersion}})
 	client := transport.NewHTTPClientWithOptions(transport.Options{AllowLoopback: true, RequestTimeout: 4 * time.Second})
-	rt, err := newMergedRuntime(t.Context(), "publication", ctrlsync.NewHub(st, []string{"sync/v1"}),
-		pluginruntime.NewHost(reg), pipeline.New(), bindings, delivery)
+	rt, err := newMergedRuntime(t.Context(), "publication", hub,
+		pluginruntime.NewHost(reg), pipeline.New(), bindings, delivery, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +108,9 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 		credVersion := credential(revision)
 		plan := planv1.Plan{
 			SchemaVersion: planv1.SchemaVersion, ReleaseGroup: "publication", Revision: revision,
-			EntryMatches: []planv1.EntryMatch{{EntryID: "entry", Listener: "data", Host: "*", PathPrefix: "/"}},
+			EntryMatches: []planv1.EntryMatch{{
+				EntryID: "entry", Listener: "data", Host: "*", PathPrefix: "/", AuthMode: "trusted",
+			}},
 			AuthorizedRoutes: []planv1.AuthorizedRoute{{
 				EntryID: "entry", RouteKey: "test", OperationID: "openai.chat",
 				PoolTargets: []planv1.PoolTarget{{PoolID: "pool", Weight: 100}},

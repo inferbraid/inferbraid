@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,20 +41,30 @@ type BreakerLimits struct {
 
 // MountSpec fixes one plugin instance to one stage.
 type MountSpec struct {
-	ID        string
-	PluginKey string
-	Category  plugin.Category
-	Stage     string
-	Config    []byte
-	Required  bool
-	Fallback  Fallback
-	Limits    Limits
+	ID               string
+	PluginKey        string
+	Category         plugin.Category
+	Carrier          plugin.Runtime
+	ImplementationID string
+	Stage            string
+	Config           []byte
+	Required         bool
+	Fallback         Fallback
+	Limits           Limits
+
+	// Governance is projected verbatim from planv1.Stage. A zero value keeps
+	// the fail-closed default used by plans compiled before schema governance.
+	Governance plugin.MountGovernance
+	// RequiredPermissions are checked against the immutable manifest before
+	// any instance is warmed.
+	RequiredPermissions []string
 }
 
 // Plan is the immutable runtime portion of one execution-plan revision.
 type Plan struct {
-	Revision string
-	Mounts   []MountSpec
+	Revision         string
+	Mounts           []MountSpec
+	HostCapabilities plugin.CapabilitySet
 }
 
 // Host prepares plugin snapshots and atomically switches the snapshot used by
@@ -84,9 +94,10 @@ func (h *Host) Prepare(ctx context.Context, plan Plan) (*Snapshot, error) {
 	}
 
 	snapshot := &Snapshot{
-		host:     h,
-		revision: plan.Revision,
-		mounts:   make(map[string]*mount, len(plan.Mounts)),
+		host:         h,
+		revision:     plan.Revision,
+		mounts:       make(map[string]*mount, len(plan.Mounts)),
+		capabilities: cloneCapabilities(plan.HostCapabilities),
 	}
 	h.mu.RLock()
 	active := h.active
@@ -172,9 +183,10 @@ func (h *Host) Close(ctx context.Context) error {
 
 // Snapshot is a fully warmed immutable plugin revision.
 type Snapshot struct {
-	host     *Host
-	revision string
-	mounts   map[string]*mount
+	host         *Host
+	revision     string
+	mounts       map[string]*mount
+	capabilities plugin.CapabilitySet
 
 	mu        sync.Mutex
 	refs      int
@@ -209,17 +221,39 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 		return fmt.Errorf("plugin runtime: plugin %s not registered", spec.PluginKey)
 	}
 	manifest := factory.Manifest()
+	if spec.Carrier != "" && spec.Carrier != manifest.Runtime {
+		return fmt.Errorf("plugin runtime: mount %s carrier %q does not match %q", spec.ID, spec.Carrier, manifest.Runtime)
+	}
+	if spec.ImplementationID != "" && spec.ImplementationID != manifest.ImplementationID {
+		return fmt.Errorf("plugin runtime: mount %s implementation differs from the pinned version", spec.ID)
+	}
 	if spec.Category != "" && spec.Category != manifest.Category {
 		return fmt.Errorf("plugin runtime: mount %s category %q does not match %q", spec.ID, spec.Category, manifest.Category)
 	}
-	if !contains(manifest.Stages, spec.Stage) {
-		return fmt.Errorf("plugin runtime: plugin %s does not declare stage %s", spec.PluginKey, spec.Stage)
+	projection, err := plugin.ProjectStage(manifest, spec.Stage, planCapabilities(s), spec.RequiredPermissions)
+	if err != nil {
+		return fmt.Errorf("plugin runtime: mount %s: %w", spec.ID, err)
+	}
+	if err := plugin.ValidateGovernance(manifest, spec.Stage, spec.Required, spec.Governance); err != nil {
+		return fmt.Errorf("plugin runtime: mount %s: %w", spec.ID, err)
 	}
 	if spec.Fallback != "" && spec.Fallback != FallbackSkip {
 		return fmt.Errorf("plugin runtime: mount %s has unsupported fallback %q", spec.ID, spec.Fallback)
 	}
 	if spec.Required && spec.Fallback != "" {
 		return fmt.Errorf("plugin runtime: required mount %s cannot declare fallback", spec.ID)
+	}
+	if spec.Governance.FailurePolicy == plugin.FailurePolicySkip && spec.Fallback != FallbackSkip {
+		return fmt.Errorf("plugin runtime: mount %s declares skip policy without matching fallback", spec.ID)
+	}
+	if spec.Governance.FailurePolicy == plugin.FailurePolicyFailClosed && spec.Fallback != "" {
+		return fmt.Errorf("plugin runtime: mount %s declares fail_closed with a fallback", spec.ID)
+	}
+	if spec.TimeoutMillis() > 0 && spec.Limits.Deadline > 0 && spec.TimeoutMillis() != spec.Limits.Deadline {
+		return fmt.Errorf("plugin runtime: mount %s has conflicting timeoutMillis and limit deadline", spec.ID)
+	}
+	if timeout := spec.TimeoutMillis(); timeout > 0 {
+		spec.Limits.Deadline = timeout
 	}
 	if err := r.ValidateConfig(spec.PluginKey, spec.Config); err != nil {
 		return fmt.Errorf("plugin runtime: mount %s: %w", spec.ID, err)
@@ -240,10 +274,11 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 		normalized.Category = manifest.Category
 	}
 	s.mounts[spec.ID] = &mount{
-		spec:     normalized,
-		manifest: manifest,
-		instance: instance,
-		governor: newGovernor(spec.Limits),
+		spec:       normalized,
+		manifest:   manifest,
+		instance:   instance,
+		governor:   newGovernor(spec.Limits),
+		projection: projection,
 	}
 	return nil
 }
@@ -347,11 +382,32 @@ func (s *Snapshot) waitClosed(ctx context.Context) error {
 	}
 }
 
+func (s MountSpec) TimeoutMillis() time.Duration {
+	return s.Governance.StageTimeout()
+}
+
+func planCapabilities(s *Snapshot) plugin.CapabilitySet {
+	if s == nil {
+		return nil
+	}
+	return s.capabilities
+}
+
+func cloneCapabilities(in plugin.CapabilitySet) plugin.CapabilitySet {
+	if in == nil {
+		return nil
+	}
+	out := make(plugin.CapabilitySet, len(in))
+	maps.Copy(out, in)
+	return out
+}
+
 type mount struct {
-	spec     MountSpec
-	manifest plugin.Manifest
-	instance plugin.Instance
-	governor *governor
+	spec       MountSpec
+	manifest   plugin.Manifest
+	instance   plugin.Instance
+	governor   *governor
+	projection plugin.StageProjection
 
 	degraded atomic.Uint64
 	callID   atomic.Uint64
@@ -378,6 +434,17 @@ func (r *Ref) DegradedCount() uint64 {
 		return 0
 	}
 	return r.mount.degraded.Load()
+}
+
+// Projection returns the validated stage/permission projection fixed at warmup.
+func (r *Ref) Projection() (plugin.StageProjection, bool) {
+	if r == nil || r.mount == nil {
+		return plugin.StageProjection{}, false
+	}
+	out := r.mount.projection
+	out.MountID = r.mount.spec.ID
+	out.Capabilities = cloneCapabilities(out.Capabilities)
+	return out, true
 }
 
 // Authenticate invokes an Auth mount with only the Auth projection.
@@ -551,6 +618,18 @@ func (r *Ref) Pick(ctx context.Context, call plugin.CallContext, in plugin.L2Dec
 	return value.(plugin.PickResult), nil
 }
 
+// ReleaseInflight clears an optional picker-local optimistic penalty when the
+// selected attempt finishes. It does not expose a general plugin lifecycle
+// hook; durable reservations continue to use L2PostScheduler leases.
+func (r *Ref) ReleaseInflight(candidateID string) {
+	if r == nil || r.mount == nil || r.released.Load() {
+		return
+	}
+	if releaser, ok := r.mount.instance.(interface{ ReleaseInflight(string) }); ok {
+		releaser.ReleaseInflight(candidateID)
+	}
+}
+
 // PostSchedule invokes endpoint-scoped admission.
 func (r *Ref) PostSchedule(ctx context.Context, call plugin.CallContext, in plugin.PostScheduleInput) (plugin.AdmitResult, error) {
 	value, err := r.invoke(ctx, call, plugin.StagePostSchedule, func(ctx context.Context) (any, error) {
@@ -712,10 +791,6 @@ func normalizeSpec(spec MountSpec) MountSpec {
 		spec.Limits.Breaker.HalfOpenProbes = 1
 	}
 	return spec
-}
-
-func contains(values []string, want string) bool {
-	return slices.Contains(values, want)
 }
 
 func supportsStage(instance plugin.Instance, category plugin.Category, stage string) bool {

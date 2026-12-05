@@ -238,11 +238,19 @@ spec:
                         additionalProperties: {type: string}
                 discovery:
                   type: object
-                  required: [definitionRevision]
                   properties:
                     bindingId: {type: string}
-                    definitionRevision: {type: string, minLength: 1}
+                    definitionRevision: {type: string}
                     maxStalenessMillis: {type: integer, format: int64, minimum: 0}
+                    source: {type: string, enum: [selector, service, static]}
+                    selector:
+                      type: object
+                      additionalProperties: {type: string}
+                    serviceName: {type: string}
+                    port: {type: integer, format: int32, minimum: 1, maximum: 65535}
+                    portName: {type: string}
+                    scheme: {type: string, enum: [http, https], default: http}
+                    addressMode: {type: string, enum: [perReplica, aggregatedProxy], default: perReplica}
                 metricsCollectors:
                   type: array
                   items: *pluginMountPool

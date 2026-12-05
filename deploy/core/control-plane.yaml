@@ -2,6 +2,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: inferbraid-control-plane
+  labels:
+    app.kubernetes.io/name: inferbraid
+    app.kubernetes.io/component: control-plane
 spec:
   replicas: 2
   selector:
@@ -11,10 +14,21 @@ spec:
     metadata:
       labels:
         app: inferbraid-control-plane
+        app.kubernetes.io/name: inferbraid
+        app.kubernetes.io/component: control-plane
     spec:
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: inferbraid
-          image: registry.example.com/inferbraid/core:dev
+          image: IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
           args:
             - serve
             - --mode=cp
@@ -27,7 +41,7 @@ spec:
             - --tls-key=/var/run/inferbraid/tls/tls.key
             - --tls-ca=/var/run/inferbraid/trust/ca.crt
             - --wrapping-key-file=/var/run/inferbraid/wrapping/key
-            - --admin-token=$(ADMIN_TOKEN)
+            - --admin-token-file=/var/run/inferbraid/admin/token
           env:
             - name: POD_NAME
               valueFrom:
@@ -38,16 +52,52 @@ spec:
                 secretKeyRef:
                   name: inferbraid-control-store
                   key: dsn
-            - name: ADMIN_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: inferbraid-admin
-                  key: token
+            - name: PROBE_CA_FILE
+              value: /var/run/inferbraid/trust/ca.crt
+            - name: PROBE_CERT_FILE
+              value: /var/run/inferbraid/tls/tls.crt
+            - name: PROBE_KEY_FILE
+              value: /var/run/inferbraid/tls/tls.key
+            - name: PROBE_TIMEOUT_SECONDS
+              value: "3"
           ports:
             - name: admin
               containerPort: 9090
             - name: control
               containerPort: 9091
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          # Control listener only exposes /healthz. Admin /readyz performs a
+          # bounded Store transaction and returns 503 while Store is unavailable.
+          livenessProbe:
+            exec:
+              command:
+                - /usr/local/bin/inferbraid-kube-probe
+                - https://127.0.0.1:9091/healthz
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 4
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - /usr/local/bin/inferbraid-kube-probe
+                - https://127.0.0.1:9090/readyz
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
           volumeMounts:
             - name: tls
               mountPath: /var/run/inferbraid/tls
@@ -58,21 +108,34 @@ spec:
             - name: wrapping
               mountPath: /var/run/inferbraid/wrapping
               readOnly: true
+            - name: admin-token
+              mountPath: /var/run/inferbraid/admin
+              readOnly: true
       volumes:
         - name: tls
           secret:
             secretName: inferbraid-control-tls
+            defaultMode: 0440
         - name: trust
           configMap:
             name: inferbraid-runtime-trust
+            defaultMode: 0444
         - name: wrapping
           secret:
             secretName: inferbraid-wrapping-key
+            defaultMode: 0440
+        - name: admin-token
+          secret:
+            secretName: inferbraid-admin
+            defaultMode: 0440
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: inferbraid-control-plane
+  labels:
+    app.kubernetes.io/name: inferbraid
+    app.kubernetes.io/component: control-plane
 spec:
   selector:
     app: inferbraid-control-plane

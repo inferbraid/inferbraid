@@ -12,8 +12,6 @@ import (
 	"time"
 
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
-	controlrev "github.com/inferbraid/inferbraid/internal/control/revocations"
-	"github.com/inferbraid/inferbraid/internal/dataplane/discovery"
 )
 
 var (
@@ -21,6 +19,8 @@ var (
 	ErrStaleSession = errors.New("dataplane revocations: stale control session")
 	// ErrStaleRefresh means a refresh would replace a newer local watermark.
 	ErrStaleRefresh = errors.New("dataplane revocations: stale refresh")
+	// ErrStaleWatermark prevents an old snapshot from lowering local state.
+	ErrStaleWatermark = errors.New("dataplane revocations: stale watermark")
 	// ErrRevoked means the immutable version cannot be used for a new attempt.
 	ErrRevoked = errors.New("dataplane revocations: version revoked")
 	// ErrExpired means the local authoritative view is missing or expired.
@@ -53,7 +53,7 @@ type View struct {
 	session     string
 	watermark   uint64
 	known       bool
-	records     map[string]controlrev.Record
+	records     map[string]syncv1.RevocationRecord
 	validUntil  time.Time
 	pending     map[string]pendingRefresh
 
@@ -69,7 +69,7 @@ func NewView(group string, clock Clock, validityCap time.Duration) *View {
 	}
 	return &View{
 		group: group, clock: clock, validityCap: max(validityCap, 0),
-		records:    make(map[string]controlrev.Record),
+		records:    make(map[string]syncv1.RevocationRecord),
 		pending:    make(map[string]pendingRefresh),
 		streams:    make(map[string]map[uint64]trackedStream),
 		deadlineID: make(map[string]uint64),
@@ -86,8 +86,43 @@ func (v *View) BeginSession(sessionGeneration string) {
 }
 
 // ApplyPush applies ordinary revocations immediately without extending freshness.
-func (v *View) ApplyPush(snapshot controlrev.Snapshot) error {
+func (v *View) ApplyPush(snapshot syncv1.RevocationSnapshot) error {
+	return v.ApplyPushForSession(snapshot, "")
+}
+
+// ApplyPushForSession applies an ordinary push only when it belongs to the
+// current control session. An old session's push must not restore state.
+func (v *View) ApplyPushForSession(snapshot syncv1.RevocationSnapshot, sessionGeneration string) error {
+	if sessionGeneration != "" && sessionGeneration != v.Session() {
+		return ErrStaleSession
+	}
 	return v.apply(snapshot, time.Time{}, false)
+}
+
+// ApplySnapshot applies a session-bound full snapshot from the sync stream.
+func (v *View) ApplySnapshot(message syncv1.Snapshot) error {
+	if message.Scope.Kind != syncv1.StreamRevocations ||
+		message.Scope.ReleaseGroup != v.group {
+		return fmt.Errorf("dataplane revocations: snapshot scope mismatch")
+	}
+	if message.Digest != syncv1.Digest(message.Payload) {
+		return fmt.Errorf("dataplane revocations: snapshot digest mismatch")
+	}
+	var snapshot syncv1.RevocationSnapshot
+	if err := json.Unmarshal(message.Payload, &snapshot); err != nil {
+		return fmt.Errorf("dataplane revocations: decode snapshot: %w", err)
+	}
+	if message.Version != strconv.FormatUint(snapshot.Watermark, 10) {
+		return fmt.Errorf("dataplane revocations: snapshot version mismatch")
+	}
+	return v.ApplyPushForSession(snapshot, message.SessionGeneration)
+}
+
+// Session returns the currently accepted control-session generation.
+func (v *View) Session() string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.session
 }
 
 // BeginRefresh records a local t0 for an authoritative consistent read.
@@ -129,10 +164,10 @@ func (v *View) ApplyRefresh(result syncv1.RefreshResult) error {
 	current := v.watermark
 	v.mu.Unlock()
 
-	if result.Snapshot == nil || result.Digest != discovery.Digest(result.Snapshot) {
+	if result.Snapshot == nil || result.Digest != syncv1.Digest(result.Snapshot) {
 		return fmt.Errorf("dataplane revocations: refresh digest mismatch")
 	}
-	var snapshot controlrev.Snapshot
+	var snapshot syncv1.RevocationSnapshot
 	if err := json.Unmarshal(result.Snapshot, &snapshot); err != nil {
 		return fmt.Errorf("dataplane revocations: decode refresh: %w", err)
 	}
@@ -145,7 +180,7 @@ func (v *View) ApplyRefresh(result syncv1.RefreshResult) error {
 	return v.apply(snapshot, pending.startedAt.Add(v.validityCap), true)
 }
 
-func (v *View) apply(snapshot controlrev.Snapshot, validUntil time.Time, renew bool) error {
+func (v *View) apply(snapshot syncv1.RevocationSnapshot, validUntil time.Time, renew bool) error {
 	if snapshot.ReleaseGroup != v.group {
 		return fmt.Errorf("dataplane revocations: release group mismatch")
 	}
@@ -153,7 +188,7 @@ func (v *View) apply(snapshot controlrev.Snapshot, validUntil time.Time, renew b
 		if record.ReleaseGroup != "" && record.ReleaseGroup != v.group {
 			return fmt.Errorf("dataplane revocations: record group mismatch")
 		}
-		if record.Kind != controlrev.KindCredential && record.Kind != controlrev.KindPlugin {
+		if record.Kind != syncv1.RevocationKindCredential && record.Kind != syncv1.RevocationKindPlugin {
 			return fmt.Errorf("dataplane revocations: unsupported record kind")
 		}
 		if record.VersionID == "" || record.Watermark > snapshot.Watermark {
@@ -161,11 +196,11 @@ func (v *View) apply(snapshot controlrev.Snapshot, validUntil time.Time, renew b
 		}
 	}
 
-	var applied []controlrev.Record
+	var applied []syncv1.RevocationRecord
 	v.mu.Lock()
 	if snapshot.Watermark < v.watermark {
 		v.mu.Unlock()
-		return controlrev.ErrStaleWatermark
+		return ErrStaleWatermark
 	}
 	for _, record := range snapshot.Records {
 		key := targetKey(record.Kind, record.VersionID)
@@ -189,7 +224,7 @@ func (v *View) apply(snapshot controlrev.Snapshot, validUntil time.Time, renew b
 }
 
 // IsRevoked reports whether new use of a fixed version is forbidden.
-func (v *View) IsRevoked(kind controlrev.Kind, versionID string) bool {
+func (v *View) IsRevoked(kind syncv1.RevocationKind, versionID string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	_, exists := v.records[targetKey(kind, versionID)]
@@ -198,7 +233,7 @@ func (v *View) IsRevoked(kind controlrev.Kind, versionID string) bool {
 
 // CheckNewUse rejects a known revocation immediately and otherwise requires a
 // fresh authoritative view before a new attempt.
-func (v *View) CheckNewUse(kind controlrev.Kind, versionID string) error {
+func (v *View) CheckNewUse(kind syncv1.RevocationKind, versionID string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if _, exists := v.records[targetKey(kind, versionID)]; exists {
@@ -224,6 +259,23 @@ func (v *View) ValidUntil() time.Time {
 	return v.validUntil
 }
 
+// NeedsRefresh reports whether an authoritative refresh should start before
+// the local view becomes unusable. A refresh already in flight is left alone.
+func (v *View) NeedsRefresh(leeway time.Duration) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.session == "" || len(v.pending) > 0 {
+		return false
+	}
+	if !v.known || v.validUntil.IsZero() {
+		return true
+	}
+	if leeway < 0 {
+		leeway = 0
+	}
+	return !v.clock.Now().Add(leeway).Before(v.validUntil)
+}
+
 // Fresh reports whether deadline-constrained new use is allowed.
 func (v *View) Fresh() bool {
 	v.mu.Lock()
@@ -234,7 +286,7 @@ func (v *View) Fresh() bool {
 // Track pins a stream to one immutable credential or plugin version.
 func (v *View) Track(
 	parent context.Context,
-	kind controlrev.Kind,
+	kind syncv1.RevocationKind,
 	versionID string,
 ) (tracked context.Context, release func()) {
 	ctx, cancel := context.WithCancel(parent)
@@ -267,7 +319,7 @@ func (v *View) Track(
 	}
 }
 
-func (v *View) scheduleCancellation(record controlrev.Record) {
+func (v *View) scheduleCancellation(record syncv1.RevocationRecord) {
 	if !record.CancelInFlight {
 		return
 	}
@@ -303,7 +355,7 @@ func (v *View) cancelTargetLocked(key string) {
 	delete(v.streams, key)
 }
 
-func strongerCancellation(next, previous controlrev.Record) bool {
+func strongerCancellation(next, previous syncv1.RevocationRecord) bool {
 	if !next.CancelInFlight {
 		return false
 	}
@@ -316,7 +368,7 @@ func strongerCancellation(next, previous controlrev.Record) bool {
 	return next.HardDeadline.IsZero() || next.HardDeadline.Before(previous.HardDeadline)
 }
 
-func targetKey(kind controlrev.Kind, versionID string) string {
+func targetKey(kind syncv1.RevocationKind, versionID string) string {
 	return string(kind) + "\x00" + versionID
 }
 

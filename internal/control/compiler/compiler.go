@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"path"
 	"slices"
 	"sort"
@@ -13,6 +14,8 @@ import (
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
+	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -26,29 +29,123 @@ const (
 	IssueUnsupportedCapability    = "unsupported_capability"
 	IssuePluginVersionUnavailable = "plugin_version_unavailable"
 	IssueCredentialUnavailable    = "credential_version_unavailable" //nolint:gosec // Stable issue code, not a credential.
+	IssueUnwiredMount             = "unwired_mount"
+	IssueUnpublishableCapability  = "unpublishable_capability"
+	IssueInvalidEndpoint          = "invalid_endpoint"
+	IssueDuplicateEndpoint        = "duplicate_endpoint"
 )
+
+// PluginContractVersion is the watermark shared by the compiler, plugin
+// manifests, and the runtime host. A declaration with another config schema
+// version cannot be pinned into a publishable plan.
+const PluginContractVersion = "plugin/v1"
+
+// Capability execution states distinguish a registered factory from a mount
+// that is warmed and from a stage that has a real request-path call site.
+const (
+	CapabilityRegistered  = "registered"
+	CapabilityPreheatable = "preheatable"
+	CapabilityExecutable  = "executable"
+)
+
+// CapabilityEntry is one row of the publishable capability catalog.
+type CapabilityEntry struct {
+	Name                 string   `json:"name"`
+	Version              string   `json:"version"`
+	Category             string   `json:"category"`
+	Carrier              string   `json:"carrier"`
+	Stages               []string `json:"stages"`
+	State                string   `json:"state"`
+	Publishable          bool     `json:"publishable"`
+	RequiredCapabilities []string `json:"requiredCapabilities,omitempty"`
+	Note                 string   `json:"note,omitempty"`
+}
+
+// CapabilityRestriction records a known factory/carrier combination that is
+// deliberately not publishable in the current build.
+type CapabilityRestriction struct {
+	Name     string `json:"name,omitempty"`
+	Category string `json:"category,omitempty"`
+	Carrier  string `json:"carrier,omitempty"`
+	Stage    string `json:"stage,omitempty"`
+	Field    string `json:"field,omitempty"`
+	Reason   string `json:"reason"`
+	PlanNote string `json:"planNote,omitempty"`
+}
+
+// CapabilityCatalog is the single structured capability description used by
+// the compiler, the host wiring audit, and Dashboard presets. It is derived
+// from the compiler's publishable mount table rather than a second list.
+type CapabilityCatalog struct {
+	SchemaVersion         string                  `json:"schemaVersion"`
+	PluginContractVersion string                  `json:"pluginContractVersion"`
+	Plugins               []CapabilityEntry       `json:"plugins"`
+	Restrictions          []CapabilityRestriction `json:"restrictions"`
+}
+
+// Compiler compiles selected declaration versions. It has no mutable state and
+// can be reused concurrently.
+type Compiler struct {
+	registry *registry.Registry
+}
+
+// Catalog returns the current build's capability catalog. The returned value
+// is a copy; callers may safely retain or serialize it.
+func (c *Compiler) Catalog() CapabilityCatalog {
+	out := CapabilityCatalog{
+		SchemaVersion:         "control/compiler-capabilities/v1",
+		PluginContractVersion: PluginContractVersion,
+	}
+	for _, name := range sortedBuiltinNames() {
+		p := builtinPlugins[name]
+		out.Plugins = append(out.Plugins, CapabilityEntry{
+			Name: p.name, Version: p.version, Category: p.category, Carrier: p.carrier,
+			Stages: append([]string(nil), p.stages...), State: p.executionState,
+			Publishable:          p.executionState == CapabilityExecutable,
+			RequiredCapabilities: append([]string(nil), p.requiredCaps...),
+			Note:                 p.note,
+		})
+	}
+	out.Plugins = append(out.Plugins, catalogOnlyPlugins...)
+	if c.registry != nil {
+		for _, manifest := range c.registry.List() {
+			if capabilities.ExternalManifest(manifest) {
+				out.Plugins = append(out.Plugins, CapabilityEntry{
+					Name: manifest.Name, Version: manifest.Version, Category: string(manifest.Category),
+					Carrier: string(manifest.Runtime), Stages: manifest.Stages,
+					State: CapabilityExecutable, Publishable: true,
+				})
+			}
+		}
+	}
+	out.Restrictions = append([]CapabilityRestriction(nil), catalogRestrictions...)
+	return out
+}
 
 // Input is a consistent set of immutable declaration versions selected for a
 // candidate release. Compile only follows dependencies inside this set.
 type Input struct {
 	ReleaseGroup string
 	Revision     string
-	Entries      []adminv1.Entry
-	Routes       []adminv1.ModelRoute
-	Pools        []adminv1.BackendPool
-	Plugins      []adminv1.PluginVersion
-	Credentials  []adminv1.Credential
+	// StrictEntryAuth rejects legacy Entry declarations without an explicit
+	// public or trusted mode. Development callers may leave this false while
+	// migrating existing declarations.
+	StrictEntryAuth bool
+	Entries         []adminv1.Entry
+	Routes          []adminv1.ModelRoute
+	Pools           []adminv1.BackendPool
+	Plugins         []adminv1.PluginVersion
+	Credentials     []adminv1.Credential
 	// HostCapabilities are the capabilities available to prepare the plan.
 	// Plugin-required capabilities not present here reject compilation.
 	HostCapabilities map[string]string
 }
 
-// Compiler compiles selected declaration versions. It has no mutable state and
-// can be reused concurrently.
-type Compiler struct{}
-
 // New constructs a declaration compiler.
 func New() *Compiler { return &Compiler{} }
+
+// NewWithRegistry adds trusted deployment registrations to the compiler.
+func NewWithRegistry(reg *registry.Registry) *Compiler { return &Compiler{registry: reg} }
 
 // Compile validates the dependency closure and returns a digested plan.
 // Validation failures are returned as structured issues and never as a partial
@@ -59,6 +156,7 @@ func (c *Compiler) Compile(ctx context.Context, in Input) (planv1.Plan, []adminv
 	}
 	state := compileState{
 		input:       in,
+		registry:    c.registry,
 		pools:       make(map[string]adminv1.BackendPool),
 		plugins:     make(map[string]adminv1.PluginVersion),
 		credentials: make(map[string]adminv1.Credential),
@@ -82,6 +180,7 @@ func (c *Compiler) Compile(ctx context.Context, in Input) (planv1.Plan, []adminv
 
 type compileState struct {
 	input       Input
+	registry    *registry.Registry
 	plan        planv1.Plan
 	issues      []adminv1.Issue
 	pools       map[string]adminv1.BackendPool
@@ -161,6 +260,42 @@ func (s *compileState) selectEntries() {
 		if !validMatchMode(entry.Spec.MatchMode) {
 			s.addIssue(IssueInvalidDeclaration, resource, "spec.matchMode", "unsupported match mode")
 		}
+		switch entry.AuthMode {
+		case "public":
+			if entry.Spec.PrimaryAuth == nil || strings.TrimSpace(entry.Spec.PrimaryAuth.Active) == "" {
+				s.addIssue(
+					IssueInvalidDeclaration,
+					resource,
+					"spec.primaryAuth",
+					"authMode public requires an active primary authentication plugin",
+				)
+			}
+		case "trusted":
+			if entry.Spec.PrimaryAuth == nil && len(entry.Spec.AuthPipeline) > 0 {
+				s.addIssue(
+					IssueInvalidDeclaration,
+					resource,
+					"spec.authPipeline",
+					"authMode trusted with anonymous callers cannot mount authPipeline without primaryAuth",
+				)
+			}
+		case "":
+			if s.input.StrictEntryAuth {
+				s.addIssue(
+					IssueInvalidDeclaration,
+					resource,
+					"authMode",
+					"authMode must be explicitly public or trusted",
+				)
+			}
+		default:
+			s.addIssue(
+				IssueInvalidDeclaration,
+				resource,
+				"authMode",
+				fmt.Sprintf("unsupported authMode %q; use public or trusted", entry.AuthMode),
+			)
+		}
 		matchKey := entry.Spec.Listener + "\x00" + entry.Spec.Host + "\x00" + entry.Spec.PathPrefix
 		if owner, ok := matches[matchKey]; ok {
 			s.addIssue(
@@ -176,12 +311,13 @@ func (s *compileState) selectEntries() {
 		s.selectDeclaration(entry.Meta, "Entry", entry.Meta.Name)
 
 		protocol, ok := s.compileMount(ns, entry.Spec.Protocol, mountContext{
-			mountID:  "entry-" + entry.Meta.Name + "-protocol",
-			scope:    "entry/" + entry.Meta.Name,
-			stage:    "Decode",
-			category: "protocol",
-			resource: resource,
-			field:    "spec.protocol",
+			mountID:   scopedName(ns, "entry-"+entry.Meta.Name) + "-protocol",
+			scope:     scopedResource(ns, "entry/"+entry.Meta.Name),
+			stage:     "Decode",
+			category:  "protocol",
+			resource:  resource,
+			field:     "spec.protocol",
+			namespace: ns,
 		})
 		if ok {
 			s.plan.Stages = append(s.plan.Stages, protocol)
@@ -189,12 +325,13 @@ func (s *compileState) selectEntries() {
 		authMountID := ""
 		if entry.Spec.PrimaryAuth != nil {
 			auth, authOK := s.compileMount(ns, *entry.Spec.PrimaryAuth, mountContext{
-				mountID:  "entry-" + entry.Meta.Name + "-auth",
-				scope:    "entry/" + entry.Meta.Name,
-				stage:    "Authenticate",
-				category: "auth",
-				resource: resource,
-				field:    "spec.primaryAuth",
+				mountID:   scopedName(ns, "entry-"+entry.Meta.Name) + "-auth",
+				scope:     scopedResource(ns, "entry/"+entry.Meta.Name),
+				stage:     "Authenticate",
+				category:  "auth",
+				resource:  resource,
+				field:     "spec.primaryAuth",
+				namespace: ns,
 			})
 			if authOK {
 				authMountID = auth.MountID
@@ -208,10 +345,10 @@ func (s *compileState) selectEntries() {
 				mount,
 				resource,
 				fmt.Sprintf("spec.authPipeline[%d]", i),
-				mountID(mount, "entry-"+entry.Meta.Name+"-auth-pipeline", i),
+				mountID(mount, scopedName(ns, "entry-"+entry.Meta.Name)+"-auth-pipeline", i),
 				"auth",
 				[]string{"Verify", "Enrich"},
-				"entry/"+entry.Meta.Name,
+				scopedResource(ns, "entry/"+entry.Meta.Name),
 			)
 		}
 		for i, mount := range entry.Spec.ObserverPlugins {
@@ -220,10 +357,10 @@ func (s *compileState) selectEntries() {
 				mount,
 				resource,
 				fmt.Sprintf("spec.observerPlugins[%d]", i),
-				mountID(mount, "entry-"+entry.Meta.Name+"-observer", i),
+				mountID(mount, scopedName(ns, "entry-"+entry.Meta.Name)+"-observer", i),
 				"observer",
 				[]string{"ConsumeEvents"},
-				"entry/"+entry.Meta.Name,
+				scopedResource(ns, "entry/"+entry.Meta.Name),
 			)
 		}
 		s.plan.EntryMatches = append(s.plan.EntryMatches, planv1.EntryMatch{
@@ -234,6 +371,7 @@ func (s *compileState) selectEntries() {
 			PathPrefix:      entry.Spec.PathPrefix,
 			MatchMode:       entry.Spec.MatchMode,
 			ProtocolMountID: protocol.MountID,
+			AuthMode:        entry.AuthMode,
 			AuthMountID:     authMountID,
 		})
 	}
@@ -275,6 +413,7 @@ func (s *compileState) compileRoutes() {
 
 		targets := make([]planv1.PoolTarget, 0, len(route.Spec.Targets))
 		weights := make(map[string]int32, len(route.Spec.Targets))
+		allowedPools := make([]string, 0, len(route.Spec.Targets))
 		for i, target := range route.Spec.Targets {
 			poolName, ok := localReference(ns, target.Pool)
 			if !ok {
@@ -300,31 +439,60 @@ func (s *compileState) compileRoutes() {
 				continue
 			}
 			s.validateRoutePoolCapabilities(resource, route.Spec, pool)
+			if _, duplicate := weights[poolName]; duplicate {
+				s.addIssue(IssueInvalidDeclaration, resource, fmt.Sprintf("spec.targets[%d].pool", i),
+					fmt.Sprintf("pool %q is listed more than once", poolName))
+				continue
+			}
 			s.usedPools[resourceKey(ns, poolName)] = struct{}{}
-			targets = append(targets, planv1.PoolTarget{PoolID: poolName, Weight: target.Weight})
+			targets = append(targets, planv1.PoolTarget{Namespace: ns, PoolID: poolName, Weight: target.Weight})
 			weights[poolName] = target.Weight
+			allowedPools = append(allowedPools, ns+"/"+poolName)
 		}
 
 		s.compileRoutePipeline(ns, entryID, routeKey, resource, route.Spec)
-		if len(route.Spec.L1Pipeline.Select) != 0 && len(route.Spec.Targets) != 0 {
-			s.addIssue(
-				IssueStageConflict,
-				resource,
-				"spec.l1Pipeline.select",
-				"target weights and an explicit Select stage cannot both declare selection",
-			)
-		} else if len(route.Spec.Targets) != 0 {
-			config, _ := json.Marshal(map[string]any{"weights": weights})
-			stage, ok := s.compileMount(ns, adminv1.PluginMount{
+		if len(route.Spec.Targets) != 0 {
+			hasPositiveWeight := false
+			for _, weight := range weights {
+				if weight > 0 {
+					hasPositiveWeight = true
+					break
+				}
+			}
+			if !hasPositiveWeight {
+				s.addIssue(IssueInvalidDeclaration, resource, "spec.targets",
+					"at least one pool target must have a positive weight")
+			}
+			selectMount := adminv1.PluginMount{
 				Active: "weighted@builtin",
-				Config: config,
-			}, mountContext{
-				mountID:  "route-" + routeKey + "-select",
-				scope:    "route/" + entryID + "/" + routeKey,
-				stage:    "Select",
-				category: "l1",
-				resource: resource,
-				field:    "spec.targets",
+				Config: mustJSON(map[string]any{"weights": weights}),
+			}
+			selectField := "spec.targets"
+			if explicit := route.Spec.L1Pipeline.Select; len(explicit) != 0 {
+				if len(explicit) > 1 {
+					s.addIssue(IssueStageConflict, resource, "spec.l1Pipeline.select",
+						"only one explicit L1 Select stage is allowed")
+				} else {
+					selectMount = explicit[0]
+					selectField = "spec.l1Pipeline.select[0]"
+					if selectMount.Active != "weighted@builtin" {
+						s.addIssue(IssueUnpublishableCapability, resource, selectField,
+							"only weighted@builtin is publishable for explicit L1 Select")
+					} else if !sameWeights(selectMount.Config, weights) {
+						s.addIssue(IssueStageConflict, resource, selectField+".config.weights",
+							"explicit Select weights must match the authorized pool targets")
+					}
+				}
+			}
+			stage, ok := s.compileMount(ns, selectMount, mountContext{
+				mountID:      scopedName(ns, "route-"+routeKey) + "-select",
+				scope:        scopedResource(ns, "route/"+entryID+"/"+routeKey),
+				stage:        "Select",
+				category:     "l1",
+				resource:     resource,
+				field:        selectField,
+				namespace:    ns,
+				allowedPools: allowedPools,
 			})
 			if ok {
 				s.plan.Stages = append(s.plan.Stages, stage)
@@ -340,6 +508,7 @@ func (s *compileState) compileRoutes() {
 		}
 		sort.Strings(required)
 		s.plan.AuthorizedRoutes = append(s.plan.AuthorizedRoutes, planv1.AuthorizedRoute{
+			Namespace:            ns,
 			EntryID:              entryID,
 			RouteKey:             routeKey,
 			OperationID:          route.Spec.OperationID,
@@ -353,7 +522,7 @@ func (s *compileState) compileRoutePipeline(
 	namespace, entryID, routeKey, resource string,
 	spec adminv1.ModelRouteSpec,
 ) {
-	scope := "route/" + entryID + "/" + routeKey
+	scope := scopedResource(namespace, "route/"+entryID+"/"+routeKey)
 	stages := []struct {
 		name   string
 		field  string
@@ -368,12 +537,13 @@ func (s *compileState) compileRoutePipeline(
 	for _, stage := range stages {
 		for i, mount := range stage.mounts {
 			compiled, ok := s.compileMount(namespace, mount, mountContext{
-				mountID:  mountID(mount, "route-"+routeKey+"-"+strings.ToLower(stage.name), i),
-				scope:    scope,
-				stage:    stage.name,
-				category: "l1",
-				resource: resource,
-				field:    fmt.Sprintf("spec.%s[%d]", stage.field, i),
+				mountID:   mountID(mount, scopedName(namespace, "route-"+routeKey)+"-"+strings.ToLower(stage.name), i),
+				scope:     scope,
+				stage:     stage.name,
+				category:  "l1",
+				resource:  resource,
+				field:     fmt.Sprintf("spec.%s[%d]", stage.field, i),
+				namespace: namespace,
 			})
 			if ok {
 				s.plan.Stages = append(s.plan.Stages, compiled)
@@ -398,9 +568,15 @@ func (s *compileState) compilePools() {
 		if pool.Spec.Kind != "self_hosted" && pool.Spec.Kind != "external" {
 			s.addIssue(IssueUnsupportedPoolKind, resource, "spec.kind", "pool kind must be self_hosted or external")
 		}
-		if pool.Spec.Kind == "external" && len(pool.Spec.L2Pipeline.Filter)+len(pool.Spec.L2Pipeline.Score)+len(pool.Spec.L2Pipeline.Pick) != 0 {
+		if pool.Spec.Kind == "external" && len(pool.Spec.L2Pipeline.Filter)+len(pool.Spec.L2Pipeline.Score)+
+			len(pool.Spec.L2Pipeline.Pick)+len(pool.Spec.L2Pipeline.PostSchedule) != 0 {
 			s.addIssue(IssueStageConflict, resource, "spec.l2Pipeline", "external pools cannot configure L2 stages")
 		}
+		if pool.Spec.Kind == "external" && pool.Spec.Discovery != nil {
+			s.addIssue(IssueInvalidDeclaration, resource, "spec.discovery", "external pools cannot configure dynamic discovery")
+		}
+		s.validateDiscovery(resource, pool)
+		s.validateEndpoints(resource, pool)
 		if pool.Spec.CredentialRef == "" && pool.Spec.UpstreamAuth != "none" {
 			s.addIssue(
 				IssueCredentialUnavailable,
@@ -448,12 +624,13 @@ func (s *compileState) compilePools() {
 		}
 
 		protocol, protocolOK := s.compileMount(ns, pool.Spec.Protocol, mountContext{
-			mountID:  pool.Meta.Name + "-protocol",
-			scope:    "pool/" + pool.Meta.Name,
-			stage:    "EncodeUpstream",
-			category: "protocol",
-			resource: resource,
-			field:    "spec.protocol",
+			mountID:   scopedName(ns, pool.Meta.Name) + "-protocol",
+			scope:     scopedResource(ns, "pool/"+pool.Meta.Name),
+			stage:     "EncodeUpstream",
+			category:  "protocol",
+			resource:  resource,
+			field:     "spec.protocol",
+			namespace: ns,
 		})
 		if pool.Spec.Kind == "self_hosted" {
 			s.compilePoolPipeline(ns, resource, pool)
@@ -464,10 +641,10 @@ func (s *compileState) compilePools() {
 				mount,
 				resource,
 				fmt.Sprintf("spec.metricsCollectors[%d]", i),
-				mountID(mount, pool.Meta.Name+"-metrics", i),
+				mountID(mount, scopedName(ns, pool.Meta.Name)+"-metrics", i),
 				"metrics_collector",
 				[]string{"CollectSignals"},
-				"pool/"+pool.Meta.Name,
+				scopedResource(ns, "pool/"+pool.Meta.Name),
 			)
 		}
 		if protocolOK {
@@ -488,13 +665,11 @@ func (s *compileState) compilePools() {
 		}
 		bindingID := ""
 		if pool.Spec.Discovery != nil {
-			bindingID = pool.Spec.Discovery.BindingID
-			if bindingID == "" {
-				bindingID = pool.Meta.UID + "@" + pool.Spec.Discovery.DefinitionRevision
-			}
+			bindingID = pool.Spec.Discovery.EffectiveBindingID(pool.Meta.UID)
 			s.plan.DiscoveryBindings = append(s.plan.DiscoveryBindings, planv1.DiscoveryBinding{
 				PoolUID: pool.Meta.UID, BindingID: bindingID,
 			})
+			s.required["dynamic-discovery"] = "1"
 		}
 		if len(staticEndpoints) != 0 {
 			s.required["static-endpoints"] = "1"
@@ -516,19 +691,25 @@ func (s *compileState) compilePools() {
 }
 
 func (s *compileState) compilePoolPipeline(namespace, resource string, pool adminv1.BackendPool) {
-	scope := "pool/" + pool.Meta.Name
+	scope := scopedResource(namespace, "pool/"+pool.Meta.Name)
+	poolPrefix := scopedName(namespace, pool.Meta.Name)
 	hasExplicit := len(pool.Spec.L2Pipeline.Filter) != 0 ||
 		len(pool.Spec.L2Pipeline.Score) != 0 ||
 		len(pool.Spec.L2Pipeline.Pick) != 0 ||
 		len(pool.Spec.L2Pipeline.PostSchedule) != 0
-	if !hasExplicit && len(pool.Spec.StaticEndpoints) > 1 {
+	if !hasExplicit && (len(pool.Spec.StaticEndpoints) > 1 || pool.Spec.Discovery != nil) {
+		field := "spec.staticEndpoints"
+		if pool.Spec.Discovery != nil {
+			field = "spec.discovery"
+		}
 		stage, ok := s.compileMount(namespace, adminv1.PluginMount{Active: "healthy@builtin"}, mountContext{
-			mountID:  pool.Meta.Name + "-filter",
-			scope:    scope,
-			stage:    "Filter",
-			category: "l2",
-			resource: resource,
-			field:    "spec.staticEndpoints",
+			mountID:   poolPrefix + "-filter",
+			scope:     scope,
+			stage:     "Filter",
+			category:  "l2",
+			resource:  resource,
+			field:     field,
+			namespace: namespace,
 		})
 		if ok {
 			s.plan.Stages = append(s.plan.Stages, stage)
@@ -551,12 +732,13 @@ func (s *compileState) compilePoolPipeline(namespace, resource string, pool admi
 		}
 		for i, mount := range stage.mounts {
 			compiled, ok := s.compileMount(namespace, mount, mountContext{
-				mountID:  mountID(mount, pool.Meta.Name+"-"+strings.ToLower(stage.name), i),
-				scope:    scope,
-				stage:    stage.name,
-				category: "l2",
-				resource: resource,
-				field:    fmt.Sprintf("spec.l2Pipeline.%s[%d]", stage.field, i),
+				mountID:   mountID(mount, poolPrefix+"-"+strings.ToLower(stage.name), i),
+				scope:     scope,
+				stage:     stage.name,
+				category:  "l2",
+				resource:  resource,
+				field:     fmt.Sprintf("spec.l2Pipeline.%s[%d]", stage.field, i),
+				namespace: namespace,
 			})
 			if ok {
 				s.plan.Stages = append(s.plan.Stages, compiled)
@@ -588,7 +770,7 @@ func (s *compileState) compileEntryAuxiliaryMount(
 		}
 		compiled, compiledOK := s.compileMount(namespace, mount, mountContext{
 			mountID: id, scope: scope, stage: stage, category: category,
-			resource: resource, field: field,
+			resource: resource, field: field, namespace: namespace,
 		})
 		if compiledOK {
 			s.plan.Stages = append(s.plan.Stages, compiled)
@@ -604,12 +786,14 @@ func (s *compileState) compileEntryAuxiliaryMount(
 }
 
 type mountContext struct {
-	mountID  string
-	scope    string
-	stage    string
-	category string
-	resource string
-	field    string
+	mountID      string
+	scope        string
+	stage        string
+	category     string
+	resource     string
+	field        string
+	namespace    string
+	allowedPools []string
 }
 
 type resolvedPlugin struct {
@@ -621,6 +805,8 @@ type resolvedPlugin struct {
 	stages           []string
 	requiredCaps     []string
 	declaration      *adminv1.PluginVersion
+	executionState   string
+	note             string
 }
 
 func (s *compileState) compileMount(
@@ -658,6 +844,9 @@ func (s *compileState) compileMount(
 			where.field,
 			fmt.Sprintf("plugin %q does not support stage %s", mount.Active, where.stage),
 		)
+		return planv1.Stage{}, false
+	}
+	if !s.validateExplicitRestrictions(resolved, mount, where) {
 		return planv1.Stage{}, false
 	}
 	if !plugin.CarrierSupportsStage(
@@ -709,16 +898,200 @@ func (s *compileState) compileMount(
 	if resolved.declaration != nil {
 		s.selectDeclaration(resolved.declaration.Meta, "PluginVersion", resolved.declaration.Meta.Name+"@"+resolved.version)
 	}
+	if !s.validatePublishableMount(resolved, mount, where) {
+		return planv1.Stage{}, false
+	}
+	config := cloneRaw(mount.Config)
+	scoreWeight := 1.0
+	optional := resolved.carrier == string(plugin.RuntimeBuiltin) && resolved.name == "prefix-cache"
+	if where.stage == "Score" {
+		var err error
+		scoreWeight, optional, config, err = scoreOptions(config, optional)
+		if err != nil {
+			s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", err.Error())
+			return planv1.Stage{}, false
+		}
+	}
+	if where.stage == "Pick" {
+		if err := validatePickConfig(config); err != nil {
+			s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", err.Error())
+			return planv1.Stage{}, false
+		}
+	}
+	if resolved.carrier != string(plugin.RuntimeBuiltin) {
+		if err := s.registry.ValidateConfig(mount.Active, config); err != nil {
+			s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", err.Error())
+			return planv1.Stage{}, false
+		}
+	}
+	failurePolicy, ok := s.validateMountGovernance(resolved, mount, where, optional)
+	if !ok {
+		return planv1.Stage{}, false
+	}
 	return planv1.Stage{
-		MountID:       where.mountID,
-		Scope:         where.scope,
-		Category:      where.category,
-		Stage:         where.stage,
-		PluginName:    resolved.name,
-		PluginVersion: resolved.version,
-		Carrier:       resolved.carrier,
-		Config:        cloneRaw(mount.Config),
+		MountID:               where.mountID,
+		Scope:                 where.scope,
+		Namespace:             where.namespace,
+		Category:              where.category,
+		Stage:                 where.stage,
+		PluginName:            resolved.name,
+		PluginVersion:         resolved.version,
+		Carrier:               resolved.carrier,
+		PluginContractVersion: PluginContractVersion,
+		FailurePolicy:         failurePolicy,
+		TimeoutMillis:         mount.TimeoutMillis,
+		ScoreWeight:           scoreWeight,
+		Optional:              optional,
+		AllowedPools:          append([]string(nil), where.allowedPools...),
+		Config:                config,
 	}, true
+}
+
+// validateExplicitRestrictions rejects known unwired combinations before the
+// generic carrier matrix so the issue points at the exact declaration field.
+func (s *compileState) validateExplicitRestrictions(
+	resolved resolvedPlugin,
+	mount adminv1.PluginMount,
+	where mountContext,
+) bool {
+	governanceWired := resolved.executionState == CapabilityExecutable &&
+		(where.category != "auth" || (where.stage != "Verify" && where.stage != "Enrich")) &&
+		where.stage != "PostSchedule"
+	if mount.FailurePolicy != "" && !governanceWired {
+		s.addIssue(IssueUnwiredMount, where.resource, where.field+".failurePolicy",
+			"failurePolicy is only available on executable stages")
+		return false
+	}
+	if mount.TimeoutMillis != 0 && !governanceWired {
+		s.addIssue(IssueUnwiredMount, where.resource, where.field+".timeoutMillis",
+			"timeoutMillis is only available on executable stages")
+		return false
+	}
+	if resolved.name == "jwt" || resolved.name == "forward-auth" {
+		s.addIssue(IssueUnpublishableCapability, where.resource, where.field,
+			fmt.Sprintf("plugin %q is not publishable until its request-path wiring is verified", resolved.name))
+		return false
+	}
+	if where.category == "auth" && (where.stage == "Verify" || where.stage == "Enrich") {
+		s.addIssue(IssueUnwiredMount, where.resource, where.field,
+			fmt.Sprintf("auth stage %s has no formal request-path call site", where.stage))
+		return false
+	}
+	if resolved.carrier == "wasm" && where.category == "l1" && where.stage == "Filter" {
+		s.addIssue(IssueUnwiredMount, where.resource, where.field+".carrier",
+			"WASM L1 Filter is not publishable in this build")
+		return false
+	}
+	if where.stage == "PostSchedule" {
+		s.addIssue(IssueUnwiredMount, where.resource, where.field,
+			"L2 PostSchedule has no publishable executor in this build")
+		return false
+	}
+	if resolved.declaration != nil {
+		version := resolved.declaration.Spec.ConfigSchemaVersion
+		if version != "" && version != PluginContractVersion {
+			s.addIssue(IssueUnsupportedCapability, where.resource, where.field+".configSchemaVersion",
+				fmt.Sprintf("plugin config schema %q is incompatible with %q", version, PluginContractVersion))
+			return false
+		}
+	}
+	return true
+}
+
+func (s *compileState) validateMountGovernance(
+	resolved resolvedPlugin,
+	mount adminv1.PluginMount,
+	where mountContext,
+	optional bool,
+) (string, bool) {
+	policy := plugin.FailurePolicy(mount.FailurePolicy)
+	if policy == "" {
+		policy = plugin.FailurePolicyFailClosed
+	}
+	manifest := plugin.Manifest{
+		Name: resolved.name, Version: resolved.version,
+		Category: plugin.Category(resolved.category), Runtime: plugin.Runtime(resolved.carrier),
+		Stages: append([]string(nil), resolved.stages...),
+	}
+	if err := plugin.ValidateGovernance(manifest, where.stage, !optional, plugin.MountGovernance{
+		FailurePolicy: policy,
+		TimeoutMillis: mount.TimeoutMillis,
+	}); err != nil {
+		field := where.field + ".failurePolicy"
+		if mount.TimeoutMillis < 0 || mount.TimeoutMillis > plugin.MaxTimeoutMillis {
+			field = where.field + ".timeoutMillis"
+		}
+		s.addIssue(IssueInvalidDeclaration, where.resource, field, err.Error())
+		return "", false
+	}
+	return string(policy), true
+}
+
+// validatePublishableMount rejects factories that are registered or warmed
+// but have no verified formal request-path call site.
+func (s *compileState) validatePublishableMount(
+	resolved resolvedPlugin,
+	mount adminv1.PluginMount,
+	where mountContext,
+) bool {
+	if resolved.executionState != CapabilityExecutable {
+		s.addIssue(IssueUnpublishableCapability, where.resource, where.field,
+			fmt.Sprintf("plugin %q is registered but not publishable at stage %s", mount.Active, where.stage))
+		return false
+	}
+	return true
+}
+
+// scoreOptions extracts compiler-owned aggregation metadata from a Score
+// mount and strips it from the plugin config. Scorers keep their own schemas.
+func scoreOptions(config json.RawMessage, defaultOptional bool) (weight float64, optional bool, cleaned json.RawMessage, err error) {
+	if len(config) == 0 {
+		return 1, defaultOptional, config, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(config, &fields); err != nil {
+		return 0, false, nil, fmt.Errorf("invalid score config: %w", err)
+	}
+	weight = 1.0
+	optional = defaultOptional
+	if raw, ok := fields["weight"]; ok {
+		if err := json.Unmarshal(raw, &weight); err != nil {
+			return 0, false, nil, fmt.Errorf("score weight must be a number: %w", err)
+		}
+		delete(fields, "weight")
+	}
+	if raw, ok := fields["optional"]; ok {
+		if err := json.Unmarshal(raw, &optional); err != nil {
+			return 0, false, nil, fmt.Errorf("score optional must be a boolean: %w", err)
+		}
+		delete(fields, "optional")
+	}
+	if weight < 0 || weight > 1 || weight != weight {
+		return 0, false, nil, fmt.Errorf("score weight must be within [0,1]")
+	}
+	cleaned = json.RawMessage(nil)
+	if len(fields) != 0 {
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			return 0, false, nil, err
+		}
+		cleaned = encoded
+	}
+	return weight, optional, cleaned, nil
+}
+
+func validatePickConfig(config json.RawMessage) error {
+	if len(config) == 0 {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(config, &fields); err != nil {
+		return fmt.Errorf("invalid pick config: %w", err)
+	}
+	if _, ok := fields["scores"]; ok {
+		return fmt.Errorf("static pick scores are not publishable; use L2 Score stages")
+	}
+	return nil
 }
 
 func (s *compileState) resolvePlugin(namespace, active string) (resolvedPlugin, bool) {
@@ -737,6 +1110,19 @@ func (s *compileState) resolvePlugin(namespace, active string) (resolvedPlugin, 
 	if !exists {
 		return resolvedPlugin{}, false
 	}
+	// A stored PluginVersion is executable only when it names an executable
+	// builtin, uses the builtin carrier, and declares a subset of that
+	// builtin's stages. carrier=builtin and labels.publishable do not widen
+	// the compiler whitelist.
+	state := CapabilityPreheatable
+	note := "declared plugin versions stay preheatable unless they match an executable builtin"
+	if _, ok := executableBuiltinDeclaration(name, declaration.Spec); ok {
+		state = CapabilityExecutable
+		note = "declared builtin is limited to the compiler whitelist"
+	} else if s.executableExternalDeclaration(active, declaration.Spec) {
+		state = CapabilityExecutable
+		note = "external plugin matches a trusted gateway registration"
+	}
 	return resolvedPlugin{
 		name:             name,
 		version:          version,
@@ -746,7 +1132,59 @@ func (s *compileState) resolvePlugin(namespace, active string) (resolvedPlugin, 
 		stages:           append([]string(nil), declaration.Spec.Stages...),
 		requiredCaps:     append([]string(nil), declaration.Spec.RequiredCapabilities...),
 		declaration:      &declaration,
+		executionState:   state,
+		note:             note,
 	}, true
+}
+
+func (s *compileState) executableExternalDeclaration(key string, spec adminv1.PluginVersionSpec) bool {
+	if s.registry == nil {
+		return false
+	}
+	factory, ok := s.registry.Get(key)
+	if !ok {
+		return false
+	}
+	manifest := factory.Manifest()
+	return capabilities.ExternalManifest(manifest) &&
+		spec.Carrier == string(manifest.Runtime) && spec.Category == string(manifest.Category) &&
+		spec.ImplementationID == manifest.ImplementationID &&
+		(spec.CarrierProtocol == "" || spec.CarrierProtocol == manifest.CarrierVersion) &&
+		len(spec.Permissions) == 0 && len(spec.RequiredCapabilities) == 0 &&
+		stagesAreSubset(spec.Stages, manifest.Stages)
+}
+
+func executableBuiltinDeclaration(name string, spec adminv1.PluginVersionSpec) (resolvedPlugin, bool) {
+	if spec.Carrier != string(plugin.RuntimeBuiltin) {
+		return resolvedPlugin{}, false
+	}
+	builtin, ok := builtinPlugins[name]
+	if !ok || builtin.executionState != CapabilityExecutable {
+		return resolvedPlugin{}, false
+	}
+	if spec.Category != "" && spec.Category != builtin.category {
+		return resolvedPlugin{}, false
+	}
+	if !stagesAreSubset(spec.Stages, builtin.stages) {
+		return resolvedPlugin{}, false
+	}
+	return builtin, true
+}
+
+func stagesAreSubset(declared, allowed []string) bool {
+	if len(declared) == 0 {
+		return false
+	}
+	allowedSet := make(map[string]struct{}, len(allowed))
+	for _, stage := range allowed {
+		allowedSet[stage] = struct{}{}
+	}
+	for _, stage := range declared {
+		if _, ok := allowedSet[stage]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *compileState) validateRoutePoolCapabilities(
@@ -776,7 +1214,81 @@ func (s *compileState) validateRoutePoolCapabilities(
 	}
 }
 
+func (s *compileState) validateDiscovery(resource string, pool adminv1.BackendPool) {
+	spec := pool.Spec.Discovery
+	if spec == nil {
+		return
+	}
+	if spec.Scheme != "" {
+		scheme := strings.ToLower(strings.TrimSpace(spec.Scheme))
+		if scheme != "http" && scheme != "https" {
+			s.addIssue(IssueInvalidDeclaration, resource, "spec.discovery.scheme", "discovery scheme must be http or https")
+		}
+	}
+	if spec.AddressMode != "" {
+		mode := strings.TrimSpace(spec.AddressMode)
+		if mode != "perReplica" && mode != "aggregatedProxy" {
+			s.addIssue(IssueInvalidDeclaration, resource, "spec.discovery.addressMode", "unsupported discovery addressMode")
+		}
+	}
+	if spec.Port < 0 || spec.Port > 65535 {
+		s.addIssue(IssueInvalidDeclaration, resource, "spec.discovery.port", "discovery port must be between 1 and 65535")
+	}
+	source := spec.EffectiveSource()
+	switch source {
+	case "", "static":
+	case "selector":
+		if len(spec.Selector) == 0 {
+			s.addIssue(IssueInvalidDeclaration, resource, "spec.discovery.selector", "selector discovery requires at least one pod label")
+		}
+		if spec.Port == 0 && strings.TrimSpace(spec.PortName) == "" {
+			s.addIssue(IssueInvalidDeclaration, resource, "spec.discovery.port", "selector discovery requires port or portName")
+		}
+	case "service":
+		if strings.TrimSpace(spec.ServiceName) == "" {
+			s.addIssue(IssueInvalidDeclaration, resource, "spec.discovery.serviceName", "service discovery requires serviceName")
+		}
+	default:
+		s.addIssue(IssueInvalidDeclaration, resource, "spec.discovery.source", "unsupported discovery source")
+	}
+}
+
+func (s *compileState) validateEndpoints(resource string, pool adminv1.BackendPool) {
+	seen := make(map[string]struct{}, len(pool.Spec.StaticEndpoints))
+	for i, endpoint := range pool.Spec.StaticEndpoints {
+		if endpoint.ID == "" {
+			s.addIssue(IssueInvalidEndpoint, resource, fmt.Sprintf("spec.staticEndpoints[%d].id", i),
+				"endpoint ID is required")
+		}
+		if _, duplicate := seen[endpoint.ID]; duplicate {
+			s.addIssue(IssueDuplicateEndpoint, resource, fmt.Sprintf("spec.staticEndpoints[%d].id", i),
+				fmt.Sprintf("endpoint ID %q is not unique within the pool", endpoint.ID))
+		}
+		seen[endpoint.ID] = struct{}{}
+		if endpoint.Address == "" {
+			s.addIssue(IssueInvalidEndpoint, resource, fmt.Sprintf("spec.staticEndpoints[%d].address", i),
+				"endpoint address is required")
+			continue
+		}
+		parsed, err := url.Parse(endpoint.Address)
+		if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			s.addIssue(IssueInvalidEndpoint, resource, fmt.Sprintf("spec.staticEndpoints[%d].address", i),
+				"endpoint must be an absolute URL without credentials, query, or fragment")
+			continue
+		}
+		switch {
+		case pool.Spec.Kind == "external" && parsed.Scheme != "https":
+			s.addIssue(IssueInvalidEndpoint, resource, fmt.Sprintf("spec.staticEndpoints[%d].address", i),
+				"external pools require an absolute HTTPS endpoint")
+		case pool.Spec.Kind != "external" && parsed.Scheme != "http" && parsed.Scheme != "https":
+			s.addIssue(IssueInvalidEndpoint, resource, fmt.Sprintf("spec.staticEndpoints[%d].address", i),
+				"self-hosted pools require an absolute HTTP or HTTPS endpoint")
+		}
+	}
+}
+
 func (s *compileState) finishPlan() {
+	s.plan.PluginContractVersion = PluginContractVersion
 	credentialKeys := make([]string, 0, len(s.usedCreds))
 	for key := range s.usedCreds {
 		credentialKeys = append(credentialKeys, key)
@@ -819,31 +1331,114 @@ func issue(code, resource, field, message string) adminv1.Issue {
 	return adminv1.Issue{Code: code, Resource: resource, FieldPath: field, Message: message}
 }
 
+// builtinPlugins is the compile-time publishable set. Every entry must have a
+// real request-path call site; factory-only implementations belong in
+// catalogOnlyPlugins instead.
 var builtinPlugins = map[string]resolvedPlugin{
+	"jwt": {
+		name: "jwt", version: "builtin-v1", category: "auth", carrier: "builtin",
+		implementationID: "builtin/jwt/1", stages: []string{"Authenticate"},
+		executionState: CapabilityRegistered,
+		note:           "auth extension deferred until PR-12 request-path verification",
+	},
+	"forward-auth": {
+		name: "forward-auth", version: "builtin-v1", category: "auth", carrier: "builtin",
+		implementationID: "builtin/forward-auth/1", stages: []string{"Authenticate"},
+		executionState: CapabilityRegistered,
+		note:           "auth extension deferred until PR-12 request-path verification",
+	},
 	"api-key": {
 		name: "api-key", version: "builtin-v1", category: "auth", carrier: "builtin",
 		implementationID: "builtin/api-key/1", stages: []string{"Authenticate"},
+		executionState: CapabilityExecutable,
 	},
 	"healthy": {
 		name: "healthy", version: "builtin-v1", category: "l2", carrier: "builtin",
 		implementationID: "builtin/healthy/1", stages: []string{"Filter"},
+		executionState: CapabilityExecutable,
+	},
+	"least-request": {
+		name: "least-request", version: "builtin-v1", category: "l2", carrier: "builtin",
+		implementationID: "builtin/least-request/1", stages: []string{"Filter", "Score"},
+		executionState: CapabilityExecutable,
+	},
+	"prefix-cache": {
+		name: "prefix-cache", version: "builtin-v1", category: "l2", carrier: "builtin",
+		implementationID: "builtin/prefix-cache/1", stages: []string{"Score"},
+		executionState: CapabilityExecutable,
+		note:           "approximate endpoint-level preference; not exact KV routing",
+	},
+	"pick": {
+		name: "pick", version: "builtin-v1", category: "l2", carrier: "builtin",
+		implementationID: "builtin/pick/1", stages: []string{"Pick"},
+		executionState: CapabilityExecutable,
+		note:           "uses scores aggregated by the host from L2 Score stages",
 	},
 	"openai-chat": {
 		name: "openai-chat", version: "builtin-v1", category: "protocol", carrier: "builtin",
 		implementationID: "builtin/openai-chat/1", stages: []string{"Decode", "EncodeUpstream"},
+		executionState: CapabilityExecutable,
 	},
 	"passthrough": {
 		name: "passthrough", version: "builtin-v1", category: "protocol", carrier: "builtin",
 		implementationID: "builtin/passthrough/1", stages: []string{"Decode", "EncodeUpstream"},
+		executionState: CapabilityExecutable,
 	},
 	"logobs": {
 		name: "logobs", version: "builtin-v1", category: "observer", carrier: "builtin",
 		implementationID: "builtin/logobs/1", stages: []string{"ConsumeEvents"},
+		executionState: CapabilityExecutable,
+	},
+	"access-log": {
+		name: "access-log", version: "builtin-v1", category: "observer", carrier: "builtin",
+		implementationID: "builtin/access-log/1", stages: []string{"ConsumeEvents"},
+		executionState: CapabilityExecutable,
+	},
+	"prometheus": {
+		name: "prometheus", version: "builtin-v1", category: "observer", carrier: "builtin",
+		implementationID: "builtin/prometheus/1", stages: []string{"ConsumeEvents"},
+		executionState: CapabilityExecutable,
 	},
 	"weighted": {
 		name: "weighted", version: "builtin-v1", category: "l1", carrier: "builtin",
 		implementationID: "builtin/weighted/1", stages: []string{"Select"},
+		executionState: CapabilityExecutable,
 	},
+	"failover": {
+		name: "failover", version: "builtin-v1", category: "l1", carrier: "builtin",
+		implementationID: "builtin/failover/1", stages: []string{"Failover"},
+		executionState: CapabilityExecutable,
+	},
+}
+
+// catalogOnlyPlugins are registered or warmed by the host but have no verified
+// formal request-path call site in this build. They are visible for auditing
+// and must not be offered as publishable Dashboard presets.
+var catalogOnlyPlugins = []CapabilityEntry{
+	{Name: "least-latency", Version: "builtin", Category: "l2", Carrier: "builtin", Stages: []string{"Score"}, State: CapabilityRegistered},
+	{Name: "gpu-usage", Version: "builtin", Category: "l2", Carrier: "builtin", Stages: []string{"Score"}, State: CapabilityRegistered,
+		Note: "current signal is GPU cache occupancy, not compute utilization"},
+	{Name: "session-sticky", Version: "builtin", Category: "l2", Carrier: "builtin", Stages: []string{"Score"}, State: CapabilityRegistered},
+	{Name: "header-match", Version: "builtin", Category: "l1", Carrier: "builtin", Stages: []string{"Match"}, State: CapabilityPreheatable},
+	{Name: "quota", Version: "builtin", Category: "l1", Carrier: "builtin", Stages: []string{"RequestAdmit"}, State: CapabilityPreheatable},
+}
+
+var catalogRestrictions = []CapabilityRestriction{
+	{Name: "jwt", Field: "spec.primaryAuth", Reason: "JWT authentication is not wired into the formal request path"},
+	{Name: "forward-auth", Field: "spec.primaryAuth", Reason: "forward authentication is not wired into the formal request path"},
+	{Carrier: "wasm", Category: "l1", Stage: "Filter", Reason: "WASM L1 Filter carrier signature and host candidate recheck are not wired"},
+	{Category: "auth", Stage: "Verify", Reason: "Auth Verify is not wired into the formal request path"},
+	{Category: "auth", Stage: "Enrich", Reason: "Auth Enrich is not wired into the formal request path"},
+	{Stage: "PostSchedule", Field: "spec.l2Pipeline.postSchedule", Reason: "no publishable L2 PostSchedule executor is wired in this build"},
+}
+
+func sortedBuiltinNames() []string {
+	names := make([]string, 0, len(builtinPlugins))
+	for name := range builtinPlugins {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func activeCredentialVersion(credential adminv1.Credential) (string, bool) {
@@ -927,6 +1522,46 @@ func normalizePath(value string) string {
 		return "/"
 	}
 	return cleaned
+}
+
+func scopedResource(namespace, value string) string {
+	if defaultString(namespace, adminv1.DefaultNamespace) == adminv1.DefaultNamespace {
+		return value
+	}
+	return namespace + "/" + value
+}
+
+func scopedName(namespace, value string) string {
+	if defaultString(namespace, adminv1.DefaultNamespace) == adminv1.DefaultNamespace {
+		return value
+	}
+	return namespace + "-" + value
+}
+
+func mustJSON(value any) json.RawMessage {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return raw
+}
+
+func sameWeights(config json.RawMessage, weights map[string]int32) bool {
+	if len(config) == 0 {
+		return false
+	}
+	var parsed struct {
+		Weights map[string]int32 `json:"weights"`
+	}
+	if err := json.Unmarshal(config, &parsed); err != nil || len(parsed.Weights) != len(weights) {
+		return false
+	}
+	for name, weight := range weights {
+		if parsed.Weights[name] != weight {
+			return false
+		}
+	}
+	return true
 }
 
 func resourceKey(namespace, name string) string {

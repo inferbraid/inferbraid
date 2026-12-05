@@ -89,6 +89,64 @@ func TestForwardAttemptCancelsUpstream(t *testing.T) {
 	close(canceled)
 }
 
+func TestForwardAttemptAllowsProtocolHeadersAndDropsCallerCredentials(t *testing.T) {
+	t.Parallel()
+	got := make(chan http.Header, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	client := transport.NewHTTPClientWithOptions(transport.Options{AllowLoopback: true})
+	request := httptest.NewRequestWithContext(
+		context.Background(), http.MethodPost, upstream.URL, strings.NewReader(`{}`),
+	)
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Accept-Language", "zh-CN")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("User-Agent", "inferbraid-test")
+	request.Header.Set("X-Api-Key", "caller-secret")
+	request.Header.Set("Cookie", "session=caller-secret")
+	request.Header.Set("Authorization", "Bearer caller")
+	request.Header.Set("X-Request-ID", "caller-request-id")
+
+	_, err := proxy.ForwardAttempt(
+		context.Background(), client, httptest.NewRecorder(), request, proxy.AttemptOptions{
+			TargetURL: upstream.URL, TargetID: "endpoint", TargetGeneration: "one",
+			Revalidate:    func(_, _ string) bool { return true },
+			HostRequestID: "host-request-id",
+			Credential: &transport.Credential{
+				Header: "Authorization",
+				Value:  "Bearer upstream",
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	headers := <-got
+	for name, want := range map[string]string{
+		"Accept":          "application/json",
+		"Accept-Language": "zh-CN",
+		"Content-Type":    "application/json",
+		"User-Agent":      "inferbraid-test",
+		"X-Request-ID":    "host-request-id",
+		"Authorization":   "Bearer upstream",
+	} {
+		if value := headers.Get(name); value != want {
+			t.Errorf("%s = %q, want %q", name, value, want)
+		}
+	}
+	for _, name := range []string{"X-Api-Key", "Cookie", "Proxy-Authorization"} {
+		if value := headers.Get(name); value != "" {
+			t.Errorf("%s leaked upstream: %q", name, value)
+		}
+	}
+}
+
 func TestForwardAttemptHeartbeatDoesNotSatisfyFirstContentTimeout(t *testing.T) {
 	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

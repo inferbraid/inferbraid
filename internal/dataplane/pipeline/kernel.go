@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -10,9 +11,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/dataplane/attempt"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/auth/apikey"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -60,43 +63,105 @@ type DecisionRequest struct {
 	RequestID string
 	// Mode defaults to live. Shadow/Explain skip lease stages and never dial.
 	Mode plugin.CallMode
+	// Coordinator carries the same logical request across failover attempts.
+	Coordinator     *attempt.Coordinator
+	ExcludePools    map[string]bool
+	AllowZeroWeight bool
+	Attempt         int
+	failoverPool    string
 }
 
-// Decision pins one pool and endpoint identity for a single M1 attempt.
+// Decision pins one pool and endpoint identity for a single upstream attempt.
 type Decision struct {
 	Pool          planv1.BackendPool
 	Endpoint      planv1.StaticEndpoint
 	PlanType      string
 	ExecutionPlan []byte
-	leases        []leaseHandle
-	stopRenewal   context.CancelCauseFunc
-	renewals      *sync.WaitGroup
+	Attempt       int
+	AttemptBudget int
+	coordinator   *attempt.Coordinator
+	request       DecisionRequest
+	health        *PoolHealth
+	pickCleanup   *pickInflightCleanup
 }
 
-// Finish releases attempt, pool, and request leases in reverse order.
+// Finish releases endpoint, pool, and request leases through the pinned
+// coordinator. Old plugin instances keep ownership of their own leases.
 func (d *Decision) Finish(ctx context.Context, reason plugin.FinishReason) error {
 	if d == nil {
 		return nil
 	}
-	if d.stopRenewal != nil {
-		d.stopRenewal(nil)
-		d.renewals.Wait()
+	d.releasePickInflight()
+	if d.coordinator == nil {
+		return nil
 	}
-	result := finishLeases(ctx, d.leases, reason)
-	d.leases = nil
-	return result
+	return d.coordinator.Finish(ctx, reason)
 }
 
-type leaseHandle struct {
+type pickInflightCleanup struct {
+	once     sync.Once
+	releases []func()
+}
+
+func (c *pickInflightCleanup) release() {
+	if c == nil {
+		return
+	}
+	c.once.Do(func() {
+		for _, release := range slices.Backward(c.releases) {
+			release()
+		}
+	})
+}
+
+func (d *Decision) releasePickInflight() {
+	if d != nil {
+		d.pickCleanup.release()
+	}
+}
+
+type pickInflightReleaser interface {
+	ReleaseInflight(candidateID string)
+}
+
+// RecordTransportFailure feeds pool health only for genuine transport faults.
+func (d *Decision) RecordTransportFailure() {
+	if d == nil || d.Pool.ID == "" {
+		return
+	}
+	d.health.RecordFailure(d.Pool.ID)
+}
+
+// RecordSuccess clears cooldown state after a usable upstream response.
+func (d *Decision) RecordSuccess() {
+	if d == nil || d.Pool.ID == "" {
+		return
+	}
+	d.health.RecordSuccess(d.Pool.ID)
+}
+
+// SetCurrentOwner records a runtime replacement without moving pinned leases.
+func (d *Decision) SetCurrentOwner(mountID, pluginVersion string, owner attempt.LeaseOwner) {
+	if d != nil && d.coordinator != nil {
+		d.coordinator.SetCurrentOwner(mountID, pluginVersion, owner)
+	}
+}
+
+type callOwner struct {
 	owner attempt.LeaseOwner
-	lease plugin.Lease
-	key   string
 	call  plugin.CallContext
 }
 
-func trackLease(ctx context.Context, owner attempt.LeaseOwner, lease plugin.Lease, key string) leaseHandle {
-	call, _ := plugin.CallFrom(ctx)
-	return leaseHandle{owner: owner, lease: lease, key: key, call: call}
+func (o callOwner) RenewLease(ctx context.Context, lease plugin.Lease, key string) (plugin.Lease, error) {
+	return o.owner.RenewLease(plugin.WithCall(ctx, o.call), lease, key)
+}
+
+func (o callOwner) ReleaseLease(ctx context.Context, lease plugin.Lease, key string) error {
+	return o.owner.ReleaseLease(plugin.WithCall(ctx, o.call), lease, key)
+}
+
+func (o callOwner) OnFinish(ctx context.Context, lease plugin.Lease, reason plugin.FinishReason) error {
+	return o.owner.OnFinish(plugin.WithCall(ctx, o.call), lease, reason)
 }
 
 // MatchEntry applies normalized listener, host, and segment-prefix matching.
@@ -123,23 +188,49 @@ func MatchEntry(entries []planv1.EntryMatch, listener, host, requestPath string)
 }
 
 // AuthorizeRoute hides unknown and disallowed models behind the same 404.
+// It defaults to the legacy "default" namespace.
 func AuthorizeRoute(routes []planv1.AuthorizedRoute, entryID, routeKey, operationID string, allowedModels *[]string) (planv1.AuthorizedRoute, error) {
+	return AuthorizeRouteInNamespace(routes, "default", entryID, routeKey, operationID, allowedModels)
+}
+
+// AuthorizeRouteInNamespace matches namespace and resource identity together.
+// Same-named routes in different namespaces are not interchangeable.
+func AuthorizeRouteInNamespace(
+	routes []planv1.AuthorizedRoute, namespace, entryID, routeKey, operationID string, allowedModels *[]string,
+) (planv1.AuthorizedRoute, error) {
 	if allowedModels != nil && !slices.Contains(*allowedModels, routeKey) {
 		return planv1.AuthorizedRoute{}, &Fault{Class: "route_not_found", Status: http.StatusNotFound, Cause: ErrRouteNotFound}
 	}
 	for _, route := range routes {
-		if route.EntryID == entryID && route.RouteKey == routeKey && route.OperationID == operationID {
+		if route.RouteNamespace() == namespaceOrDefault(namespace) &&
+			route.EntryID == entryID && route.RouteKey == routeKey && route.OperationID == operationID {
 			return route, nil
 		}
 	}
 	return planv1.AuthorizedRoute{}, &Fault{Class: "route_not_found", Status: http.StatusNotFound, Cause: ErrRouteNotFound}
 }
 
-// Authenticate invokes the entry's pinned primary authenticator before body decoding.
-func (r *Runner) Authenticate(ctx context.Context, mountID string, header http.Header, query map[string]string) (plugin.AuthResult, error) {
-	if mountID == "" {
+func namespaceOrDefault(namespace string) string {
+	if namespace == "" {
+		return "default"
+	}
+	return namespace
+}
+
+// Authenticate enforces the entry trust mode and invokes its pinned primary
+// authenticator before body decoding. Only explicit trusted entries may run
+// anonymously; legacy plans remain usable only when they pin an authenticator.
+func (r *Runner) Authenticate(ctx context.Context, entry planv1.EntryMatch, header http.Header, query map[string]string) (plugin.AuthResult, error) {
+	if entry.AuthMountID == "" {
+		if entry.AuthMode != "trusted" {
+			return plugin.AuthResult{}, &Fault{Class: "unauthorized", Status: http.StatusUnauthorized, Cause: ErrUnauthorized}
+		}
 		return plugin.AuthResult{}, nil
 	}
+	if entry.AuthMode != "" && entry.AuthMode != "public" && entry.AuthMode != "trusted" {
+		return plugin.AuthResult{}, &Fault{Class: "unauthorized", Status: http.StatusUnauthorized, Cause: ErrUnauthorized}
+	}
+	mountID := entry.AuthMountID
 	auth := r.Authenticators[mountID]
 	if auth == nil {
 		return plugin.AuthResult{}, &Fault{Class: "auth_unavailable", Status: http.StatusServiceUnavailable, Cause: ErrUnauthorized}
@@ -148,7 +239,12 @@ func (r *Runner) Authenticate(ctx context.Context, mountID string, header http.H
 	for key := range header {
 		headers[key] = header.Get(key)
 	}
-	result, err := auth.Authenticate(plugin.WithCall(ctx, plugin.CallContext{MountID: mountID, Mode: plugin.CallModeLive}), plugin.AuthInput{
+	authCtx := apikey.WithEntryScope(
+		plugin.WithCall(ctx, plugin.CallContext{MountID: mountID, Mode: plugin.CallModeLive}),
+		entry.Namespace,
+		entry.EntryID,
+	)
+	result, err := auth.Authenticate(authCtx, plugin.AuthInput{
 		Headers: headers, Query: query,
 	})
 	if err != nil {
@@ -163,22 +259,30 @@ func (r *Runner) Authenticate(ctx context.Context, mountID string, header http.H
 // Decide executes request admission, L1, and L2, rechecking every plugin result
 // against the authorized immutable plan.
 func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decision, err error) {
-	var leases []leaseHandle
-	defer func() {
-		if err != nil {
-			_ = finishLeases(context.WithoutCancel(ctx), leases, plugin.FinishReasonFailed)
-		}
-	}()
 	if in.Mode == "" {
 		in.Mode = plugin.CallModeLive
 	}
 	readOnly := IsReadOnlyMode(in.Mode)
-	candidates := eligiblePools(in.Plan, in.Route)
+	coordinator := in.Coordinator
+	pickCleanup := &pickInflightCleanup{}
+	if coordinator == nil {
+		coordinator = attempt.NewCoordinator(ctx, in.RequestID, nil, r.authorizationFor(in.Plan, in.Route))
+	}
+	defer func() {
+		if err != nil {
+			pickCleanup.release()
+		}
+		if err != nil && in.Coordinator == nil {
+			_ = coordinator.Finish(context.WithoutCancel(ctx), plugin.FinishReasonFailed)
+		}
+	}()
+	candidates := eligiblePools(in, r.Health)
 	if len(candidates) == 0 {
 		return Decision{}, noTarget()
 	}
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageRequestAdmit) {
-		if readOnly {
+
+	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageRequestAdmit) {
+		if readOnly || coordinator.RequestAdmitted(stage.MountID) {
 			continue
 		}
 		admittor := r.RequestAdmittors[stage.MountID]
@@ -186,19 +290,18 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			return Decision{}, unavailable("request_admit_unavailable", stage.MountID)
 		}
 		callCtx := stageContext(ctx, in, stage)
-		result, err := admittor.RequestAdmit(callCtx, plugin.RequestAdmitInput{
-			Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs,
-			IdempotencyKey: in.RequestID + "/request-admit/" + stage.MountID,
-		})
+		owner := callOwner{owner: admittor, call: callCtxFrom(callCtx)}
+		err := coordinator.RequestAdmit(ctx, stage.MountID, stage.PluginVersion, owner,
+			func(_ context.Context, key string) (plugin.AdmitResult, error) {
+				return admittor.RequestAdmit(callCtx, plugin.RequestAdmitInput{
+					Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, IdempotencyKey: key,
+				})
+			})
 		if err != nil {
+			if errors.Is(err, attempt.ErrLeaseCapacity) || errors.Is(err, attempt.ErrLeaseRejected) {
+				return Decision{}, capacity()
+			}
 			return Decision{}, classifyPluginError(err)
-		}
-		if result.Lease != nil {
-			key := in.RequestID + "/request-admit/" + stage.MountID
-			leases = append(leases, trackLease(callCtx, admittor, *result.Lease, key))
-		}
-		if result.NoCapacity || result.Rejected {
-			return Decision{}, capacity()
 		}
 	}
 
@@ -206,7 +309,7 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 	for _, pool := range candidates {
 		poolCandidates = append(poolCandidates, plugin.Candidate{ID: pool.ID, Generation: pool.UID, Attrs: pool.Capabilities})
 	}
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageMatch) {
+	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageMatch) {
 		matcher := r.L1Matchers[stage.MountID]
 		if matcher == nil {
 			return Decision{}, unavailable("l1_unavailable", stage.MountID)
@@ -222,7 +325,7 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			return Decision{}, err
 		}
 	}
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageFilter) {
+	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageFilter) {
 		filterer := r.L1Filterers[stage.MountID]
 		if filterer == nil {
 			return Decision{}, unavailable("l1_unavailable", stage.MountID)
@@ -242,27 +345,43 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		return Decision{}, noTarget()
 	}
 	selectedPoolID := poolCandidates[0].ID
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageSelect) {
+	stages := matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageSelect)
+	if in.failoverPool != "" {
+		if !candidatePresent(poolCandidates, in.failoverPool, "") {
+			return Decision{}, noTarget()
+		}
+		// The failover stage already selected a pool. Match and Filter still
+		// run, but normal traffic weights cannot override the retry target.
+		selectedPoolID = in.failoverPool
+		stages = nil
+	}
+	for _, stage := range stages {
 		selector := r.L1Selectors[stage.MountID]
 		if selector == nil {
 			return Decision{}, unavailable("l1_unavailable", stage.MountID)
 		}
-		result, err := selector.Select(stageContext(ctx, in, stage), plugin.L1DecisionInput{
-			Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, Candidates: poolCandidates,
+		var result plugin.SelectResult
+		_, err := invokeStage(ctx, stage, func(stageCtx context.Context) error {
+			var callErr error
+			result, callErr = selector.Select(stageCtx, plugin.L1DecisionInput{
+				Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, Candidates: poolCandidates,
+			})
+			return callErr
 		})
 		if err != nil {
 			return Decision{}, classifyPluginError(err)
 		}
-		if !candidatePresent(poolCandidates, result.CandidateID, "") {
+		if !candidatePresent(poolCandidates, result.CandidateID, "") ||
+			!stageAllowsPool(stage, in.Route.RouteNamespace(), result.CandidateID) {
 			return Decision{}, illegalCandidate(result.CandidateID)
 		}
 		selectedPoolID = result.CandidateID
 	}
-	pool, ok := poolByID(candidates, selectedPoolID)
+	pool, ok := poolByResource(candidates, in.Route.RouteNamespace(), selectedPoolID)
 	if !ok {
 		return Decision{}, illegalCandidate(selectedPoolID)
 	}
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageAdmit) {
+	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageAdmit) {
 		if readOnly {
 			continue
 		}
@@ -271,126 +390,218 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			return Decision{}, unavailable("l1_admit_unavailable", stage.MountID)
 		}
 		callCtx := stageContext(ctx, in, stage)
-		result, err := admittor.Admit(callCtx, plugin.PoolAdmitInput{
-			Meta: in.Meta, Subject: in.Subject, PoolID: pool.ID,
-			IdempotencyKey: in.RequestID + "/pool-admit/" + stage.MountID + "/" + pool.ID,
-		})
+		owner := callOwner{owner: admittor, call: callCtxFrom(callCtx)}
+		err := coordinator.EnterPool(ctx, pool.ID, stage.MountID, stage.PluginVersion, owner,
+			func(_ context.Context, key string) (plugin.AdmitResult, error) {
+				return admittor.Admit(callCtx, plugin.PoolAdmitInput{
+					Meta: in.Meta, Subject: in.Subject, PoolID: pool.ID, IdempotencyKey: key,
+				})
+			})
 		if err != nil {
+			if errors.Is(err, attempt.ErrLeaseCapacity) || errors.Is(err, attempt.ErrLeaseRejected) {
+				return Decision{}, capacity()
+			}
 			return Decision{}, classifyPluginError(err)
-		}
-		if result.Lease != nil {
-			key := in.RequestID + "/pool-admit/" + stage.MountID + "/" + pool.ID
-			leases = append(leases, trackLease(callCtx, admittor, *result.Lease, key))
-		}
-		if result.NoCapacity || result.Rejected {
-			return Decision{}, capacity()
 		}
 	}
 
-	endpoints := selectableEndpoints(pool.StaticEndpoints)
+	endpoints := r.poolEndpoints(in.Plan.ReleaseGroup, pool)
 	if len(endpoints) == 0 {
 		return Decision{}, noTarget()
 	}
-	if pool.Kind == "external" {
-		return Decision{Pool: pool, Endpoint: endpoints[0], leases: leases}, nil
-	}
-
-	endpointCandidates := endpointPluginCandidates(endpoints)
-	for _, stage := range matchingPoolStages(in.Plan.Stages, pool.ID, plugin.StageFilter) {
-		filterer := r.L2Filterers[stage.MountID]
-		if filterer == nil {
-			return Decision{}, unavailable("l2_unavailable", stage.MountID)
-		}
-		result, err := filterer.Filter(stageContext(ctx, in, stage), plugin.L2DecisionInput{
-			PoolID: pool.ID, Meta: in.Meta, Candidates: endpointCandidates,
-		})
-		if err != nil {
-			return Decision{}, classifyPluginError(err)
-		}
-		filtered := make([]plugin.Candidate, 0, len(result.CandidateIDs))
-		for _, id := range result.CandidateIDs {
-			candidate, found := pluginCandidateByID(endpointCandidates, id)
-			if !found {
-				return Decision{}, illegalCandidate(id)
+	if pool.Kind != "external" {
+		endpointCandidates := endpointPluginCandidates(endpoints)
+		for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StageFilter) {
+			filterer := r.L2Filterers[stage.MountID]
+			if filterer == nil {
+				return Decision{}, unavailable("l2_unavailable", stage.MountID)
 			}
-			filtered = append(filtered, candidate)
+			result, err := filterer.Filter(stageContext(ctx, in, stage), plugin.L2DecisionInput{
+				PoolID: pool.ID, Meta: in.Meta, Candidates: endpointCandidates,
+			})
+			if err != nil {
+				return Decision{}, classifyPluginError(err)
+			}
+			endpointCandidates, err = applyFilter(endpointCandidates, result.CandidateIDs)
+			if err != nil {
+				return Decision{}, err
+			}
 		}
-		endpointCandidates = filtered
-	}
-	if len(endpointCandidates) == 0 {
-		return Decision{}, noTarget()
-	}
-	for _, stage := range matchingPoolStages(in.Plan.Stages, pool.ID, plugin.StageScore) {
-		scorer := r.L2Scorers[stage.MountID]
-		if scorer == nil {
-			return Decision{}, unavailable("l2_unavailable", stage.MountID)
+		if len(endpointCandidates) == 0 {
+			return Decision{}, noTarget()
 		}
-		result, err := scorer.Score(stageContext(ctx, in, stage), plugin.L2DecisionInput{
-			PoolID: pool.ID, Meta: in.Meta, Candidates: endpointCandidates,
-		})
-		if err != nil {
-			return Decision{}, classifyPluginError(err)
+		aggregator := newScoreAggregator()
+		for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StageScore) {
+			scorer := r.L2Scorers[stage.MountID]
+			if scorer == nil {
+				return Decision{}, unavailable("l2_unavailable", stage.MountID)
+			}
+			var result plugin.ScoreResult
+			degraded, err := invokeStage(stageContext(ctx, in, stage), stage, func(stageCtx context.Context) error {
+				var callErr error
+				result, callErr = scorer.Score(stageCtx, plugin.L2DecisionInput{
+					PoolID: pool.ID, Meta: in.Meta, Candidates: endpointCandidates,
+					AggregatedScores: aggregator.result(endpointCandidates),
+				})
+				return callErr
+			})
+			if err != nil {
+				return Decision{}, classifyPluginError(err)
+			}
+			if degraded || (stage.Optional && len(result.Scores) == 0) {
+				continue
+			}
+			if len(result.Scores) == 0 {
+				return Decision{}, &Fault{Class: "l2_score_missing", Status: http.StatusServiceUnavailable,
+					Cause: fmt.Errorf("mount %q returned no scores", stage.MountID)}
+			}
+			if err := aggregator.merge(endpointCandidates, result.Scores, stage.ScoreWeight); err != nil {
+				return Decision{}, err
+			}
 		}
-		endpointCandidates, err = applyScores(endpointCandidates, result.Scores)
-		if err != nil {
+		aggregated := aggregator.result(endpointCandidates)
+		if len(aggregated) > 0 {
+			endpointCandidates, err = applyScores(endpointCandidates, aggregated)
+			if err != nil {
+				return Decision{}, err
+			}
+		}
+		selectedEndpoint := endpointCandidates[0]
+		var planType string
+		var executionPlan []byte
+		for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StagePick) {
+			picker := r.L2Pickers[stage.MountID]
+			if picker == nil {
+				return Decision{}, unavailable("l2_unavailable", stage.MountID)
+			}
+			var result plugin.PickResult
+			_, err := invokeStage(ctx, stage, func(stageCtx context.Context) error {
+				var callErr error
+				result, callErr = picker.Pick(stageCtx, plugin.L2DecisionInput{
+					PoolID: pool.ID, Meta: in.Meta, Candidates: endpointCandidates,
+					AggregatedScores: aggregated,
+				})
+				return callErr
+			})
+			if err != nil {
+				return Decision{}, classifyPluginError(err)
+			}
+			if releaser, ok := picker.(pickInflightReleaser); ok {
+				candidateID := result.CandidateID
+				pickCleanup.releases = append(pickCleanup.releases, func() {
+					releaser.ReleaseInflight(candidateID)
+				})
+			}
+			candidate, found := pluginCandidateByID(endpointCandidates, result.CandidateID)
+			if !found {
+				return Decision{}, illegalCandidate(result.CandidateID)
+			}
+			selectedEndpoint = candidate
+			planType = result.PlanType
+			executionPlan = append([]byte(nil), result.ExecutionPlan...)
+		}
+		endpoint, ok := endpointByIdentity(endpoints, selectedEndpoint.ID, selectedEndpoint.Generation)
+		if !ok {
+			return Decision{}, illegalCandidate(selectedEndpoint.ID)
+		}
+		if err := r.reserveEndpoint(ctx, in, coordinator, pool, endpoint); err != nil {
 			return Decision{}, err
 		}
-	}
-	selectedEndpoint := endpointCandidates[0]
-	var planType string
-	var executionPlan []byte
-	for _, stage := range matchingPoolStages(in.Plan.Stages, pool.ID, plugin.StagePick) {
-		picker := r.L2Pickers[stage.MountID]
-		if picker == nil {
-			return Decision{}, unavailable("l2_unavailable", stage.MountID)
-		}
-		result, err := picker.Pick(stageContext(ctx, in, stage), plugin.L2DecisionInput{
-			PoolID: pool.ID, Meta: in.Meta, Candidates: endpointCandidates,
-		})
-		if err != nil {
-			return Decision{}, classifyPluginError(err)
-		}
-		candidate, found := pluginCandidateByID(endpointCandidates, result.CandidateID)
-		if !found {
-			return Decision{}, illegalCandidate(result.CandidateID)
-		}
-		selectedEndpoint = candidate
-		planType = result.PlanType
-		executionPlan = append([]byte(nil), result.ExecutionPlan...)
-	}
-	endpoint, ok := endpointByIdentity(endpoints, selectedEndpoint.ID, selectedEndpoint.Generation)
-	if !ok {
-		return Decision{}, illegalCandidate(selectedEndpoint.ID)
-	}
-	for _, stage := range matchingPoolStages(in.Plan.Stages, pool.ID, plugin.StagePostSchedule) {
-		if readOnly {
-			continue
-		}
-		scheduler := r.L2PostSchedulers[stage.MountID]
-		if scheduler == nil {
-			return Decision{}, unavailable("l2_post_schedule_unavailable", stage.MountID)
-		}
-		callCtx := stageContext(ctx, in, stage)
-		result, err := scheduler.PostSchedule(callCtx, plugin.PostScheduleInput{
-			Meta: in.Meta, PoolID: pool.ID, CandidateID: endpoint.ID, Generation: endpoint.Generation,
-			AttemptID:      in.RequestID + "/attempt/1",
-			IdempotencyKey: in.RequestID + "/post-schedule/" + stage.MountID + "/" + endpoint.ID,
-		})
-		if err != nil {
-			return Decision{}, classifyPluginError(err)
-		}
-		if result.Lease != nil {
-			key := in.RequestID + "/post-schedule/" + stage.MountID + "/" + endpoint.ID
-			leases = append(leases, trackLease(callCtx, scheduler, *result.Lease, key))
-		}
-		if result.NoCapacity || result.Rejected {
-			return Decision{}, capacity()
-		}
+		return Decision{
+			Pool: pool, Endpoint: endpoint, PlanType: planType, ExecutionPlan: executionPlan,
+			Attempt: in.Attempt, AttemptBudget: failoverBudget(in.Plan, in.Entry, in.Route),
+			coordinator: coordinator, request: in, health: r.Health, pickCleanup: pickCleanup,
+		}, nil
 	}
 	return Decision{
-		Pool: pool, Endpoint: endpoint, PlanType: planType,
-		ExecutionPlan: executionPlan, leases: leases,
+		Pool: pool, Endpoint: endpoints[0],
+		Attempt: in.Attempt, AttemptBudget: failoverBudget(in.Plan, in.Entry, in.Route),
+		coordinator: coordinator, request: in, health: r.Health, pickCleanup: pickCleanup,
 	}, nil
+}
+
+func (r *Runner) reserveEndpoint(ctx context.Context, in DecisionRequest, coordinator *attempt.Coordinator, pool planv1.BackendPool, endpoint planv1.StaticEndpoint) error {
+	for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StagePostSchedule) {
+		scheduler := r.L2PostSchedulers[stage.MountID]
+		if scheduler == nil {
+			return unavailable("l2_post_schedule_unavailable", stage.MountID)
+		}
+		callCtx := stageContext(ctx, in, stage)
+		owner := callOwner{owner: scheduler, call: callCtxFrom(callCtx)}
+		err := coordinator.ReserveEndpoint(ctx, pool.ID, endpoint.ID, endpoint.Generation,
+			fmt.Sprintf("%s/attempt/%d", in.RequestID, in.Attempt+1), stage.MountID, stage.PluginVersion, owner,
+			func(_ context.Context, key string) (plugin.AdmitResult, error) {
+				return scheduler.PostSchedule(callCtx, plugin.PostScheduleInput{
+					Meta: in.Meta, PoolID: pool.ID, CandidateID: endpoint.ID, Generation: endpoint.Generation,
+					AttemptID: fmt.Sprintf("%s/attempt/%d", in.RequestID, in.Attempt+1), IdempotencyKey: key,
+				})
+			})
+		if err != nil {
+			if errors.Is(err, attempt.ErrLeaseCapacity) || errors.Is(err, attempt.ErrLeaseRejected) {
+				return capacity()
+			}
+			return classifyPluginError(err)
+		}
+	}
+	return nil
+}
+
+func callCtxFrom(ctx context.Context) plugin.CallContext {
+	call, _ := plugin.CallFrom(ctx)
+	return call
+}
+
+func (r *Runner) poolEndpoints(releaseGroup string, pool planv1.BackendPool) []planv1.StaticEndpoint {
+	if pool.DiscoveryBindingID != "" {
+		if r == nil || r.Endpoints == nil {
+			return nil
+		}
+		endpoints, err := r.Endpoints.EndpointsForPool(releaseGroup, pool)
+		if err != nil {
+			return nil
+		}
+		return selectableEndpoints(endpoints)
+	}
+	return selectableEndpoints(pool.StaticEndpoints)
+}
+
+// RecheckPoolEndpoint validates that an endpoint identity, generation, and
+// address remain authorized for the pool immediately before upstream send.
+func (r *Runner) RecheckPoolEndpoint(
+	releaseGroup string,
+	pool planv1.BackendPool,
+	endpointID, generation, address string,
+) bool {
+	if pool.DiscoveryBindingID != "" {
+		if r == nil || r.Endpoints == nil {
+			return false
+		}
+		return r.Endpoints.RecheckPoolEndpoint(releaseGroup, pool, endpointID, generation, address)
+	}
+	for _, endpoint := range pool.StaticEndpoints {
+		if endpoint.ID == endpointID {
+			return endpoint.Generation == generation && endpoint.Address == address && endpoint.Selectable
+		}
+	}
+	return false
+}
+
+func (r *Runner) authorizationFor(plan planv1.Plan, route planv1.AuthorizedRoute) attempt.Authorization {
+	endpoints := make(map[string]map[string]string)
+	for _, target := range route.PoolTargets {
+		pool, ok := poolByResource(plan.Pools, target.TargetNamespace(), target.PoolID)
+		if !ok {
+			continue
+		}
+		versions := make(map[string]string)
+		for _, endpoint := range r.poolEndpoints(plan.ReleaseGroup, pool) {
+			if endpoint.Selectable {
+				versions[endpoint.ID] = endpoint.Generation
+			}
+		}
+		endpoints[pool.ID] = versions
+	}
+	return attempt.Authorization{Endpoints: endpoints}
 }
 
 func normalizeHost(host string) string {
@@ -432,19 +643,104 @@ func segmentPrefix(value, prefix string) bool {
 	return prefix == "/" || value == prefix || strings.HasPrefix(value, prefix+"/")
 }
 
-func eligiblePools(plan planv1.Plan, route planv1.AuthorizedRoute) []planv1.BackendPool {
+func eligiblePools(in DecisionRequest, health *PoolHealth) []planv1.BackendPool {
 	var pools []planv1.BackendPool
-	for _, target := range route.PoolTargets {
-		if target.Weight <= 0 {
+	routeNamespace := in.Route.RouteNamespace()
+	for _, target := range in.Route.PoolTargets {
+		if target.TargetNamespace() != routeNamespace {
 			continue
 		}
-		pool, ok := poolByID(plan.Pools, target.PoolID)
-		if !ok || !poolSupports(pool, route) {
+		if target.Weight <= 0 && !in.AllowZeroWeight {
+			continue
+		}
+		if in.ExcludePools[target.PoolID] {
+			continue
+		}
+		if !health.Available(target.PoolID) {
+			continue
+		}
+		pool, ok := poolByResource(in.Plan.Pools, target.TargetNamespace(), target.PoolID)
+		if !ok || !poolSupports(pool, in.Route) {
 			continue
 		}
 		pools = append(pools, pool)
 	}
 	return pools
+}
+
+func failoverBudget(plan planv1.Plan, entry planv1.EntryMatch, route planv1.AuthorizedRoute) int {
+	stages := matchingStagesInNamespace(plan.Stages, route.RouteNamespace(), entry.EntryID, route.RouteKey, plugin.StageFailover)
+	if len(stages) == 0 {
+		return 1
+	}
+	return failoverStageBudget(stages[0])
+}
+
+func failoverStageBudget(stage planv1.Stage) int {
+	var budget struct {
+		MaxAttempts int `json:"maxAttempts"`
+	}
+	if json.Unmarshal(stage.Config, &budget) == nil && budget.MaxAttempts > 0 {
+		return budget.MaxAttempts
+	}
+	return 2
+}
+
+// Failover selects the next authorized pool for the same logical request. It
+// never repeats request admission and always revalidates the new target.
+func (r *Runner) Failover(ctx context.Context, failed Decision, failureKind string) (Decision, error) {
+	if failed.coordinator == nil {
+		return Decision{}, fmt.Errorf("pipeline: decision has no request lifecycle")
+	}
+	failed.releasePickInflight()
+	stages := matchingStagesInNamespace(failed.request.Plan.Stages, failed.request.Route.RouteNamespace(), failed.request.Entry.EntryID, failed.request.Route.RouteKey, plugin.StageFailover)
+	if len(stages) == 0 || failed.Attempt+1 >= failed.AttemptBudget {
+		return Decision{}, noTarget()
+	}
+	excluded := make(map[string]bool, len(failed.request.ExcludePools)+1)
+	for id := range failed.request.ExcludePools {
+		excluded[id] = true
+	}
+	excluded[failed.Pool.ID] = true
+
+	for _, stage := range stages {
+		if failed.Attempt+1 >= failoverStageBudget(stage) {
+			continue
+		}
+		failer := r.L1Failovers[stage.MountID]
+		if failer == nil {
+			return Decision{}, unavailable("failover_unavailable", stage.MountID)
+		}
+		result, err := failer.Failover(stageContext(ctx, failed.request, stage), plugin.FailoverInput{
+			Meta: failed.request.Meta, Subject: failed.request.Subject,
+			FailedPoolID: failed.Pool.ID, FailureKind: failureKind,
+		})
+		if err != nil {
+			return Decision{}, classifyPluginError(err)
+		}
+		next := result.NextPoolID
+		if next == "" || excluded[next] || !routeAllowsPool(failed.request.Route, next) ||
+			!stageAllowsPool(stage, failed.request.Route.RouteNamespace(), next) {
+			continue
+		}
+		retry := failed.request
+		retry.Coordinator = failed.coordinator
+		retry.ExcludePools = excluded
+		retry.AllowZeroWeight = true
+		retry.failoverPool = next
+		retry.Attempt = failed.Attempt + 1
+		return r.Decide(ctx, retry)
+	}
+	return Decision{}, noTarget()
+}
+
+func routeAllowsPool(route planv1.AuthorizedRoute, poolID string) bool {
+	for _, target := range route.PoolTargets {
+		if target.PoolID == poolID {
+			return true
+		}
+	}
+	return false
 }
 
 func poolSupports(pool planv1.BackendPool, route planv1.AuthorizedRoute) bool {
@@ -465,10 +761,22 @@ func poolSupports(pool planv1.BackendPool, route planv1.AuthorizedRoute) bool {
 }
 
 func matchingStages(stages []planv1.Stage, entryID, routeKey, stageName string) []planv1.Stage {
-	routeScope := "route/" + entryID + "/" + routeKey
-	entryScope := "entry/" + entryID
+	return matchingStagesInNamespace(stages, "default", entryID, routeKey, stageName)
+}
+
+func matchingStagesInNamespace(stages []planv1.Stage, namespace, entryID, routeKey, stageName string) []planv1.Stage {
+	wantNamespace := namespaceOrDefault(namespace)
+	prefix := ""
+	if wantNamespace != "default" {
+		prefix = wantNamespace + "/"
+	}
+	routeScope := prefix + "route/" + entryID + "/" + routeKey
+	entryScope := prefix + "entry/" + entryID
 	var result []planv1.Stage
 	for _, stage := range stages {
+		if stage.StageNamespace() != wantNamespace {
+			continue
+		}
 		if stage.Stage == stageName && (stage.Scope == routeScope || stage.Scope == entryScope) {
 			result = append(result, stage)
 		}
@@ -477,12 +785,96 @@ func matchingStages(stages []planv1.Stage, entryID, routeKey, stageName string) 
 }
 
 func matchingPoolStages(stages []planv1.Stage, poolID, stageName string) []planv1.Stage {
-	scope := "pool/" + poolID
+	return matchingPoolStagesInNamespace(stages, "default", poolID, stageName)
+}
+
+func matchingPoolStagesInNamespace(stages []planv1.Stage, namespace, poolID, stageName string) []planv1.Stage {
+	wantNamespace := namespaceOrDefault(namespace)
+	prefix := ""
+	if wantNamespace != "default" {
+		prefix = wantNamespace + "/"
+	}
+	scope := prefix + "pool/" + poolID
 	var result []planv1.Stage
 	for _, stage := range stages {
-		if stage.Scope == scope && stage.Stage == stageName {
+		if stage.StageNamespace() == wantNamespace && stage.Scope == scope && stage.Stage == stageName {
 			result = append(result, stage)
 		}
+	}
+	return result
+}
+
+func invokeStage(ctx context.Context, stage planv1.Stage, fn func(context.Context) error) (bool, error) {
+	if stage.TimeoutMillis < 0 || stage.TimeoutMillis > plugin.MaxTimeoutMillis {
+		return false, fmt.Errorf("pipeline: stage %s timeoutMillis %d is out of range", stage.MountID, stage.TimeoutMillis)
+	}
+	stageCtx := ctx
+	cancel := func() {}
+	if stage.TimeoutMillis > 0 {
+		stageCtx, cancel = context.WithTimeout(ctx, time.Duration(stage.TimeoutMillis)*time.Millisecond)
+	}
+	defer cancel()
+	err := fn(stageCtx)
+	if err == nil {
+		return false, nil
+	}
+	if errors.Is(stageCtx.Err(), context.DeadlineExceeded) {
+		err = context.DeadlineExceeded
+	}
+	if stage.Optional && stage.FailurePolicy == string(plugin.FailurePolicySkip) &&
+		plugin.OptionalStage(plugin.Category(stage.Category), stage.Stage) {
+		return true, nil
+	}
+	return false, err
+}
+
+type scoreAggregator struct {
+	totals  map[string]float64
+	weights map[string]float64
+}
+
+func newScoreAggregator() *scoreAggregator {
+	return &scoreAggregator{
+		totals: make(map[string]float64), weights: make(map[string]float64),
+	}
+}
+
+func (a *scoreAggregator) merge(candidates []plugin.Candidate, scores []plugin.CandidateScore, weight float64) error {
+	if weight < 0 {
+		return fmt.Errorf("pipeline: negative score weight")
+	}
+	if weight == 0 {
+		weight = 1
+	}
+	byID := make(map[string]bool, len(candidates))
+	for _, candidate := range candidates {
+		byID[candidate.ID] = true
+	}
+	seen := make(map[string]bool, len(scores))
+	for _, score := range scores {
+		if !byID[score.CandidateID] || seen[score.CandidateID] {
+			return illegalCandidate(score.CandidateID)
+		}
+		if score.Score < 0 || score.Score > 1 {
+			return fmt.Errorf("pipeline: score %q out of [0,1]: %v", score.CandidateID, score.Score)
+		}
+		seen[score.CandidateID] = true
+		a.totals[score.CandidateID] += score.Score * weight
+		a.weights[score.CandidateID] += weight
+	}
+	return nil
+}
+
+func (a *scoreAggregator) result(candidates []plugin.Candidate) []plugin.CandidateScore {
+	result := make([]plugin.CandidateScore, 0, len(candidates))
+	for _, candidate := range candidates {
+		weight := a.weights[candidate.ID]
+		if weight == 0 {
+			continue
+		}
+		result = append(result, plugin.CandidateScore{
+			CandidateID: candidate.ID, Score: min(1, max(0, a.totals[candidate.ID]/weight)),
+		})
 	}
 	return result
 }
@@ -496,16 +888,6 @@ func stageContext(ctx context.Context, in DecisionRequest, stage planv1.Stage) c
 		MountID: stage.MountID, PlanRevision: in.Plan.Revision,
 		PluginVersionID: stage.PluginVersion, RequestID: in.RequestID, Mode: mode,
 	})
-}
-
-func finishLeases(ctx context.Context, leases []leaseHandle, reason plugin.FinishReason) error {
-	var result error
-	for _, lease := range slices.Backward(leases) {
-		call := plugin.WithCall(ctx, lease.call)
-		result = errors.Join(result, lease.owner.ReleaseLease(call, lease.lease, lease.key+"/release"),
-			lease.owner.OnFinish(call, lease.lease, reason))
-	}
-	return result
 }
 
 func selectableEndpoints(endpoints []planv1.StaticEndpoint) []planv1.StaticEndpoint {
@@ -613,6 +995,23 @@ func poolByID(pools []planv1.BackendPool, id string) (planv1.BackendPool, bool) 
 		}
 	}
 	return planv1.BackendPool{}, false
+}
+
+func poolByResource(pools []planv1.BackendPool, namespace, id string) (planv1.BackendPool, bool) {
+	for _, pool := range pools {
+		if pool.ID == id && namespaceOrDefault(pool.Namespace) == namespaceOrDefault(namespace) {
+			return pool, true
+		}
+	}
+	return planv1.BackendPool{}, false
+}
+
+func stageAllowsPool(stage planv1.Stage, namespace, poolID string) bool {
+	if len(stage.AllowedPools) == 0 {
+		return true
+	}
+	want := namespaceOrDefault(namespace) + "/" + poolID
+	return slices.Contains(stage.AllowedPools, want)
 }
 
 func endpointByIdentity(endpoints []planv1.StaticEndpoint, id, generation string) (planv1.StaticEndpoint, bool) {

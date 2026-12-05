@@ -54,6 +54,7 @@ type Source struct {
 	ServiceName string
 	PortName    string
 	PortNumber  int32
+	Scheme      string
 	AddressMode string
 	PDGroupKey  string
 	Prefill     map[string]string
@@ -72,6 +73,77 @@ type ObservedEndpoint struct {
 	Identity      string
 	Capabilities  map[string]string
 	ExclusionCode string
+}
+
+// ParsePoolSource resolves discovery settings from first-class DiscoverySpec
+// fields first, falling back to legacy annotations or static endpoints.
+func ParsePoolSource(
+	namespace string,
+	spec adminv1.BackendPoolSpec,
+	annotations map[string]string,
+) (Source, error) {
+	if spec.Discovery != nil {
+		if kind := spec.Discovery.EffectiveSource(); kind != "" {
+			scheme := spec.Discovery.EffectiveScheme()
+			if scheme != "http" && scheme != "https" {
+				return Source{}, fmt.Errorf("unsupported discovery scheme %q", scheme)
+			}
+			addressMode := spec.Discovery.EffectiveAddressMode()
+			switch addressMode {
+			case AddressModePerReplica, AddressModeAggregatedProxy:
+			default:
+				return Source{}, fmt.Errorf("unsupported address mode %q", addressMode)
+			}
+			source := Source{
+				Kind:               kind,
+				Namespace:          namespace,
+				PortName:           strings.TrimSpace(spec.Discovery.PortName),
+				PortNumber:         spec.Discovery.Port,
+				Scheme:             scheme,
+				AddressMode:        addressMode,
+				DefinitionRevision: spec.Discovery.EffectiveDefinitionRevision(),
+				PDGroupKey:         annotations[AnnotationPDGroupKey],
+			}
+			switch kind {
+			case SourceKindStatic:
+				return source, nil
+			case SourceKindSelector:
+				if len(spec.Discovery.Selector) == 0 {
+					return Source{}, fmt.Errorf("discovery selector is required")
+				}
+				if source.PortNumber <= 0 && source.PortName == "" {
+					return Source{}, fmt.Errorf("discovery port or portName is required")
+				}
+				if source.PortNumber < 0 || source.PortNumber > 65535 {
+					return Source{}, fmt.Errorf("discovery port must be between 1 and 65535")
+				}
+				source.Selector = cloneMap(spec.Discovery.Selector)
+				var err error
+				source.Prefill, err = parseLabelMap(annotations[AnnotationPrefill])
+				if err != nil {
+					return Source{}, err
+				}
+				source.Decode, err = parseLabelMap(annotations[AnnotationDecode])
+				if err != nil {
+					return Source{}, err
+				}
+				return source, nil
+			case SourceKindService:
+				source.ServiceName = strings.TrimSpace(spec.Discovery.ServiceName)
+				if source.ServiceName == "" {
+					return Source{}, fmt.Errorf("discovery service name is required")
+				}
+				return source, nil
+			default:
+				return Source{}, fmt.Errorf("unsupported discovery source %q", kind)
+			}
+		}
+	}
+	definitionRevision := ""
+	if spec.Discovery != nil {
+		definitionRevision = spec.Discovery.EffectiveDefinitionRevision()
+	}
+	return ParseSource(namespace, spec.StaticEndpoints, annotations, definitionRevision)
 }
 
 // ParseSource builds a discovery Source from BackendPool static endpoints and

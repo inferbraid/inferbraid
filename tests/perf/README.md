@@ -1,49 +1,19 @@
-# InferBraid performance baseline (R-02)
+# Local performance benchmarks
 
-Repeatable local measurements on Mock backends. Numbers are **only** valid for
-the machine and load parameters recorded in the generated report. They are not
-production SLOs.
+Run `make test-perf` from the repository root. The suite measures mock model
+backends and writes `PERF_REPORT.md` and `PERF_REPORT.json` under
+`tests/perf/out/`. Results describe the machine and workload recorded in the
+report. They are not production SLOs.
 
-## Run
-
-```bash
-make test-perf
-# equivalent:
-go test -count=1 ./tests/perf/...
-```
-
-Report artifacts (regenerated each run):
-
-- `tests/perf/out/PERF_REPORT.md`
-- `tests/perf/out/PERF_REPORT.json`
-
-## Tunables
-
-| Env | Default | Meaning |
+| Environment variable | Default | Meaning |
 | --- | --- | --- |
 | `INFERBRAID_PERF_REQUESTS` | `40` | Requests per HTTP scenario |
 | `INFERBRAID_PERF_CONCURRENCY` | `8` | Concurrent clients |
-| `INFERBRAID_PERF_CARRIER_ITERS` | `200` | WASM / external RPC Score iterations |
-| `INFERBRAID_PERF_REPORT_DIR` | `tests/perf/out` | Output directory |
+| `INFERBRAID_PERF_CARRIER_ITERS` | `200` | Iterations per carrier microbenchmark |
+| `INFERBRAID_PERF_REPORT_DIR` | `tests/perf/out` | Report directory |
 
-Same host, concurrency, TLS-off loopback HTTP (or h2c where noted), and
-connection reuse via a shared `http.Client` Transport.
-
-## Scenarios
-
-| ID | Path | Evidence class |
-| --- | --- | --- |
-| `mock_direct` | Client → Mock OpenAI | Mock only |
-| `pure_proxy` | Client → `serve --upstream` → Mock | Mock + demo proxy |
-| `default_l1_l2` | Admin publish → weighted L1 + multi-endpoint L2 filter → Mock | Mock + configured Core |
-| `wasm_score` | Host Score via wazero fixture | Carrier microbench (not full gateway HTTP) |
-| `external_rpc_score` | Host Score via gRPC/UDS fixture | Carrier microbench (not full gateway HTTP) |
-| `mixed_pressure` | Dynamic endpoints, slow client, failover, long stream, hot switch | Mock + configured Core + drain fixture |
-| `renewal_lead` | RefreshAhead vs renew tail + switch retry + margin | Unit/virtual clock (discovery planner) |
-
-## Honesty rules
-
-- Gateway API / EPP: **deferred / unsupported** (O-03).
-- Do not copy report numbers into README as supported production latency.
-- Real-model and shared-Store evidence remain separate rows in
-  [docs/inferbraid-support-matrix.md](../../docs/inferbraid-support-matrix.md).
+The suite compares direct mock calls, the `--upstream` demo, the configured
+L1/L2 gateway, and mixed load with long streams. Carrier microbenchmarks test
+specific plugin calls in isolation; a passing result does not mean that
+carrier can be published in Core. See the [architecture overview](../../docs/architecture.md)
+and [plugin guide](../../docs/plugins.md) for the public gateway paths.

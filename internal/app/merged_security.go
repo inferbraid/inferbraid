@@ -11,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 
+	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/internal/control/admin"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
 	storeapi "github.com/inferbraid/inferbraid/sdk/go/store"
@@ -21,21 +23,140 @@ import (
 
 const localAdminToken = "test-token"
 
-func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token string) http.Handler {
-	if token == "" || token == localAdminToken {
-		return handler
+// strictAdminSecurity is set explicitly by the CLI. Development defaults keep
+// the historical behavior so existing local tests and fixtures remain usable.
+var strictAdminSecurity atomic.Bool
+
+// ConfigureProductionSecurity enables production guards for the Admin surface
+// and for explicit Entry auth modes.
+func ConfigureProductionSecurity(enabled bool) {
+	strictAdminSecurity.Store(enabled)
+	admin.SetStrictEntryAuth(enabled)
+}
+
+// ReadAdminTokenFile reads a bearer token from a file. The token never appears
+// in process arguments or startup logs; only the path is passed on the CLI.
+func ReadAdminTokenFile(path string) (string, error) {
+	return readBearerTokenFile(path, "admin")
+}
+
+func readBearerTokenFile(path, role string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", fmt.Errorf("%s token file path is required", role)
 	}
-	server.Tokens[token] = server.Tokens[localAdminToken]
-	delete(server.Tokens, localAdminToken)
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s token file: %w", role, err)
+	}
+	token := strings.TrimSpace(string(payload))
+	clear(payload)
+	if token == "" {
+		return "", fmt.Errorf("%s token file is empty", role)
+	}
+	if len(token) > 4096 {
+		return "", fmt.Errorf("%s token file is too large", role)
+	}
+	return token, nil
+}
+
+// ValidateAdminToken rejects empty and development tokens in production mode.
+func ValidateAdminToken(token string, strict bool) error {
+	if strings.TrimSpace(token) == "" {
+		return errors.New("admin token is required")
+	}
+	if strict && strings.TrimSpace(token) == localAdminToken {
+		return errors.New("production mode rejects the development admin token; use --admin-token-file")
+	}
+	return nil
+}
+
+func loadOperatorTokenFile(path, adminToken string) (string, error) {
+	token, err := readBearerTokenFile(path, "operator")
+	if err != nil {
+		return "", err
+	}
+	if token == localAdminToken {
+		return "", errors.New("operator token cannot be the development admin token")
+	}
+	if token == strings.TrimSpace(adminToken) {
+		return "", errors.New("operator token must be distinct from the admin token")
+	}
+	if strings.ContainsAny(token, " \t\r\n") {
+		return "", errors.New("operator token file must contain one bearer token")
+	}
+	return token, nil
+}
+
+func registerOperatorToken(server *admin.Server, token string) {
+	if token != "" {
+		server.Tokens[token] = admin.OperatorTokenGrant()
+	}
+}
+
+func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token string) http.Handler {
+	strict := strictAdminSecurity.Load()
+	if server != nil && token != "" && token != localAdminToken {
+		if server.Tokens == nil {
+			server.Tokens = make(map[string]admin.TokenGrant)
+		}
+		server.Tokens[token] = server.Tokens[localAdminToken]
+		delete(server.Tokens, localAdminToken)
+	}
 
 	// Some app-level and informational routes do not go through the Admin
-	// permission check. Protect them when the operator configures a token.
+	// permission check. Protect all of them under /admin/; unauthenticated
+	// probes expose only minimal liveness/readiness state in strict mode.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/admin/") && !authorizeAppAdmin(w, r, token) {
+		if strict && r.Method == http.MethodGet &&
+			(r.URL.Path == "/healthz" || r.URL.Path == "/readyz") {
+			status := "ok"
+			if r.URL.Path == "/readyz" {
+				if server == nil || !adminStoreReady(r.Context(), server.Store) {
+					writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
+					return
+				}
+				status = "ready"
+			}
+			writeAppJSON(w, http.StatusOK, map[string]string{"status": status})
 			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/admin/") {
+			if grant := crdSourceGrant(server, bearerFromRequest(r)); grant.AllowCRDSource {
+				if !operatorAdminRoute(server, r, grant) {
+					writeAppJSON(w, http.StatusForbidden, &adminv1.APIError{
+						Code: adminv1.ErrorForbidden, Status: http.StatusForbidden,
+						Message: "Operator credential is not authorized for this operation",
+					})
+					return
+				}
+			} else if (strict || (token != "" && token != localAdminToken)) && !authorizeAppAdmin(w, r, token) {
+				return
+			}
 		}
 		handler.ServeHTTP(w, r)
 	})
+}
+
+func crdSourceGrant(server *admin.Server, token string) admin.TokenGrant {
+	if server != nil && token != "" {
+		return server.Tokens[token]
+	}
+	return admin.TokenGrant{}
+}
+
+func operatorAdminRoute(server *admin.Server, r *http.Request, grant admin.TokenGrant) bool {
+	// Match the registered route, not a decoded URL prefix. Only the two
+	// status handlers bypass the Admin server's per-operation permissions.
+	_, pattern := server.Mux.Handler(r)
+	_, path, _ := strings.Cut(pattern, " ")
+	switch path {
+	case "/admin/v1/status", "/admin/v1/release-groups/{group}/status":
+		return r.Method == http.MethodGet && grant.Permissions[adminv1.PermissionStatusRead]
+	case "/admin/v1/releases", "/admin/v1/releases/{id}":
+		return true
+	default:
+		return strings.HasPrefix(path, "/admin/v1/namespaces/{ns}/")
+	}
 }
 
 func loadMergedWrappingKeyProvider(

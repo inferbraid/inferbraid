@@ -86,6 +86,119 @@ func TestEntryCRUDRequiresBearerAndPreservesCAS(t *testing.T) {
 	}
 }
 
+func TestDeclarationSourceComesFromSyncHeaders(t *testing.T) {
+	st := openStore(t)
+	server := admin.New(st, registry.New())
+	spec := map[string]any{
+		"releaseGroup": "local",
+		"listener":     "data",
+		"host":         "chat.example.test",
+		"pathPrefix":   "/",
+		"matchMode":    "by_model",
+		"protocol":     map[string]string{"active": "openai-chat@builtin"},
+		"source":       map[string]string{"kind": "crd", "externalId": "spoofed"},
+	}
+	spoofed := requestJSON(t, server.Handler(), http.MethodPut,
+		"/admin/v1/namespaces/default/entries/chat", "test-token", "", spec)
+	if spoofed.Code != http.StatusOK {
+		t.Fatalf("create status = %d, body=%s", spoofed.Code, spoofed.Body.String())
+	}
+	var created adminv1.Entry
+	decodeResponse(t, spoofed, &created)
+	if created.Meta.Source.Kind != adminv1.SourceKindAdmin || created.Meta.Source.ExternalID != "test-user" {
+		t.Fatalf("body source was stored: %#v", created.Meta.Source)
+	}
+	if created.Meta.UID != "Entry/default/chat" {
+		t.Fatalf("admin uid = %q", created.Meta.UID)
+	}
+
+	headers := map[string]string{
+		adminv1.HeaderSourceKind:       adminv1.SourceKindCRD,
+		adminv1.HeaderSourceExternalID: "fixture-uid",
+		adminv1.HeaderSourceGeneration: "7",
+	}
+	credentials := &fakeCredentials{}
+	server.Credentials = credentials
+	cases := []struct {
+		path string
+		body any
+	}{
+		{"/entries/other", spec},
+		{"/entries/chat/routes/model", adminv1.ModelRouteSpec{}},
+		{"/pools/pool", adminv1.BackendPoolSpec{}},
+		{"/plugins/plugin/versions/v1", adminv1.PluginVersionSpec{}},
+		{"/credentials/upstream", adminv1.CredentialWrite{}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.path, func(t *testing.T) {
+			path := "/admin/v1/namespaces/default" + tt.path
+			response := requestJSONHeaders(t, server.Handler(), http.MethodPut, path, "test-token", "", tt.body, headers)
+			var apiErr adminv1.APIError
+			decodeResponse(t, response, &apiErr)
+			if response.Code != http.StatusForbidden || apiErr.Code != adminv1.ErrorForbidden {
+				t.Fatalf("CRD source status = %d, body=%s; want 403 forbidden", response.Code, response.Body.String())
+			}
+			if tt.path != "/credentials/upstream" {
+				got := requestJSON(t, server.Handler(), http.MethodGet, path, "test-token", "", nil)
+				if got.Code != http.StatusNotFound {
+					t.Fatalf("write changed draft: GET status = %d, body=%s", got.Code, got.Body.String())
+				}
+			}
+		})
+	}
+	if credentials.putCalls != 0 {
+		t.Fatalf("unauthorized source reached credential service %d times", credentials.putCalls)
+	}
+}
+
+func TestOperatorGrantCanMirrorAllCRDKinds(t *testing.T) {
+	server := admin.New(openStore(t), registry.New())
+	credentials := &fakeCredentials{}
+	server.Credentials = credentials
+	const token = "fixture-native-sync-token"
+	server.Tokens[token] = admin.OperatorTokenGrant()
+
+	const ns = "/admin/v1/namespaces/default"
+	paths := []string{
+		ns + "/entries/chat", ns + "/entries/chat/routes/model", ns + "/pools/pool",
+		ns + "/plugins/observer/versions/v1", ns + "/credentials/upstream",
+	}
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			// A generation is optional; the authenticated identity and UID are not.
+			headers := map[string]string{adminv1.HeaderSourceKind: adminv1.SourceKindCRD}
+			put := func(want int) *httptest.ResponseRecorder {
+				t.Helper()
+				res := requestJSONHeaders(t, server.Handler(), http.MethodPut, path, token, "", map[string]string{}, headers)
+				if res.Code != want {
+					t.Fatalf("PUT %s = %d, want %d: %s", path, res.Code, want, res.Body.String())
+				}
+				return res
+			}
+			put(http.StatusBadRequest)
+			headers[adminv1.HeaderSourceExternalID] = "fixture-uid"
+			var result struct {
+				Meta adminv1.ResourceMeta `json:"meta"`
+			}
+			decodeResponse(t, put(http.StatusOK), &result)
+			if result.Meta.Source != (adminv1.Source{Kind: adminv1.SourceKindCRD, ExternalID: "fixture-uid"}) {
+				t.Fatalf("source = %#v", result.Meta.Source)
+			}
+			got := requestJSON(t, server.Handler(), http.MethodGet, path, token, "", nil)
+			if got.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d: %s", path, got.Code, got.Body.String())
+			}
+			deleted := requestJSON(t, server.Handler(), http.MethodDelete, path, token, result.Meta.Revision, nil)
+			if deleted.Code != http.StatusNoContent {
+				t.Fatalf("DELETE %s = %d: %s", path, deleted.Code, deleted.Body.String())
+			}
+		})
+	}
+	if credentials.putCalls != 1 || credentials.source.Kind != adminv1.SourceKindCRD {
+		t.Fatalf("credential service got %d writes with source %#v", credentials.putCalls, credentials.source)
+	}
+}
+
 func TestPermissionSetIsEnforced(t *testing.T) {
 	st := openStore(t)
 	server := admin.New(st, registry.New())
@@ -360,6 +473,17 @@ func requestJSON(
 	body any,
 ) *httptest.ResponseRecorder {
 	t.Helper()
+	return requestJSONHeaders(t, handler, method, target, token, ifMatch, body, nil)
+}
+
+func requestJSONHeaders(
+	t *testing.T,
+	handler http.Handler,
+	method, target, token, ifMatch string,
+	body any,
+	headers map[string]string,
+) *httptest.ResponseRecorder {
+	t.Helper()
 	var raw []byte
 	var err error
 	if body != nil {
@@ -374,6 +498,9 @@ func requestJSON(
 	}
 	if ifMatch != "" {
 		request.Header.Set("If-Match", ifMatch)
+	}
+	for key, value := range headers {
+		request.Header.Set(key, value)
 	}
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)

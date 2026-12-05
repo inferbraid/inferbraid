@@ -19,9 +19,12 @@ import (
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/control/admin"
+	ctrlcallerkeys "github.com/inferbraid/inferbraid/internal/control/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
+	"github.com/inferbraid/inferbraid/internal/control/discovery"
 	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/control/revocations"
+	ctrlsync "github.com/inferbraid/inferbraid/internal/control/sync"
 	"github.com/inferbraid/inferbraid/internal/control/withdrawal"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
@@ -38,14 +41,16 @@ const (
 )
 
 type controlExchangeRequest struct {
-	ConnectionID string                  `json:"connectionId,omitempty"`
-	Messages     []syncv1.ControlMessage `json:"messages,omitempty"`
+	ConnectionID     string                  `json:"connectionId,omitempty"`
+	Messages         []syncv1.ControlMessage `json:"messages,omitempty"`
+	CallerKeyVersion uint64                  `json:"callerKeyVersion,omitempty"`
 }
 
 type controlExchangeResponse struct {
-	ConnectionID string                  `json:"connectionId"`
-	Messages     []syncv1.ControlMessage `json:"messages,omitempty"`
-	PlanShards   []planShard             `json:"planShards,omitempty"`
+	ConnectionID string                    `json:"connectionId"`
+	Messages     []syncv1.ControlMessage   `json:"messages,omitempty"`
+	PlanShards   []planShard               `json:"planShards,omitempty"`
+	CallerKeys   *syncv1.CallerKeySnapshot `json:"callerKeys,omitempty"`
 }
 
 type planShard struct {
@@ -57,29 +62,41 @@ type planShard struct {
 }
 
 type remoteSession struct {
-	exchangeMu   sync.Mutex
-	connectionID string
-	instanceID   string
-	group        string
-	fingerprint  string
-	generation   string
-	lastSeen     time.Time
-	pending      []planShard
-	queuedPlans  map[string]bool
+	exchangeMu       sync.Mutex
+	connectionID     string
+	instanceID       string
+	group            string
+	fingerprint      string
+	generation       string
+	lastSeen         time.Time
+	pending          []planShard
+	queuedPlans      map[string]bool
+	discoveryTracker *discoverySessionTracker
 }
 
 type controlPlaneRuntime struct {
-	store       storeapi.Store
-	group       string
-	serviceID   string
-	adminToken  string
-	bindings    *credentials.MemoryBindings
-	delivery    *credentials.DeliveryService
-	submitter   *releaseSubmitter
-	withdrawals *withdrawal.Service
+	store         storeapi.Store
+	group         string
+	serviceID     string
+	adminToken    string
+	operatorToken string
+	bindings      *credentials.MemoryBindings
+	delivery      *credentials.DeliveryService
+	submitter     *releaseSubmitter
+	withdrawals   *withdrawal.Service
+	revocations   *ctrlsync.Hub
+	callerKeys    *ctrlcallerkeys.Authority
+	discovery     *discovery.Authority
 
 	mu       sync.Mutex
 	sessions map[string]*remoteSession
+}
+
+func newSplitRevocationHub(st storeapi.Store, authority *revocations.Authority) *ctrlsync.Hub {
+	hub := ctrlsync.NewHub(st, []string{"sync/v1"})
+	hub.SetRevocations(authority)
+	authority.SetPublisher(hub.PublishRevocations)
+	return hub
 }
 
 func serveControlPlane(ctx context.Context, opt ServeOptions) error {
@@ -103,6 +120,9 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	}); err != nil {
 		return err
 	}
+	if err := registerExternalPlugins(reg, opt.PluginCatalogFile); err != nil {
+		return err
+	}
 	coordinator, err := release.OpenCoordinator(ctx, opt.ReleaseGroup, st, []string{"sync/v1"})
 	if err != nil {
 		return err
@@ -113,25 +133,39 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	}
 	bindings := credentials.NewMemoryBindings()
 	credentialStore := credentials.NewStore(st, keys)
+	revocationAuthority := revocations.NewAuthority(st)
+	admin.AttachRevocationAudit(revocationAuthority, st)
+	revocationHub := newSplitRevocationHub(st, revocationAuthority)
 	delivery := credentials.NewDeliveryService(
 		credentialStore,
 		bindings,
-		revocations.NewAuthority(st),
+		revocationAuthority,
 	)
 	withdrawalSvc := newWithdrawalService(st, coordinator)
+	expiryCtx, stopExpiry := context.WithCancel(ctx)
+	go func() { _ = coordinator.RunExpiryLoop(expiryCtx, time.Second) }()
+	go func() { _ = withdrawalSvc.RunExpiryLoop(expiryCtx, time.Second) }()
+	defer stopExpiry()
+	callerKeyAuthority := ctrlcallerkeys.NewAuthority(st)
+	discoveryAuthority := discovery.NewAuthority(st, discovery.Options{})
 	runtime := &controlPlaneRuntime{
 		store: st, group: opt.ReleaseGroup, serviceID: opt.ServiceID,
-		adminToken: opt.AdminToken, bindings: bindings, delivery: delivery,
+		adminToken: opt.AdminToken, operatorToken: opt.operatorToken,
+		bindings: bindings, delivery: delivery,
 		submitter: submitter, withdrawals: withdrawalSvc,
-		sessions: make(map[string]*remoteSession),
+		revocations: revocationHub, callerKeys: callerKeyAuthority,
+		discovery: discoveryAuthority,
+		sessions:  make(map[string]*remoteSession),
 	}
 
 	adminServer := admin.New(st, reg)
-	if opt.AdminToken != "test-token" {
-		adminServer.Tokens[opt.AdminToken] = adminServer.Tokens["test-token"]
-		delete(adminServer.Tokens, "test-token")
-	}
+	registerOperatorToken(adminServer, opt.operatorToken)
 	adminServer.Coordinator = coordinator
+	adminServer.Revocations = revocationAuthority
+	adminServer.CallerKeys = callerKeyAuthority
+	adminServer.DiscoveryAuthority = discoveryAuthority
+	revocationAuthority.SetWatermarkAdvancer(coordinator.AdvanceRevocationWatermarkTx)
+	revocationAuthority.SetWatermarkObserver(coordinator.ObserveRevocationWatermark)
 	versions := declarationVersions{store: st}
 	adminServer.DeclarationVersions = versions
 	adminServer.Credentials = credentialStore
@@ -148,10 +182,12 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	}
 	adminHTTP := &http.Server{
 		Addr: opt.AdminListen,
-		Handler: cpAdminHandler(
-			adminServer.Handler(),
-			runtime,
-			versions,
+		Handler: newAdminSurfaceWithOptions(
+			adminServer,
+			cpAdminHandler(adminServer.Handler(), runtime, versions),
+			opt.AdminToken,
+			opt.DashboardDir,
+			opt.DisableDashboard,
 		),
 		TLSConfig:    adminTLS,
 		ReadTimeout:  opt.ReadTimeout,
@@ -172,7 +208,7 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 		WriteTimeout: opt.WriteTimeout,
 		BaseContext:  func(net.Listener) context.Context { return ctx },
 	}
-	return serveHTTPSPair(ctx, adminHTTP, controlHTTP)
+	return serveHTTPSWithMetrics(ctx, opt, releaseMetricsHandler(runtime), adminHTTP, controlHTTP)
 }
 
 func setSplitDefaults(opt *ServeOptions) {
@@ -253,6 +289,43 @@ func serveHTTPSPair(ctx context.Context, servers ...*http.Server) error {
 	}
 }
 
+func serveHTTPSWithMetrics(
+	ctx context.Context,
+	opt ServeOptions,
+	metricsHandler http.Handler,
+	servers ...*http.Server,
+) error {
+	runtimeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errCh := make(chan error, len(servers)+1)
+	pairDone := make(chan struct{})
+	go func() {
+		defer close(pairDone)
+		errCh <- serveHTTPSPair(runtimeCtx, servers...)
+	}()
+	metricsDone := make(chan struct{})
+	if strings.TrimSpace(opt.MetricsAddr) != "" {
+		go func() {
+			defer close(metricsDone)
+			errCh <- serveMetrics(runtimeCtx, opt.MetricsAddr, opt.AdminToken, metricsHandler)
+		}()
+	} else {
+		close(metricsDone)
+	}
+	select {
+	case <-ctx.Done():
+		cancel()
+		<-pairDone
+		<-metricsDone
+		return nil
+	case err := <-errCh:
+		cancel()
+		<-pairDone
+		<-metricsDone
+		return err
+	}
+}
+
 func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Request) {
 	identity, fingerprint, ok := c.authenticateRuntime(w, r)
 	if !ok {
@@ -301,6 +374,9 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 				writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session_bind_failed"})
 				return
 			}
+			if c.revocations != nil {
+				c.revocations.BindSession(c.group, session.instanceID, ack.SessionGeneration)
+			}
 			output = append(output, syncv1.ControlMessage{HelloAck: &ack})
 		}
 	} else {
@@ -341,12 +417,28 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 	if member, ok := snapshot.Members[session.instanceID]; ok && member.SessionGeneration == session.generation {
 		output = append(output, coordinator.CommandsForMember(session.instanceID)...)
 	}
+	if c.revocations != nil {
+		output = append(output, c.revocations.PendingMessages(c.group, session.instanceID)...)
+	}
+	if c.discovery != nil && session.generation != "" {
+		output = append(output, pendingDiscoveryMessages(
+			r.Context(), c.discovery, c.group, snapshot,
+			session.instanceID, session.generation, session.discoveryTracker,
+		)...)
+	}
 	output = prioritizeControlMessages(output)
 	c.queueCommandPlans(session, snapshot, output)
+	var callerKeySnap *syncv1.CallerKeySnapshot
+	if c.callerKeys != nil {
+		if snap, snapErr := c.callerKeys.Snapshot(r.Context()); snapErr == nil && snap.Version != request.CallerKeyVersion {
+			callerKeySnap = &snap
+		}
+	}
 	response := controlExchangeResponse{
 		ConnectionID: session.connectionID,
 		Messages:     output,
 		PlanShards:   c.popPlanShard(session),
+		CallerKeys:   callerKeySnap,
 	}
 	writeAppJSON(w, http.StatusOK, response)
 }
@@ -388,7 +480,8 @@ func (c *controlPlaneRuntime) resolveSession(
 			connectionID: randomConnectionID(),
 			instanceID:   identity.InstanceID, group: identity.ReleaseGroup,
 			fingerprint: fingerprint, lastSeen: time.Now(),
-			queuedPlans: make(map[string]bool),
+			queuedPlans:      make(map[string]bool),
+			discoveryTracker: newDiscoverySessionTracker(),
 		}
 		c.sessions[session.connectionID] = session
 		return session, true, true
@@ -437,6 +530,21 @@ func (c *controlPlaneRuntime) handleInbound(
 		}
 	case message.Draining != nil, message.InstanceDrained != nil:
 		return nil, recordRuntimeDrain(ctx, c.withdrawals, coordinator, session.instanceID, session.generation, message)
+	case (message.Refresh != nil && message.Refresh.Scope.Kind == syncv1.StreamEndpoints) ||
+		(message.Resync != nil && message.Resync.Scope.Kind == syncv1.StreamEndpoints):
+		return handleInboundDiscoveryMessage(
+			ctx, c.discovery, coordinator.Snapshot(),
+			session.instanceID, session.generation, session.discoveryTracker, message,
+		)
+	case message.Refresh != nil, message.Resync != nil, message.Delta != nil:
+		if c.revocations == nil {
+			return []syncv1.ControlMessage{{Nack: &syncv1.Nack{
+				Stage: "revocations", Reason: "revocations_unavailable",
+			}}}, nil
+		}
+		return c.revocations.HandleRevocationMessage(
+			ctx, c.group, session.instanceID, session.generation, message,
+		)
 	default:
 		return []syncv1.ControlMessage{{Nack: &syncv1.Nack{
 			Stage: "exchange", Reason: "unsupported_inbound_message",
@@ -574,12 +682,12 @@ func cpAdminHandler(
 	versions declarationVersions,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		protectedStatus := r.Method == http.MethodGet &&
-			(r.URL.Path == "/admin/v1/status" ||
-				r.URL.Path == "/admin/v1/diagnostics" ||
-				r.URL.Path == "/admin/v1/grpc-status" ||
-				strings.HasPrefix(r.URL.Path, "/admin/v1/release-groups/"))
-		if protectedStatus && !authorizeAppAdmin(w, r, runtime.adminToken) {
+		operatorStatus := r.Method == http.MethodGet &&
+			(r.URL.Path == "/admin/v1/status" || strings.HasPrefix(r.URL.Path, "/admin/v1/release-groups/"))
+		protectedStatus := operatorStatus || (r.Method == http.MethodGet &&
+			(r.URL.Path == "/admin/v1/diagnostics" || r.URL.Path == "/admin/v1/grpc-status"))
+		operatorAuthorized := operatorStatus && appBearerMatches(r, runtime.operatorToken)
+		if protectedStatus && !operatorAuthorized && !authorizeAppAdmin(w, r, runtime.adminToken) {
 			return
 		}
 		switch {
@@ -662,6 +770,27 @@ func (c *controlPlaneRuntime) status(ctx context.Context) (map[string]any, error
 			break
 		}
 	}
+	var lastCommittedAt time.Time
+	for _, record := range snapshot.CommitRecords {
+		if record.DesiredRevision != snapshot.CommittedRevision ||
+			record.PlanDigest != snapshot.CommittedPlanDigest {
+			continue
+		}
+		if lastCommittedAt.IsZero() || record.CommittedAt.After(lastCommittedAt) {
+			lastCommittedAt = record.CommittedAt
+		}
+	}
+	unconvergedSeconds := 0.0
+	if !converged && !lastCommittedAt.IsZero() {
+		unconvergedSeconds = time.Since(lastCommittedAt).Seconds()
+		if unconvergedSeconds < 0 {
+			unconvergedSeconds = 0
+		}
+	}
+	var committedAt string
+	if !lastCommittedAt.IsZero() {
+		committedAt = lastCommittedAt.UTC().Format(time.RFC3339Nano)
+	}
 	groups := []adminv1.ReleaseGroupStatus{{
 		ReleaseGroup:    snapshot.ReleaseGroup,
 		DesiredRevision: snapshot.CommittedRevision,
@@ -673,7 +802,9 @@ func (c *controlPlaneRuntime) status(ctx context.Context) (map[string]any, error
 		"candidate":             candidate,
 		"committedRevision":     snapshot.CommittedRevision,
 		"committedPlanDigest":   snapshot.CommittedPlanDigest,
+		"committedAt":           committedAt,
 		"converged":             converged,
+		"unconvergedSeconds":    unconvergedSeconds,
 		"releaseGroups":         groups,
 		"dataPlanes":            members,
 		"endpointWatermarks":    []any{},
@@ -733,12 +864,18 @@ func controlPriority(message syncv1.ControlMessage) int {
 	switch {
 	case message.HelloAck != nil:
 		return -1
-	case message.Drain != nil, message.RefreshResult != nil:
+	case message.Drain != nil:
+		return 0
+	case message.RefreshResult != nil && message.RefreshResult.Scope.Kind != syncv1.StreamEndpoints:
 		return 0
 	case message.Activate != nil, message.AdmissionGranted != nil:
 		return 1
 	case message.Prepare != nil:
 		return 2
+	case message.Snapshot != nil && message.Snapshot.Scope.Kind == syncv1.StreamEndpoints:
+		return 3
+	case message.RefreshResult != nil && message.RefreshResult.Scope.Kind == syncv1.StreamEndpoints:
+		return 3
 	case message.Snapshot != nil:
 		return 4
 	default:

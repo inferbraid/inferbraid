@@ -15,20 +15,24 @@
   code { @apply text-[0.88em] wrap-anywhere; }
   pre { @apply max-w-full overflow-auto rounded-lg bg-chrome p-4 text-xs leading-relaxed text-slate-200; }
   label { @apply grid min-w-0 gap-1.5 text-sm font-medium text-slate-800; }
-  input, select {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  select,
+  textarea {
     @apply min-h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-950;
     @apply placeholder:text-slate-500 disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-500;
   }
+  textarea { @apply min-h-20 resize-y; }
   select { @apply pr-7; }
+  input[type='checkbox'],
+  input[type='radio'] {
+    @apply size-4 shrink-0 rounded border-slate-300 text-accent accent-accent;
+  }
   button:not(:disabled) { @apply cursor-pointer; }
   button:disabled { @apply cursor-not-allowed opacity-55; }
   :focus-visible { @apply outline-2 outline-offset-2 outline-indigo-500; }
 }
 
 @layer components {
-  .brand-mark {
-    @apply inline-grid size-9 shrink-0 place-items-center rounded-lg border border-white/15 bg-indigo-500/25 text-indigo-200;
-  }
   .icon-tile {
     @apply inline-grid size-10 shrink-0 place-items-center self-start rounded-lg bg-indigo-50 text-accent;
   }
@@ -50,6 +54,14 @@
     @apply inline-flex min-h-9 items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-slate-300;
     @apply hover:bg-white/10 hover:text-white aria-[current=page]:bg-indigo-400/20 aria-[current=page]:text-indigo-100;
   }
+  .side-label {
+    @apply hidden px-3 pt-4 pb-1 text-[11px] font-semibold tracking-[0.14em] text-slate-500 uppercase lg:block;
+  }
+  .side-link {
+    @apply inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium whitespace-nowrap text-slate-300;
+    @apply hover:bg-white/10 hover:text-white lg:flex lg:w-full lg:whitespace-normal;
+    @apply aria-[current=page]:bg-white/15 aria-[current=page]:text-white;
+  }
 
   .panel { @apply rounded-xl border border-slate-200 bg-white shadow-xs; }
   .panel-body { @apply min-w-0 space-y-4 p-4 sm:p-5; }
@@ -58,6 +70,19 @@
   .grid-2 { @apply grid min-w-0 items-start gap-4 sm:grid-cols-2; }
   .empty-state { @apply flex flex-col items-center gap-2 px-4 py-10 text-center; }
   .empty-state .icon-tile { @apply self-center; }
+
+  /* Checkbox / radio rows: bypass the default stacked field label grid. */
+  .choice {
+    @apply flex !flex-row items-start gap-2.5 text-sm font-normal text-slate-800;
+  }
+  .choice > span { @apply min-w-0 flex-1 leading-snug; }
+  .choice-card {
+    @apply space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3;
+  }
+  .choice-card legend {
+    @apply px-1 text-xs font-semibold tracking-wide text-slate-600 uppercase;
+  }
+  .hint { @apply text-xs leading-snug text-slate-600; }
 
   .btn {
     @apply inline-flex min-h-10 items-center justify-center gap-2 self-start rounded-lg border border-slate-300;
@@ -87,5 +112,6 @@
   .data-table td { @apply border-b border-slate-200 px-3 py-3 align-middle last:pr-2 sm:px-4; }
   .data-table tr:last-child td { @apply border-b-0; }
   .modal { @apply m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-md overflow-auto rounded-xl border border-slate-200 bg-white p-5 text-slate-950 shadow-xl sm:p-6; }
+  .modal.modal-wide { @apply max-w-3xl sm:max-w-4xl; }
   .modal::backdrop { @apply bg-chrome/60; }
 }

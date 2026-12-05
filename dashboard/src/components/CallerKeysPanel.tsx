@@ -1,0 +1,616 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  Check, Copy, KeySquare, Pencil, Plus, Power, RefreshCw, RotateCcw, Search, Trash2, X,
+} from 'lucide-react'
+import type { CallerKey, CallerKeyWrite, CallerKeyWriteResponse } from '../api/types'
+import { AdminAPIError } from '../api/client'
+import { DeleteConfirm } from './DeleteConfirm'
+
+export interface CallerKeysPanelProps {
+  callerKeys: CallerKey[]
+  namespaces: string[]
+  entriesByNamespace: Record<string, string[]>
+  knownModels: string[]
+  refreshing: boolean
+  onRefresh: () => void
+  onSave: (
+    namespace: string,
+    name: string,
+    write: CallerKeyWrite,
+    ifMatch?: string,
+  ) => Promise<CallerKeyWriteResponse>
+  onDelete: (namespace: string, name: string, ifMatch: string) => Promise<void>
+}
+
+export function CallerKeysPanel({
+  callerKeys,
+  namespaces,
+  entriesByNamespace,
+  knownModels,
+  refreshing,
+  onRefresh,
+  onSave,
+  onDelete,
+}: CallerKeysPanelProps) {
+  const [query, setQuery] = useState('')
+  const [editing, setEditing] = useState<CallerKey | 'new' | null>(null)
+  const [togglingKey, setTogglingKey] = useState<string | null>(null)
+  const [toggleError, setToggleError] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<CallerKey | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  const search = query.trim().toLowerCase()
+  const visible = callerKeys.filter((item) => {
+    if (!search) return true
+    const haystack = [
+      item.meta.namespace,
+      item.meta.name,
+      item.spec.subject,
+      item.spec.description ?? '',
+      item.spec.keyPrefix ?? '',
+    ].join(' ').toLowerCase()
+    return haystack.includes(search)
+  })
+
+  async function toggleEnabled(item: CallerKey) {
+    const id = `${item.meta.namespace}/${item.meta.name}`
+    setTogglingKey(id)
+    setToggleError(null)
+    try {
+      await onSave(
+        item.meta.namespace,
+        item.meta.name,
+        {
+          subject: item.spec.subject,
+          attrs: item.spec.attrs,
+          allowedModels: item.spec.allowedModels,
+          allowedEntries: item.spec.allowedEntries,
+          enabled: !item.spec.enabled,
+          expiresAt: item.spec.expiresAt,
+          description: item.spec.description,
+        },
+        item.meta.revision,
+      )
+    } catch (err) {
+      setToggleError(err instanceof Error ? err.message : 'Failed to update key state.')
+    } finally {
+      setTogglingKey(null)
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await onDelete(deleteTarget.meta.namespace, deleteTarget.meta.name, deleteTarget.meta.revision)
+      setDeleteTarget(null)
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Delete failed.')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <div className="stack gap-5" data-testid="caller-keys-panel">
+      <section className="panel panel-body" data-testid="guide-caller-keys">
+        <p>
+          Caller API keys authenticate inbound inference requests across enabled Entries in the same namespace.
+          Creating, editing, disabling, rotating, or deleting a key <strong>takes effect immediately</strong> — no Publish required.
+          This is separate from <em>Upstream credentials</em> (which the gateway sends to model providers).
+        </p>
+      </section>
+
+      {toggleError ? <p className="error" role="alert">{toggleError}</p> : null}
+
+      <section className="panel min-w-0 overflow-hidden" aria-labelledby="caller-keys-title" aria-busy={refreshing}>
+        <div className="p-4 sm:p-5">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h2 id="caller-keys-title">Caller API keys</h2>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn" disabled={refreshing} onClick={onRefresh}>
+                <RefreshCw size={15} className={refreshing ? 'motion-safe:animate-spin' : undefined} aria-hidden="true" />
+                {refreshing ? 'Refreshing…' : 'Refresh'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-testid="new-caller-key"
+                onClick={() => setEditing('new')}
+              >
+                <Plus size={16} aria-hidden="true" /> New API key
+              </button>
+            </div>
+          </div>
+          <div className="relative">
+            <Search size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-500" aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Search caller API keys"
+              placeholder="Search name, subject, or prefix"
+              className="pl-9"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </div>
+          <p className="muted mt-2 text-xs tabular-nums" aria-live="polite">
+            {visible.length} of {callerKeys.length} key{callerKeys.length === 1 ? '' : 's'} shown
+          </p>
+        </div>
+
+        {visible.length ? (
+          <table className="data-table" data-testid="caller-keys-table" aria-label="Caller API keys">
+            <thead>
+              <tr>
+                <th scope="col">Key / Identity</th>
+                <th scope="col">Scope</th>
+                <th scope="col" className="w-28">Status</th>
+                <th scope="col" className="w-36 text-right"><span className="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((item) => {
+                const id = `${item.meta.namespace}/${item.meta.name}`
+                const expired = isExpired(item.spec.expiresAt)
+                const toggling = togglingKey === id
+                return (
+                  <tr
+                    key={id}
+                    className="cursor-pointer hover:bg-slate-50"
+                    data-testid={`caller-key-row-${item.meta.name}`}
+                    onClick={() => setEditing(item)}
+                  >
+                    <td>
+                      <button
+                        type="button"
+                        className="resource-link"
+                        onClick={(ev) => { ev.stopPropagation(); setEditing(item) }}
+                      >
+                        {item.meta.name}
+                      </button>
+                      <p className="muted mt-1 text-xs wrap-anywhere">
+                        <span>{item.meta.namespace}</span> · subject <code>{item.spec.subject}</code>
+                        {item.spec.keyPrefix ? <> · <code>{item.spec.keyPrefix}</code></> : null}
+                      </p>
+                      {item.spec.description ? (
+                        <p className="muted mt-0.5 text-xs wrap-anywhere">{item.spec.description}</p>
+                      ) : null}
+                    </td>
+                    <td>
+                      <p className="text-xs text-slate-700">
+                        Entries:{' '}
+                        {item.spec.allowedEntries?.length
+                          ? item.spec.allowedEntries.map((entry) => <code key={entry} className="mr-1">{entry}</code>)
+                          : <span className="muted">All enabled entries</span>}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-700">
+                        Models:{' '}
+                        {item.spec.allowedModels !== undefined
+                          ? item.spec.allowedModels.length > 0
+                            ? item.spec.allowedModels.map((model) => <code key={model} className="mr-1">{model}</code>)
+                            : <span className="text-rose-700">None (blocked)</span>
+                          : <span className="muted">All models</span>}
+                      </p>
+                      {item.spec.expiresAt ? (
+                        <p className="muted mt-1 text-xs">Expires {item.spec.expiresAt}</p>
+                      ) : null}
+                    </td>
+                    <td>
+                      {!item.spec.enabled ? (
+                        <span className="badge badge-neutral" data-testid={`caller-key-status-${item.meta.name}`}>Disabled</span>
+                      ) : expired ? (
+                        <span className="badge badge-pending" data-testid={`caller-key-status-${item.meta.name}`}>Expired</span>
+                      ) : (
+                        <span className="badge badge-ready" data-testid={`caller-key-status-${item.meta.name}`}>Active</span>
+                      )}
+                    </td>
+                    <td className="text-right">
+                      <div className="inline-flex items-center justify-end gap-0.5">
+                        <button
+                          type="button"
+                          className="icon-btn hover:bg-amber-50 hover:text-amber-800"
+                          aria-label={item.spec.enabled ? `Disable ${id}` : `Enable ${id}`}
+                          title={item.spec.enabled ? 'Disable key immediately' : 'Enable key immediately'}
+                          disabled={toggling}
+                          data-testid={`toggle-caller-key-${item.meta.name}`}
+                          onClick={(ev) => { ev.stopPropagation(); void toggleEnabled(item) }}
+                        >
+                          <Power size={15} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn hover:bg-indigo-50 hover:text-accent"
+                          aria-label={`Edit ${id}`}
+                          title={`Edit ${id}`}
+                          data-testid={`edit-caller-key-${item.meta.name}`}
+                          onClick={(ev) => { ev.stopPropagation(); setEditing(item) }}
+                        >
+                          <Pencil size={15} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Delete ${id}`}
+                          title={`Delete ${id}`}
+                          data-testid={`delete-caller-key-${item.meta.name}`}
+                          onClick={(ev) => { ev.stopPropagation(); setDeleteError(null); setDeleteTarget(item) }}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <div className="empty-state border-t border-slate-200">
+            <KeySquare size={22} className="text-slate-500" aria-hidden="true" />
+            <p className="font-semibold">{callerKeys.length ? 'No matching API keys' : 'No caller API keys yet'}</p>
+            <p className="muted max-w-md text-sm">
+              {callerKeys.length
+                ? 'Try another search term.'
+                : 'Create one key here and reuse it across all API-key protected entries in this namespace. Keys hot-sync immediately without publishing.'}
+            </p>
+            {query ? (
+              <button type="button" className="btn mt-2" onClick={() => setQuery('')}>Clear search</button>
+            ) : (
+              <button type="button" className="btn btn-primary mt-2" onClick={() => setEditing('new')}>
+                <Plus size={16} aria-hidden="true" /> New API key
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      {editing !== null ? (
+        <CallerKeyDialog
+          existing={editing === 'new' ? undefined : editing}
+          namespaces={namespaces}
+          entriesByNamespace={entriesByNamespace}
+          knownModels={knownModels}
+          onClose={() => setEditing(null)}
+          onSave={onSave}
+        />
+      ) : null}
+
+      <DeleteConfirm
+        open={Boolean(deleteTarget)}
+        resourceName={deleteTarget ? `${deleteTarget.meta.namespace}/${deleteTarget.meta.name}` : ''}
+        source={deleteTarget?.meta.source}
+        busy={deleting}
+        error={deleteError}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmDelete()}
+      />
+    </div>
+  )
+}
+
+function CallerKeyDialog({
+  existing,
+  namespaces,
+  entriesByNamespace,
+  knownModels,
+  onClose,
+  onSave,
+}: {
+  existing?: CallerKey
+  namespaces: string[]
+  entriesByNamespace: Record<string, string[]>
+  knownModels: string[]
+  onClose: () => void
+  onSave: CallerKeysPanelProps['onSave']
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const isEdit = Boolean(existing)
+  const [namespace, setNamespace] = useState(existing?.meta.namespace ?? (namespaces.includes('default') ? 'default' : namespaces[0] ?? 'default'))
+  const [name, setName] = useState(existing?.meta.name ?? '')
+  const [subject, setSubject] = useState(
+    existing && existing.spec.subject !== existing.meta.name ? existing.spec.subject : '',
+  )
+  const [description, setDescription] = useState(existing?.spec.description ?? '')
+  const [selectedEntries, setSelectedEntries] = useState<string[]>(existing?.spec.allowedEntries ?? [])
+  const [modelsText, setModelsText] = useState(existing?.spec.allowedModels?.join(', ') ?? '')
+  const [expiresAt, setExpiresAt] = useState(existing?.spec.expiresAt ?? '')
+  const [enabled, setEnabled] = useState(existing?.spec.enabled ?? true)
+  const [customSecret, setCustomSecret] = useState('')
+  const [rotate, setRotate] = useState(false)
+  const [revision, setRevision] = useState(existing?.meta.revision)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [revealedSecret, setRevealedSecret] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [savedBanner, setSavedBanner] = useState(false)
+
+  useEffect(() => {
+    const element = dialog.current
+    if (!element) return
+    const trigger = document.activeElement
+    element.showModal()
+    return () => {
+      element.close()
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus()
+    }
+  }, [])
+
+  const nsEntries = entriesByNamespace[namespace] ?? []
+
+  function toggleEntry(entryName: string) {
+    setSelectedEntries((prev) => (
+      prev.includes(entryName) ? prev.filter((item) => item !== entryName) : [...prev, entryName]
+    ))
+  }
+
+  function addModelSuggestion(model: string) {
+    const current = parseCsv(modelsText)
+    if (current.includes(model)) return
+    setModelsText([...current, model].join(', '))
+  }
+
+  async function copySecret() {
+    if (!revealedSecret) return
+    try {
+      await navigator.clipboard?.writeText(revealedSecret)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    if (busy) return
+    const trimmedName = name.trim()
+    const trimmedSubject = subject.trim() || trimmedName
+    if (!trimmedName) {
+      setError('Key name is required.')
+      return
+    }
+    const models = parseCsv(modelsText)
+    const write: CallerKeyWrite = {
+      subject: trimmedSubject,
+      description: description.trim() || undefined,
+      allowedEntries: selectedEntries.length > 0 ? selectedEntries : undefined,
+      allowedModels: models.length > 0 ? models : undefined,
+      enabled,
+      expiresAt: expiresAt.trim() || undefined,
+      ...(customSecret.trim() ? { secret: customSecret.trim() } : {}),
+      ...(rotate ? { rotate: true } : {}),
+    }
+    setBusy(true)
+    setError(null)
+    setSavedBanner(false)
+    try {
+      const res = await onSave(namespace, trimmedName, write, revision)
+      setRevision(res.meta.revision)
+      setCustomSecret('')
+      setRotate(false)
+      if (res.secret) {
+        setRevealedSecret(res.secret)
+      }
+      setSavedBanner(true)
+    } catch (err) {
+      if (err instanceof AdminAPIError && err.status === 412) {
+        setError(isEdit
+          ? 'This key was modified concurrently. Close and reopen to reload the latest revision.'
+          : 'A caller API key with that name already exists in this namespace.')
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to save caller API key.')
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="modal modal-wide"
+      aria-labelledby="caller-key-dialog-title"
+      data-testid="caller-key-dialog"
+      onCancel={(event) => { event.preventDefault(); if (!busy) onClose() }}
+      onClick={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}
+    >
+      <div className="stack gap-4">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="min-w-0">
+            <h2 id="caller-key-dialog-title">{isEdit ? `Edit caller API key` : 'New caller API key'}</h2>
+            <p className="muted mt-1 text-xs">
+              Hot-synced to data planes immediately. No Publish required.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="icon-btn shrink-0 hover:bg-slate-100 hover:text-slate-900"
+            aria-label="Close caller key dialog"
+            onClick={onClose}
+            disabled={busy}
+            data-testid="close-caller-key-dialog"
+          >
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+
+        {revealedSecret ? (
+          <div className="ok space-y-2" role="status" data-testid="revealed-caller-key">
+            <p className="font-semibold">Copy your new caller API key now — it will not be shown again.</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="flex-1 rounded bg-white/80 px-2.5 py-1.5 font-mono text-xs text-slate-950 select-all" data-testid="revealed-caller-key-value">
+                {revealedSecret}
+              </code>
+              <button type="button" className="btn" onClick={() => void copySecret()}>
+                {copied ? <><Check size={14} aria-hidden="true" /> Copied</> : <><Copy size={14} aria-hidden="true" /> Copy</>}
+              </button>
+            </div>
+          </div>
+        ) : savedBanner ? (
+          <p className="ok" role="status" data-testid="caller-key-saved">Saved and synced to data planes.</p>
+        ) : null}
+
+        <form className="stack gap-4" onSubmit={handleSubmit} aria-busy={busy}>
+          <fieldset className="grid-2" disabled={busy}>
+            <label>
+              Namespace
+              <select value={namespace} disabled={isEdit || Boolean(revision)} onChange={(ev) => setNamespace(ev.target.value)}>
+                {namespaces.map((ns) => <option key={ns} value={ns}>{ns}</option>)}
+              </select>
+            </label>
+            <label>
+              Key name
+              <input
+                required
+                disabled={isEdit || Boolean(revision)}
+                placeholder="team-chat-key"
+                value={name}
+                onChange={(ev) => setName(ev.target.value)}
+                data-testid="field-ck-name"
+              />
+            </label>
+            <label>
+              Subject (optional)
+              <input
+                placeholder="Defaults to key name (group multiple keys under one caller)"
+                value={subject}
+                onChange={(ev) => setSubject(ev.target.value)}
+                data-testid="field-ck-subject"
+              />
+            </label>
+            <label>
+              Description (optional)
+              <input
+                placeholder="Production app key"
+                value={description}
+                onChange={(ev) => setDescription(ev.target.value)}
+                data-testid="field-ck-description"
+              />
+            </label>
+
+            <div className="stack sm:col-span-2">
+              <label>
+                Allowed models (optional, comma-separated)
+                <input
+                  placeholder="Leave empty to allow all routed models"
+                  value={modelsText}
+                  onChange={(ev) => setModelsText(ev.target.value)}
+                  data-testid="field-ck-models"
+                />
+              </label>
+              {knownModels.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="muted text-xs">Quick add:</span>
+                  {knownModels.map((model) => (
+                    <button
+                      key={model}
+                      type="button"
+                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-700 hover:bg-indigo-50 hover:text-accent"
+                      onClick={() => addModelSuggestion(model)}
+                    >
+                      + {model}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            {nsEntries.length > 0 ? (
+              <fieldset className="choice-card sm:col-span-2">
+                <legend>Allowed entries (optional)</legend>
+                <p className="hint">Leave all unchecked to allow every API-key protected entry in <code>{namespace}</code>.</p>
+                <div className="flex flex-wrap gap-4">
+                  {nsEntries.map((entryName) => (
+                    <label key={entryName} className="choice">
+                      <input
+                        type="checkbox"
+                        checked={selectedEntries.includes(entryName)}
+                        onChange={() => toggleEntry(entryName)}
+                      />
+                      <span><code>{entryName}</code></span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            ) : null}
+
+            <label>
+              Expires at (optional, RFC3339)
+              <input
+                placeholder="2027-01-01T00:00:00Z"
+                value={expiresAt}
+                onChange={(ev) => setExpiresAt(ev.target.value)}
+                data-testid="field-ck-expires"
+              />
+            </label>
+
+            {!isEdit && !revision ? (
+              <label>
+                Custom secret (optional)
+                <input
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="Leave blank to auto-generate ib-key-…"
+                  value={customSecret}
+                  onChange={(ev) => setCustomSecret(ev.target.value)}
+                  data-testid="field-ck-secret"
+                />
+              </label>
+            ) : (
+              <div className="stack justify-end pb-1">
+                <label className="choice">
+                  <input
+                    type="checkbox"
+                    checked={rotate}
+                    onChange={(ev) => setRotate(ev.target.checked)}
+                    data-testid="field-ck-rotate"
+                  />
+                  <span>
+                    <RotateCcw size={13} className="mr-1 inline" aria-hidden="true" />
+                    <strong>Rotate secret</strong> — issue a fresh key and invalidate the previous secret immediately
+                  </span>
+                </label>
+              </div>
+            )}
+
+            <div className="sm:col-span-2">
+              <label className="choice">
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={(ev) => setEnabled(ev.target.checked)}
+                  data-testid="field-ck-enabled"
+                />
+                <span><strong>Enabled</strong> — uncheck to revoke access immediately</span>
+              </label>
+            </div>
+          </fieldset>
+
+          {error ? <p className="error" role="alert">{error}</p> : null}
+
+          <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">
+            <button type="button" className="btn" onClick={onClose} disabled={busy}>
+              {revealedSecret ? 'Done' : 'Close'}
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={busy} data-testid="save-caller-key">
+              {busy ? 'Saving…' : isEdit || revision ? 'Save changes' : 'Create API key'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+  )
+}
+
+function parseCsv(text: string): string[] {
+  return text.split(',').map((item) => item.trim()).filter(Boolean)
+}
+
+function isExpired(expiresAt?: string): boolean {
+  if (!expiresAt) return false
+  const ms = Date.parse(expiresAt)
+  return Number.isFinite(ms) && ms <= Date.now()
+}

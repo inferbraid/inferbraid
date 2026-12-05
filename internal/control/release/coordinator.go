@@ -55,7 +55,11 @@ type MemberRecord struct {
 
 // ReleaseRequest contains immutable candidate identity and warm constraints.
 type ReleaseRequest struct { //nolint:revive // Preserve the established exported API name.
-	ReleaseID           string
+	ReleaseID string
+	RequestID string
+	// InputFingerprint binds the normalized Admin submission to this release.
+	// Retrying the same key and content must reuse the original record.
+	InputFingerprint    string
 	BaseRevision        string
 	CandidateRevision   string
 	PlanDigest          string
@@ -81,6 +85,8 @@ type GateMember struct {
 // ReleaseRecord is the durable authoritative release record.
 type ReleaseRecord struct { //nolint:revive // Preserve the established exported API name.
 	ReleaseID           string                     `json:"releaseId"`
+	RequestID           string                     `json:"requestId,omitempty"`
+	InputFingerprint    string                     `json:"inputFingerprint,omitempty"`
 	ReleaseGroup        string                     `json:"releaseGroup"`
 	BaseRevision        string                     `json:"baseRevision"`
 	CandidateRevision   string                     `json:"candidateRevision"`
@@ -287,6 +293,8 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 		now := time.Now().UTC()
 		record := &ReleaseRecord{
 			ReleaseID:           req.ReleaseID,
+			RequestID:           req.RequestID,
+			InputFingerprint:    req.InputFingerprint,
 			ReleaseGroup:        c.ReleaseGroup,
 			BaseRevision:        req.BaseRevision,
 			CandidateRevision:   req.CandidateRevision,
@@ -467,7 +475,7 @@ func (c *Coordinator) HandlePrepared(ctx context.Context, instanceID string, pre
 			return nil
 		}
 		record := state.Releases[state.WarmingReleaseID]
-		if record == nil {
+		if record == nil || record.Status != StatusWarming {
 			nack = prepareNack(prepared.ReleaseID, "no_active_warming")
 			return nil
 		}
@@ -552,7 +560,7 @@ func (c *Coordinator) HandleNackForSession(ctx context.Context, instanceID, sess
 			return nil
 		}
 		record := state.Releases[state.WarmingReleaseID]
-		if record == nil || record.ReleaseID != nack.ReleaseID {
+		if record == nil || record.Status != StatusWarming || record.ReleaseID != nack.ReleaseID {
 			return nil
 		}
 		if _, ok := record.Gate[instanceID]; !ok {
@@ -586,6 +594,57 @@ func (c *Coordinator) ExpireWarming(ctx context.Context, now time.Time) error {
 		failReleaseLocked(state, record, "warm_deadline_exceeded", now.UTC())
 		return nil
 	})
+}
+
+// ExpireWarmingAll advances every overdue warming candidate, including one
+// restored from the Store after a coordinator takeover. It never changes the
+// desired revision and accepts a late acknowledgement only through the
+// current warming gate.
+func (c *Coordinator) ExpireWarmingAll(ctx context.Context, now time.Time) error {
+	return c.mutate(ctx, func(state *groupState, _ store.Txn) error {
+		ids := make([]string, 0, len(state.Releases))
+		for id := range state.Releases {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			record := state.Releases[id]
+			if record == nil || record.Status != StatusWarming || !now.After(record.WarmDeadline) {
+				continue
+			}
+			for memberID := range record.Gate {
+				if _, acknowledged := record.PreparedACKs[memberID]; acknowledged {
+					continue
+				}
+				if member := state.Members[memberID]; member != nil {
+					member.State = MemberUnknown
+				}
+			}
+			failReleaseLocked(state, record, "warm_deadline_exceeded", now.UTC())
+		}
+		return nil
+	})
+}
+
+// RunExpiryLoop drives deadline advancement without depending on data-plane
+// reports. The caller owns process lifecycle and should start one loop for
+// every release group in merged and split control-plane modes.
+func (c *Coordinator) RunExpiryLoop(ctx context.Context, interval time.Duration) error {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case now := <-ticker.C:
+			if err := c.ExpireWarmingAll(ctx, now.UTC()); err != nil && ctx.Err() == nil {
+				return err
+			}
+		}
+	}
 }
 
 // AdvanceRevocationWatermark durably advances the independent revocation generation.
@@ -1114,11 +1173,13 @@ func validateReleaseRequest(group string, req ReleaseRequest) error {
 }
 
 func sameReleaseContent(record *ReleaseRecord, req ReleaseRequest) bool {
+	// WarmDeadline is server-generated, never caller input. A retry must reuse
+	// the stored deadline instead of treating a freshly generated value as a
+	// conflicting submission.
 	return record.BaseRevision == req.BaseRevision &&
 		record.CandidateRevision == req.CandidateRevision &&
 		record.PlanDigest == req.PlanDigest &&
 		bytes.Equal(record.Plan, req.Plan) &&
-		record.WarmDeadline.Equal(req.WarmDeadline) &&
 		(req.RevocationWatermark == 0 || record.RevocationWatermark == req.RevocationWatermark)
 }
 

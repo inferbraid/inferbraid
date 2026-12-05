@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
+	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
@@ -75,6 +77,25 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, unavailableError("release submitter is not configured"))
 		return
 	}
+	fingerprint := releaseRequestFingerprint(request)
+	if s.Store != nil {
+		existing, err := s.readReleaseIdempotency(r.Context(), request.ReleaseGroup, request.RequestID)
+		if err != nil {
+			s.writeServiceError(w, err)
+			return
+		}
+		if existing != nil {
+			if existing.Fingerprint != fingerprint {
+				writeAPIError(w, &adminv1.APIError{
+					Code: adminv1.ErrorConflict, Status: http.StatusConflict,
+					Message: "requestId was already used with different release input",
+				})
+				return
+			}
+			s.writeIdempotentRelease(w, r, *existing)
+			return
+		}
+	}
 	plan, issues, err := s.compileSelections(
 		r.Context(), request.ReleaseGroup, request.BaseRevision, request.Selections, grant,
 	)
@@ -91,12 +112,42 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	release, err := s.ReleaseSubmitter.Submit(r.Context(), request, plan)
+	if err := s.ensurePlanDiscoveryBindings(r.Context(), plan); err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	submitted, err := s.ReleaseSubmitter.Submit(r.Context(), request, plan)
 	if err != nil {
 		s.writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, release)
+	if s.Store != nil {
+		record, err := s.writeReleaseIdempotency(r.Context(), releaseIdempotency{
+			RequestID:         request.RequestID,
+			ReleaseGroup:      request.ReleaseGroup,
+			Fingerprint:       fingerprint,
+			ReleaseID:         submitted.ID,
+			CandidateRevision: submitted.CandidateRevision,
+			PlanDigest:        submitted.PlanDigest,
+			WarmDeadline:      s.releaseWarmDeadline(submitted.ID),
+		})
+		if err != nil {
+			s.writeServiceError(w, err)
+			return
+		}
+		if record.Fingerprint != fingerprint {
+			writeAPIError(w, &adminv1.APIError{
+				Code: adminv1.ErrorConflict, Status: http.StatusConflict,
+				Message: "requestId was already used with different release input",
+			})
+			return
+		}
+		if record.ReleaseID != submitted.ID {
+			s.writeIdempotentRelease(w, r, record)
+			return
+		}
+	}
+	writeJSON(w, http.StatusAccepted, submitted)
 }
 
 func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
@@ -108,12 +159,12 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, unavailableError("release reader is not configured"))
 		return
 	}
-	release, err := reader.GetRelease(r.Context(), r.PathValue("id"))
+	currentRelease, err := reader.GetRelease(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, release)
+	writeJSON(w, http.StatusOK, currentRelease)
 }
 
 func (s *Server) compileSelections(
@@ -128,6 +179,7 @@ func (s *Server) compileSelections(
 	input := compiler.Input{
 		ReleaseGroup:     releaseGroup,
 		Revision:         candidateRevision(releaseGroup, baseRevision, selections),
+		StrictEntryAuth:  strictEntryAuth.Load(),
 		HostCapabilities: cloneStrings(s.HostCapabilities),
 	}
 	for _, selection := range selections {
@@ -231,6 +283,123 @@ func (s *Server) loadSelection(
 		return fmt.Errorf("decode selected %s %q: %w", key.Kind, key.Name, err)
 	}
 	return nil
+}
+
+// releaseIdempotency is the authoritative retry record for one Admin
+// submission. The Store transaction decides the first writer; the record
+// keeps the original release identity, candidate, digest, and deadline.
+type releaseIdempotency struct {
+	RequestID         string    `json:"requestId"`
+	ReleaseGroup      string    `json:"releaseGroup"`
+	Fingerprint       string    `json:"fingerprint"`
+	ReleaseID         string    `json:"releaseId"`
+	CandidateRevision string    `json:"candidateRevision"`
+	PlanDigest        string    `json:"planDigest"`
+	WarmDeadline      time.Time `json:"warmDeadline"`
+}
+
+// releaseWarmDeadline reads the original deadline from the authoritative
+// release coordinator so the retry record never invents a new one.
+func (s *Server) releaseWarmDeadline(id string) time.Time {
+	reader, ok := s.Coordinator.(interface{ Snapshot() release.Snapshot })
+	if !ok || id == "" {
+		return time.Time{}
+	}
+	return reader.Snapshot().Releases[id].WarmDeadline
+}
+
+func releaseRequestFingerprint(request adminv1.ReleaseRequest) string {
+	ordered := append([]adminv1.ResourceSelection(nil), request.Selections...)
+	sort.Slice(ordered, func(i, j int) bool {
+		left, right := ordered[i], ordered[j]
+		return left.Namespace+"\x00"+left.Kind+"\x00"+left.Name+"\x00"+left.Revision <
+			right.Namespace+"\x00"+right.Kind+"\x00"+right.Name+"\x00"+right.Revision
+	})
+	payload, _ := json.Marshal(struct {
+		ReleaseGroup string                      `json:"releaseGroup"`
+		BaseRevision string                      `json:"baseRevision"`
+		Selections   []adminv1.ResourceSelection `json:"selections"`
+	}{request.ReleaseGroup, request.BaseRevision, ordered})
+	sum := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func releaseIdempotencyKey(group, requestID string) store.Key {
+	sum := sha256.Sum256([]byte(group + "\x00" + requestID))
+	return store.Key{Namespace: "_system", Kind: "release_request", Name: hex.EncodeToString(sum[:16])}
+}
+
+func (s *Server) readReleaseIdempotency(
+	ctx context.Context, group, requestID string,
+) (*releaseIdempotency, error) {
+	object, err := s.Store.Snapshot(ctx, releaseIdempotencyKey(group, requestID))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var record releaseIdempotency
+	if err := json.Unmarshal(object.Payload, &record); err != nil {
+		return nil, fmt.Errorf("decode release idempotency %q: %w", requestID, err)
+	}
+	return &record, nil
+}
+
+func (s *Server) writeReleaseIdempotency(
+	ctx context.Context, incoming releaseIdempotency,
+) (releaseIdempotency, error) {
+	key := releaseIdempotencyKey(incoming.ReleaseGroup, incoming.RequestID)
+	var result releaseIdempotency
+	err := s.Store.Txn(ctx, func(tx store.Txn) error {
+		object, err := tx.Get(ctx, key)
+		revision := ""
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return err
+		default:
+			var existing releaseIdempotency
+			if err := json.Unmarshal(object.Payload, &existing); err != nil {
+				return fmt.Errorf("decode release idempotency %q: %w", incoming.RequestID, err)
+			}
+			result = existing
+			return nil
+		}
+		payload, err := json.Marshal(incoming)
+		if err != nil {
+			return err
+		}
+		if err := tx.Put(ctx, store.Object{Key: key, Revision: "1", Payload: payload}, revision); err != nil {
+			return err
+		}
+		result = incoming
+		return nil
+	})
+	return result, err
+}
+
+func (s *Server) writeIdempotentRelease(
+	w http.ResponseWriter, r *http.Request, record releaseIdempotency,
+) {
+	reader, ok := s.ReleaseSubmitter.(ReleaseReader)
+	if !ok {
+		writeAPIError(w, unavailableError("release reader is not configured"))
+		return
+	}
+	current, err := reader.GetRelease(r.Context(), record.ReleaseID)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	if current.ID == "" {
+		writeAPIError(w, &adminv1.APIError{
+			Code: adminv1.ErrorConflict, Status: http.StatusConflict,
+			Message: "original release for this requestId is unavailable",
+		})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, current)
 }
 
 func candidateRevision(

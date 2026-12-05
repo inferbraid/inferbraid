@@ -3,6 +3,7 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,16 +25,34 @@ type AttemptOptions struct {
 	RequireHTTPS        bool
 	Revalidate          func(targetID, generation string) bool
 	Credential          *dptransport.Credential
+	CallerAuthFields    []string
+	HostRequestID       string
 	FirstContentTimeout time.Duration
 	StreamIdleTimeout   time.Duration
 	MaxFrameBytes       int
 	Replayable          bool
+	TotalTimeout        time.Duration
+	// UsageSink receives the complete upstream payload after the response ends.
+	// It is only invoked for host-identified OpenAI Chat attempts.
+	UsageSink func(payload []byte, stream bool)
 }
 
 // Result records response commitment and transport evidence.
 type Result struct {
 	Committed bool
 	Evidence  attempt.Evidence
+	// StatusCode is the upstream status once response headers were received.
+	StatusCode int
+	// BusinessRejected marks a 4xx model rejection, which is not a pool fault.
+	BusinessRejected bool
+	// StreamAborted marks a committed SSE response that ended before its
+	// natural EOF. Client cancellation is not counted as an upstream fault.
+	StreamAborted bool
+	// FirstContentLatency is measured from the start of the attempt to the
+	// first downstream write for both JSON and SSE responses.
+	FirstContentLatency time.Duration
+	// Stream reports whether the upstream selected an event stream.
+	Stream bool
 }
 
 const (
@@ -51,7 +70,7 @@ func Forward(ctx context.Context, client *dptransport.HTTPClient, w http.Respons
 	if err != nil {
 		return plugin.SendStateNotSent, err
 	}
-	out.Header = forwardedHeaders(in.Header)
+	out.Header = forwardedHeaders(in.Header, nil)
 
 	firstDeadline := time.Now().Add(defaultFirstContentTimeout)
 	resp, state, err := client.RoundTripStreaming(ctx, out, defaultFirstContentTimeout)
@@ -81,11 +100,17 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	if client == nil {
 		return Result{}, errors.New("proxy: nil HTTP client")
 	}
+	if options.TotalTimeout > 0 {
+		client = client.WithRequestTimeout(options.TotalTimeout)
+	}
 	out, err := http.NewRequestWithContext(ctx, in.Method, options.TargetURL, in.Body)
 	if err != nil {
 		return Result{Evidence: attempt.Classify(false, err)}, err
 	}
-	out.Header = forwardedHeaders(in.Header)
+	out.Header = forwardedHeaders(in.Header, options.CallerAuthFields)
+	if requestID := strings.TrimSpace(options.HostRequestID); requestID != "" {
+		out.Header.Set("X-Request-ID", requestID)
+	}
 
 	if options.FirstContentTimeout == 0 {
 		options.FirstContentTimeout = defaultFirstContentTimeout
@@ -93,10 +118,12 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	if options.StreamIdleTimeout == 0 {
 		options.StreamIdleTimeout = defaultStreamIdleTimeout
 	}
+	start := time.Now()
 	firstDeadline := deadlineFromTimeout(options.FirstContentTimeout)
 	resp, evidence, err := client.Execute(ctx, dptransport.Attempt{
 		Request: out, TargetID: options.TargetID, TargetGeneration: options.TargetGeneration,
 		RequireHTTPS: options.RequireHTTPS, Revalidate: options.Revalidate, Credential: options.Credential,
+		CallerAuthFields:     options.CallerAuthFields,
 		FirstResponseTimeout: options.FirstContentTimeout,
 	})
 	result := Result{Evidence: evidence}
@@ -109,12 +136,31 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	if resp == nil {
 		return result, errors.New("proxy: nil upstream response")
 	}
+	result.StatusCode = resp.StatusCode
+	result.BusinessRejected = resp.StatusCode >= 400 && resp.StatusCode < 500
+	stream := dptransport.IsEventStream(resp.Header)
+	result.Stream = stream
 
-	if dptransport.IsEventStream(resp.Header) {
-		result.Committed, err = copySSE(ctx, w, resp, options, firstDeadline)
-		return result, err
+	capture := &captureWriter{ResponseWriter: w, started: start}
+	if options.UsageSink != nil {
+		capture.maxBytes = 4 << 20
 	}
-	result.Committed, err = copyBody(ctx, w, resp, remaining(firstDeadline))
+	sink := http.ResponseWriter(capture)
+	if stream {
+		result.Committed, err = copySSE(ctx, sink, resp, options, firstDeadline)
+	} else {
+		result.Committed, err = copyBody(ctx, sink, resp, remaining(firstDeadline))
+	}
+	if !capture.firstAt.IsZero() {
+		result.FirstContentLatency = capture.firstAt.Sub(start)
+	}
+	if stream && result.Committed && err != nil &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		result.StreamAborted = true
+	}
+	if options.UsageSink != nil {
+		options.UsageSink(capture.bytes(), stream)
+	}
 	return result, err
 }
 
@@ -328,15 +374,81 @@ func readWithTimeout(ctx context.Context, reader io.Reader, buffer []byte, timeo
 	}
 }
 
-func forwardedHeaders(source http.Header) http.Header {
-	result := source.Clone()
-	for _, name := range []string{
-		"Authorization", "Proxy-Authorization", "Connection", "Proxy-Connection",
-		"Keep-Alive", "TE", "Trailer", "Transfer-Encoding", "Upgrade",
-	} {
-		result.Del(name)
+func forwardedHeaders(source http.Header, callerAuthFields []string) http.Header {
+	allowed := map[string]struct{}{
+		"Accept":           {},
+		"Accept-Encoding":  {},
+		"Accept-Language":  {},
+		"Content-Encoding": {},
+		"Content-Type":     {},
+		"Openai-Beta":      {},
+		"User-Agent":       {},
+	}
+	credentials := map[string]struct{}{
+		http.CanonicalHeaderKey("Authorization"):       {},
+		http.CanonicalHeaderKey("Proxy-Authorization"): {},
+		http.CanonicalHeaderKey("Cookie"):              {},
+	}
+	for _, field := range callerAuthFields {
+		if field = strings.TrimSpace(field); field != "" {
+			credentials[http.CanonicalHeaderKey(field)] = struct{}{}
+		}
+	}
+	result := make(http.Header)
+	for name, values := range source {
+		canonical := http.CanonicalHeaderKey(name)
+		if _, credential := credentials[canonical]; credential {
+			continue
+		}
+		if _, ok := allowed[canonical]; !ok {
+			continue
+		}
+		for _, value := range values {
+			result.Add(canonical, value)
+		}
 	}
 	return result
+}
+
+type captureWriter struct {
+	http.ResponseWriter
+	started   time.Time
+	firstAt   time.Time
+	maxBytes  int
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (w *captureWriter) WriteHeader(code int) { w.ResponseWriter.WriteHeader(code) }
+
+func (w *captureWriter) Write(data []byte) (int, error) {
+	if w.firstAt.IsZero() {
+		w.firstAt = time.Now()
+	}
+	if w.maxBytes > 0 && !w.truncated {
+		if w.buf.Len()+len(data) > w.maxBytes {
+			w.truncated = true
+			w.buf.Reset()
+		} else {
+			_, _ = w.buf.Write(data)
+		}
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *captureWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *captureWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *captureWriter) bytes() []byte {
+	if w.truncated {
+		return nil
+	}
+	return w.buf.Bytes()
 }
 
 func copyHeaders(destination, source http.Header) {

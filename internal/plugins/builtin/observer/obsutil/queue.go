@@ -2,6 +2,7 @@ package obsutil
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 
@@ -28,23 +29,31 @@ type Queue struct {
 	dropped  atomic.Int64
 	backlog  atomic.Int64
 
-	mu       sync.Mutex
-	closed   bool
-	queue    chan plugin.Event
-	sink     Sink
-	batch    BatchSink
-	batchMax int
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	mu            sync.Mutex
+	closed        bool
+	queue         chan plugin.Event
+	sink          Sink
+	batch         BatchSink
+	batchMax      int
+	maxEventBytes int
+	maxStringLen  int
+	workers       int
+	ctx           context.Context
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
 }
 
 // QueueOptions configures an async observer queue.
 type QueueOptions struct {
 	QueueSize int
 	BatchMax  int
-	Sink      Sink
-	BatchSink BatchSink
+	Workers   int
+	// MaxEventBytes and MaxStringLen bound a single observation. Zero disables
+	// the corresponding check for observers that pre-project their payload.
+	MaxEventBytes int
+	MaxStringLen  int
+	Sink          Sink
+	BatchSink     BatchSink
 }
 
 // StartQueue launches a worker. Exactly one of Sink or BatchSink should be set.
@@ -57,17 +66,33 @@ func StartQueue(opts QueueOptions) *Queue {
 	if batchMax <= 0 {
 		batchMax = 32
 	}
+	workers := opts.Workers
+	if workers <= 0 {
+		workers = 1
+	}
+	if workers > 8 {
+		workers = 8
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	q := &Queue{
-		queue:    make(chan plugin.Event, size),
-		sink:     opts.Sink,
-		batch:    opts.BatchSink,
-		batchMax: batchMax,
-		ctx:      ctx,
-		cancel:   cancel,
+		queue:         make(chan plugin.Event, size),
+		sink:          opts.Sink,
+		batch:         opts.BatchSink,
+		batchMax:      batchMax,
+		maxEventBytes: opts.MaxEventBytes,
+		maxStringLen:  opts.MaxStringLen,
+		workers:       workers,
+		ctx:           ctx,
+		cancel:        cancel,
 	}
-	q.wg.Add(1)
-	go q.run()
+	q.wg.Add(workers)
+	for range workers {
+		if opts.BatchSink != nil {
+			go q.runBatch()
+		} else {
+			go q.run()
+		}
+	}
 	return q
 }
 
@@ -83,6 +108,10 @@ func (q *Queue) Enqueue(batch plugin.EventBatch) plugin.EventAck {
 	}
 	for _, event := range batch.Events {
 		redacted := RedactEvent(event)
+		if !q.withinBounds(redacted) {
+			ack.Dropped++
+			continue
+		}
 		select {
 		case q.queue <- redacted:
 			ack.Accepted++
@@ -128,12 +157,25 @@ func (q *Queue) DroppedCount() int64 { return q.dropped.Load() }
 // Backlog returns the approximate queued but not yet sunk count.
 func (q *Queue) Backlog() int64 { return q.backlog.Load() }
 
+func (q *Queue) withinBounds(event plugin.Event) bool {
+	if q.maxStringLen > 0 && (len(event.ID) > q.maxStringLen ||
+		len(event.RequestID) > q.maxStringLen || len(event.AttemptID) > q.maxStringLen ||
+		len(event.Type) > q.maxStringLen) {
+		return false
+	}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		return false
+	}
+	return q.maxEventBytes <= 0 || len(encoded) <= q.maxEventBytes
+}
+
 func (q *Queue) run() {
-	defer q.wg.Done()
 	if q.batch != nil {
 		q.runBatch()
 		return
 	}
+	defer q.wg.Done()
 	for event := range q.queue {
 		_ = q.sink.Write(q.ctx, event)
 		q.backlog.Add(-1)
@@ -141,6 +183,7 @@ func (q *Queue) run() {
 }
 
 func (q *Queue) runBatch() {
+	defer q.wg.Done()
 	buf := make([]plugin.Event, 0, q.batchMax)
 	flush := func() {
 		if len(buf) == 0 {

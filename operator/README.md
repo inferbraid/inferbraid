@@ -91,9 +91,9 @@ Role there, bind it to the Operator ServiceAccount, and set
 only a Secret in its own namespace; Secret bytes are sent only as a
 write-only Admin `CredentialWrite` and are never placed in CRD status.
 
-Use an Admin token with declaration read/write (`entries`, `routes`, `pools`,
-`plugins`, and `credentials`), `releases.create`, `releases.read`, and
-`status.read` for the watched namespace and dedicated group where the Core
-deployment supports scope configuration. No declaration-delete or discovery
-permissions are used. The current stock Core binaries expose one broad Admin
-grant, so they cannot provision an Operator-specific scoped grant via flags.
+Configure Core (merged or control-plane) with `--operator-token-file` and use
+the same dedicated token via the Operator's `--identity-token-file`. The token
+must not equal the Admin token or `test-token`. It can mirror declarations,
+publish and inspect releases, read status, and maintain discovery, but cannot
+log in to the Dashboard. Ordinary Admin credentials cannot assert CRD source
+headers. Use the Operator token only for the trusted synchronization service.

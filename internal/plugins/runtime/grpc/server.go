@@ -197,7 +197,15 @@ func (s *Server) describe(ctx context.Context, _ any) (any, error) {
 		Runtime:         string(plugin.RuntimeGRPC),
 		ContractVersion: CarrierContractVersion,
 		CarrierVersion:  CarrierContractVersion,
-		Stages:          []string{plugin.StageAdmit, plugin.StageRequestAdmit, plugin.StageScore},
+		Stages: []string{
+			plugin.StageAuthenticate,
+			plugin.StageRequestAdmit, plugin.StageMatch, plugin.StageFilter,
+			plugin.StageSelect, plugin.StageAdmit, plugin.StageFailover,
+			plugin.StageScore, plugin.StagePick, plugin.StagePostSchedule,
+			plugin.StageRenewLease, plugin.StageReleaseLease, plugin.StageOnFinish,
+			plugin.StagePreRoute, plugin.StageUpstream, plugin.StageResponse,
+			plugin.StageCollectSignals, plugin.StageConsumeEvents,
+		},
 	}, nil
 }
 

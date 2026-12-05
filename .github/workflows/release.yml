@@ -1,0 +1,149 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.ref_name }}
+      IMAGE: ghcr.io/${{ github.repository }}/core
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Build Dashboard assets for embedding
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Build reproducible Core artifacts
+        run: make artifacts-core VERSION="$VERSION"
+
+      - name: Verify Core artifacts
+        run: ./scripts/check-release-artifacts.sh
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push versioned Core image
+        id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/core/Dockerfile
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            BINARY=dist/inferbraid-${{ env.VERSION }}-linux-amd64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true
+
+      - name: Write image digest asset
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "unexpected image digest: $DIGEST" >&2
+            exit 1
+          fi
+          printf '%s\n' "$DIGEST" >"dist/core-image-${VERSION}.digest"
+          (cd dist && sha256sum "core-image-${VERSION}.digest" >"core-image-${VERSION}.digest.sha256")
+
+      - name: Render release notes
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: ./scripts/render-release-notes.sh "$VERSION" "$DIGEST" dist/RELEASE_NOTES.md
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$VERSION" \
+            --title "InferBraid Core $VERSION" \
+            --notes-file dist/RELEASE_NOTES.md \
+            dist/inferbraid-"${VERSION}"-linux-amd64 \
+            dist/inferbraid-"${VERSION}"-linux-amd64.sha256 \
+            dist/inferbraid-"${VERSION}"-linux-amd64.buildinfo \
+            dist/core-image-"${VERSION}".digest \
+            dist/core-image-"${VERSION}".digest.sha256
+
+  public-verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.ref_name }}
+      IMAGE_DIGEST_FILE: dist/core-image-${{ github.ref_name }}.digest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download published assets without a release token
+        env:
+          GH_TOKEN: ""
+        run: |
+          curl --fail --silent --show-error --location \
+            -o "${VERSION}.digest" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/core-image-${VERSION}.digest"
+          curl --fail --silent --show-error --location \
+            -o "inferbraid-${VERSION}-linux-amd64" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/inferbraid-${VERSION}-linux-amd64"
+          curl --fail --silent --show-error --location \
+            -o "inferbraid-${VERSION}-linux-amd64.sha256" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/inferbraid-${VERSION}-linux-amd64.sha256"
+
+      - name: Verify anonymous download and image pull
+        run: |
+          digest="$(tr -d '\r\n' <"${VERSION}.digest")"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "unexpected digest: $digest" >&2
+            exit 1
+          fi
+          sha256sum -c "inferbraid-${VERSION}-linux-amd64.sha256"
+          chmod 0755 "inferbraid-${VERSION}-linux-amd64"
+          actual="$(./inferbraid-${VERSION}-linux-amd64 version)"
+          if [[ "$actual" != "$VERSION" ]]; then
+            echo "binary version=$actual, want $VERSION" >&2
+            exit 1
+          fi
+          docker pull "ghcr.io/${GITHUB_REPOSITORY}/core@${digest}"
+
+      - name: Clean-environment drill
+        env:
+          INFERBRAID_PUBLIC_DRILL_DIR: ${{ runner.temp }}/inferbraid-public-drill
+        run: |
+          mkdir -p "$INFERBRAID_PUBLIC_DRILL_DIR"
+          cp "inferbraid-${VERSION}-linux-amd64" \
+            "inferbraid-${VERSION}-linux-amd64.sha256" \
+            "${VERSION}.digest" "$INFERBRAID_PUBLIC_DRILL_DIR/"
+          cp "inferbraid-${VERSION}-linux-amd64.sha256" \
+            "$INFERBRAID_PUBLIC_DRILL_DIR/inferbraid-${VERSION}-linux-amd64.sha256"
+          VERSION="$VERSION" \
+          GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+          IMAGE_DIGEST="$(tr -d '\r\n' <"${VERSION}.digest")" \
+          INFERBRAID_PUBLIC_DRILL_DIR="$INFERBRAID_PUBLIC_DRILL_DIR" \
+          ./scripts/verify-public-release.sh

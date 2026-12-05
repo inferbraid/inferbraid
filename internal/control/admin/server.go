@@ -8,7 +8,9 @@ import (
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/internal/control/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
+	"github.com/inferbraid/inferbraid/internal/control/discovery"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/internal/version"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
@@ -31,8 +33,14 @@ type Server struct {
 	Explainer   Explainer
 	// Withdrawals is the optional R-01 withdrawal authority.
 	Withdrawals WithdrawalService
-	Tokens      map[string]TokenGrant
-	Mux         *http.ServeMux
+	// Revocations is the authoritative revocation writer wired by PR-02.
+	Revocations RevocationCreator
+	// DiscoveryAuthority is the authoritative discovery state wired by PR-11/12.
+	DiscoveryAuthority *discovery.Authority
+	// CallerKeys is the authoritative namespace-scoped caller API key store.
+	CallerKeys *callerkeys.Authority
+	Tokens     map[string]TokenGrant
+	Mux        *http.ServeMux
 }
 
 // New constructs an Admin server with baseline routes.
@@ -40,7 +48,7 @@ func New(st store.Store, reg *registry.Registry) *Server {
 	s := &Server{
 		Store:    st,
 		Registry: reg,
-		Compiler: compiler.New(),
+		Compiler: compiler.NewWithRegistry(reg),
 		Tokens: map[string]TokenGrant{
 			"test-token": {
 				Subject:     "test-user",
@@ -76,9 +84,29 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("PUT /admin/v1/namespaces/{ns}/credentials/{name}", s.handlePutCredential)
 	s.Mux.HandleFunc("GET /admin/v1/namespaces/{ns}/credentials/{name}", s.handleGetCredential)
 	s.Mux.HandleFunc("DELETE /admin/v1/namespaces/{ns}/credentials/{name}", s.handleDeleteCredential)
+	s.Mux.HandleFunc("GET /admin/v1/namespaces/{ns}/caller-keys", s.handleListCallerKeys)
+	s.Mux.HandleFunc("PUT /admin/v1/namespaces/{ns}/caller-keys/{name}", s.handlePutCallerKey)
+	s.Mux.HandleFunc("GET /admin/v1/namespaces/{ns}/caller-keys/{name}", s.handleGetCallerKey)
+	s.Mux.HandleFunc("DELETE /admin/v1/namespaces/{ns}/caller-keys/{name}", s.handleDeleteCallerKey)
 	s.Mux.HandleFunc("POST /admin/v1/releases/preview", s.handlePreview)
 	s.Mux.HandleFunc("POST /admin/v1/releases", s.handleCreateRelease)
 	s.Mux.HandleFunc("GET /admin/v1/releases/{id}", s.handleGetRelease)
+	s.Mux.HandleFunc("POST /admin/v1/revocations", s.handleCreateRevocation)
+	s.Mux.HandleFunc("GET /admin/v1/namespaces/{ns}/discovery/bindings", func(w http.ResponseWriter, r *http.Request) {
+		s.discoveryHandlers().HandleListBindings(w, r)
+	})
+	s.Mux.HandleFunc("PUT /admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/writer", func(w http.ResponseWriter, r *http.Request) {
+		s.discoveryHandlers().HandleSetWriter(w, r)
+	})
+	s.Mux.HandleFunc("PUT /admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/endpoints", func(w http.ResponseWriter, r *http.Request) {
+		s.discoveryHandlers().HandleReplaceEndpoints(w, r)
+	})
+	s.Mux.HandleFunc("POST /admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/observations", func(w http.ResponseWriter, r *http.Request) {
+		s.discoveryHandlers().HandleClaimObservation(w, r)
+	})
+	s.Mux.HandleFunc("POST /admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/observations/ack", func(w http.ResponseWriter, r *http.Request) {
+		s.discoveryHandlers().HandleAcknowledgeObservation(w, r)
+	})
 	s.Mux.HandleFunc("POST /admin/v1/withdrawals", s.handleCreateWithdrawal)
 	s.Mux.HandleFunc("GET /admin/v1/withdrawals/{id}", s.handleGetWithdrawal)
 	s.Mux.HandleFunc("PUT /admin/v1/withdrawals/{id}/ingress-confirmation", s.handleConfirmIngress)
@@ -112,21 +140,56 @@ func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handlePlugins(w http.ResponseWriter, _ *http.Request) {
 	type item struct {
-		Name     string `json:"name"`
-		Version  string `json:"version"`
-		Category string `json:"category"`
-		Runtime  string `json:"runtime"`
-		Key      string `json:"key"`
+		Name             string   `json:"name"`
+		Version          string   `json:"version"`
+		Category         string   `json:"category"`
+		Runtime          string   `json:"runtime"`
+		Key              string   `json:"key"`
+		Stages           []string `json:"stages,omitempty"`
+		Publishable      bool     `json:"publishable"`
+		State            string   `json:"state,omitempty"`
+		Note             string   `json:"note,omitempty"`
+		ImplementationID string   `json:"implementationId,omitempty"`
+		CarrierProtocol  string   `json:"carrierProtocol,omitempty"`
+	}
+	catalog := compiler.NewWithRegistry(s.Registry).Catalog()
+	byKey := make(map[string]compiler.CapabilityEntry, len(catalog.Plugins))
+	for _, entry := range catalog.Plugins {
+		key := entry.Name + "@" + entry.Version
+		if entry.Carrier == "builtin" {
+			key = entry.Name + "@builtin"
+		}
+		byKey[key] = entry
 	}
 	out := make([]item, 0)
 	if s.Registry != nil {
 		for _, m := range s.Registry.List() {
+			stages := append([]string(nil), m.Stages...)
+			state := compiler.CapabilityRegistered
+			publishable := false
+			note := ""
+			if entry, ok := byKey[m.Key()]; ok && entry.Carrier == string(m.Runtime) {
+				if len(entry.Stages) != 0 {
+					stages = append([]string(nil), entry.Stages...)
+				}
+				state = entry.State
+				publishable = entry.Publishable
+				note = entry.Note
+			} else if string(m.Category) == "upstream_executor" {
+				note = "Host-managed upstream executor selected automatically by execution plan"
+			}
 			out = append(out, item{
-				Name:     m.Name,
-				Version:  m.Version,
-				Category: string(m.Category),
-				Runtime:  string(m.Runtime),
-				Key:      m.Key(),
+				Name:             m.Name,
+				Version:          m.Version,
+				Category:         string(m.Category),
+				Runtime:          string(m.Runtime),
+				Key:              m.Key(),
+				Stages:           stages,
+				Publishable:      publishable,
+				State:            state,
+				Note:             note,
+				ImplementationID: m.ImplementationID,
+				CarrierProtocol:  m.CarrierVersion,
 			})
 		}
 	}
@@ -175,12 +238,18 @@ func allPermissions() map[string]bool {
 		adminv1.PermissionCredentialWrite:    true,
 		adminv1.PermissionCredentialRead:     true,
 		adminv1.PermissionCredentialDelete:   true,
+		adminv1.PermissionCallerKeyWrite:     true,
+		adminv1.PermissionCallerKeyRead:      true,
+		adminv1.PermissionCallerKeyDelete:    true,
 		adminv1.PermissionPluginWrite:        true,
 		adminv1.PermissionPluginRead:         true,
 		adminv1.PermissionPluginDelete:       true,
 		adminv1.PermissionPoolWrite:          true,
 		adminv1.PermissionPoolRead:           true,
 		adminv1.PermissionPoolDelete:         true,
+		adminv1.PermissionDiscoveryRead:      true,
+		adminv1.PermissionDiscoveryWrite:     true,
+		adminv1.PermissionObservationClaim:   true,
 		adminv1.PermissionEntryWrite:         true,
 		adminv1.PermissionEntryRead:          true,
 		adminv1.PermissionEntryDelete:        true,
@@ -190,6 +259,7 @@ func allPermissions() map[string]bool {
 		adminv1.PermissionReleasePreview:     true,
 		adminv1.PermissionReleaseCreate:      true,
 		adminv1.PermissionReleaseRead:        true,
+		adminv1.PermissionRevocationCreate:   true,
 		adminv1.PermissionWithdrawalCreate:   true,
 		adminv1.PermissionWithdrawalRead:     true,
 		adminv1.PermissionWithdrawalConfirm:  true,
@@ -204,6 +274,28 @@ func storeName(st store.Store) string {
 		return ""
 	}
 	return st.Name()
+}
+
+// discoveryHandlers adapts the shared discovery HTTP boundary to this Admin
+// server's authoritative state and bearer-token grants. It is built per
+// request so late wiring of DiscoveryAuthority is honoured.
+func (s *Server) discoveryHandlers() *discovery.AdminHandlers {
+	return &discovery.AdminHandlers{
+		Authority: s.DiscoveryAuthority,
+		Store:     s.Store,
+		Authorize: s.authorizeDiscovery,
+	}
+}
+
+func (s *Server) authorizeDiscovery(w http.ResponseWriter, r *http.Request, permission, namespace string) bool {
+	if _, ok := s.authorize(w, r, permission, namespace, ""); !ok {
+		return false
+	}
+	if s.DiscoveryAuthority == nil {
+		writeAPIError(w, unavailableError("discovery authority is not configured"))
+		return false
+	}
+	return true
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

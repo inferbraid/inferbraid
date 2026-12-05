@@ -27,7 +27,8 @@ spec:
           image: ghcr.io/inferbraid/inferbraid-operator:v0.1.0
           imagePullPolicy: IfNotPresent
           args:
-            - --admin-endpoint=https://inferbraid-control-plane.inferbraid-system.svc:8443
+            # Match Core Admin default (:9090). Override for TLS/custom ports.
+            - --admin-endpoint=https://inferbraid-control-plane.inferbraid-system.svc:9090
             - --identity-token-file=/var/run/inferbraid-identity/token
             - --tls-ca-file=/var/run/inferbraid-identity/ca.crt
             - --tls-cert-file=/var/run/inferbraid-identity/tls.crt

@@ -69,6 +69,19 @@ func TestForwardAuthTrustedMappingOnly(t *testing.T) {
 	}
 }
 
+func TestCallerAuthFieldsIncludesForwardedHeadersAndCookie(t *testing.T) {
+	t.Parallel()
+	fields := forwardauth.CallerAuthFields([]byte(`{
+		"forwardHeaders":["Authorization","X-Forwarded-Token","authorization"]
+	}`))
+	if len(fields) != 3 ||
+		fields[0] != "Authorization" ||
+		fields[1] != "X-Forwarded-Token" ||
+		fields[2] != "Cookie" {
+		t.Fatalf("fields = %#v", fields)
+	}
+}
+
 func TestForwardAuthRejectStatus(t *testing.T) {
 	t.Parallel()
 	client := &stubHTTP{status: http.StatusUnauthorized, headers: http.Header{}}

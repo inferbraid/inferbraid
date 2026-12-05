@@ -172,21 +172,18 @@ func TestExternalPoolSkipsL2AndRequiresHTTPS(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second}
 
 	set := putFullDeclarations(t, client, process.admin, poolAURL, poolBURL, "external")
-	release := publishPlan(t, client, process.admin, "full-external", "", set)
-	waitAdmitted(t, client, process.admin, release.CandidateRevision)
-
-	response := chat(t, client, process.dataURL)
-	defer response.Body.Close()
-	// External pools skip L2 and require HTTPS in the live proxy path.
-	if response.StatusCode == http.StatusOK {
-		t.Fatal("external pool over plain HTTP must not succeed without TLS")
-	}
+	// Plain HTTP is rejected before a candidate can be published, so the
+	// external pool never reaches the live proxy path.
+	assertReleaseIssue(t, client, process.admin, adminv1.ReleaseRequest{
+		RequestID: "full-external-http", ReleaseGroup: fullGroup,
+		Selections: selections(set),
+	}, "spec.staticEndpoints[0].address", "invalid_endpoint")
 	if poolA.ChatRequests.Load() != 0 {
 		t.Fatal("external pool without HTTPS must not dial")
 	}
 }
 
-func TestResponsesStateRejectsUnknownRefWithoutDial(t *testing.T) {
+func TestChatIgnoresPreviousResponseID(t *testing.T) {
 	poolA := mockopenai.New(mockopenai.WithInstanceID("state-a"))
 	poolB := mockopenai.New(mockopenai.WithInstanceID("state-b"))
 	process := startFullProcess(t, tempStore(t))
@@ -214,12 +211,42 @@ func TestResponsesStateRejectsUnknownRefWithoutDial(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusOK {
-		t.Fatal("unknown previous_response_id must not succeed")
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("chat completions must ignore previous_response_id, status=%d body=%s", response.StatusCode, body)
 	}
-	if poolA.ChatRequests.Load() != before {
-		t.Fatal("rejected state ref must not dial upstream")
+	if poolA.ChatRequests.Load() != before+1 {
+		t.Fatal("chat completions with previous_response_id must still reach the upstream")
 	}
+}
+
+func assertReleaseIssue(
+	t *testing.T,
+	client *http.Client,
+	adminURL string,
+	request adminv1.ReleaseRequest,
+	field, code string,
+) {
+	t.Helper()
+	response := adminRequest(t, client, http.MethodPost, adminURL+"/admin/v1/releases", "", request)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("release status=%d, want %d; body=%s", response.StatusCode, http.StatusUnprocessableEntity, body)
+	}
+	var rejected adminv1.APIError
+	if err := json.Unmarshal(body, &rejected); err != nil {
+		t.Fatal(err)
+	}
+	for _, issue := range rejected.Issues {
+		if issue.FieldPath == field && issue.Code == code {
+			return
+		}
+	}
+	t.Fatalf("release issues = %#v, want %s at %s", rejected.Issues, code, field)
 }
 
 func TestDeferredCapabilitiesExplicitSkip(t *testing.T) {
@@ -232,8 +259,8 @@ func TestDeferredCapabilitiesExplicitSkip(t *testing.T) {
 	t.Run("cross_DP_response_state", func(t *testing.T) {
 		t.Skip("SKIP: cross-DP Responses state ownership requires shared durable StateStore; process-local MemoryStateStore reject path is covered above")
 	})
-	t.Run("request_path_failover_reselect", func(t *testing.T) {
-		t.Skip("SKIP: same-pool reselect / cross-pool failover on the live request path remains attempt-lifecycle unit coverage; httpserver still performs a single attempt")
+	t.Run("request_path_same_pool_reselect", func(t *testing.T) {
+		t.Skip("SKIP: same-pool reselect has attempt-lifecycle unit coverage; cross-pool failover is tested separately")
 	})
 	t.Run("shadow_overload_budget", func(t *testing.T) {
 		t.Skip("SKIP: independent Shadow overload budget/skip accounting is residual for R-01/M4")

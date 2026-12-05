@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/operator/adminclient"
 	"github.com/inferbraid/inferbraid/operator/internal/translate"
 )
 
@@ -21,7 +22,12 @@ type MirrorResult struct {
 	Skipped       bool
 }
 
+func crdSourceContext(ctx context.Context, ref ObjectRef) context.Context {
+	return adminclient.WithCRDSource(ctx, ref.UID, strconv.FormatInt(ref.Generation, 10))
+}
+
 func (r *Reconciler) upsertEntry(ctx context.Context, snapshot DeclarationSnapshot) (MirrorResult, error) {
+	ctx = crdSourceContext(ctx, snapshot.Ref)
 	ref := snapshot.Ref
 	desired := translate.Entry(snapshot.Entry)
 	existing, err := r.Admin.GetEntry(ctx, ref.Namespace, ref.Name)
@@ -32,6 +38,7 @@ func (r *Reconciler) upsertEntry(ctx context.Context, snapshot DeclarationSnapsh
 }
 
 func (r *Reconciler) upsertRoute(ctx context.Context, snapshot DeclarationSnapshot) (MirrorResult, error) {
+	ctx = crdSourceContext(ctx, snapshot.Ref)
 	ref := snapshot.Ref
 	desired := translate.ModelRoute(snapshot.ModelRoute)
 	existing, err := r.Admin.GetRoute(ctx, ref.Namespace, desired.EntryID, ref.Name)
@@ -42,6 +49,7 @@ func (r *Reconciler) upsertRoute(ctx context.Context, snapshot DeclarationSnapsh
 }
 
 func (r *Reconciler) upsertPool(ctx context.Context, snapshot DeclarationSnapshot) (MirrorResult, error) {
+	ctx = crdSourceContext(ctx, snapshot.Ref)
 	ref := snapshot.Ref
 	desired := translate.BackendPool(snapshot.BackendPool)
 	existing, err := r.Admin.GetPool(ctx, ref.Namespace, ref.Name)
@@ -52,6 +60,7 @@ func (r *Reconciler) upsertPool(ctx context.Context, snapshot DeclarationSnapsho
 }
 
 func (r *Reconciler) upsertPluginVersion(ctx context.Context, snapshot DeclarationSnapshot) (MirrorResult, error) {
+	ctx = crdSourceContext(ctx, snapshot.Ref)
 	ref := snapshot.Ref
 	desired := translate.PluginVersion(snapshot.PluginVersion)
 	desired.Spec.Version = pluginVersion(snapshot)
@@ -74,8 +83,8 @@ func sameSpec(current, desired any) bool {
 
 // project accepts existing revisions only with CRD provenance or continuity
 // from a successful write recorded on the same live Kubernetes object.
-// Core's REST PUT records the Admin subject, not a CRD UID; sharing a subject
-// is not proof of ownership and cannot be used to adopt or delete a mirror.
+// Core records kind=crd and the Kubernetes UID only when the sync headers are
+// present. A shared Admin subject is not proof of ownership.
 func (r *Reconciler) project(
 	snapshot DeclarationSnapshot, meta adminv1.ResourceMeta, getErr error, unchanged bool,
 	put func(ifMatch string) (adminv1.ResourceMeta, error),

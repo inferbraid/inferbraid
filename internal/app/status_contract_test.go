@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,4 +64,45 @@ func TestSplitAdminReleaseGroupStatusContract(t *testing.T) {
 		t.Fatalf("release status = %s, want Converged for the empty gate", record.Status)
 	}
 	check(record.CandidateRevision, true)
+}
+
+func TestReleaseMetricsHandlerReportsConvergence(t *testing.T) {
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(t.Context()) })
+	const group = "split-metrics"
+	runtime := &controlPlaneRuntime{store: st, group: group, serviceID: "test-cp"}
+	handler := releaseMetricsHandler(runtime)
+	check := func(converged, unconverged string) {
+		t.Helper()
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+		if res.Code != http.StatusOK {
+			t.Fatalf("metrics status = %d, %s", res.Code, res.Body)
+		}
+		body := res.Body.String()
+		for _, want := range []string{
+			"inferbraid_release_converged " + converged,
+			"inferbraid_release_unconverged " + unconverged,
+			"inferbraid_release_unconverged_seconds 0.000",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("metrics body missing %q: %s", want, body)
+			}
+		}
+	}
+	check("0", "1")
+	coordinator, err := release.OpenCoordinator(t.Context(), group, st, []string{"sync/v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.BeginRelease(t.Context(), release.ReleaseRequest{
+		ReleaseID: "metrics-release", CandidateRevision: "revision-1", PlanDigest: "metrics-digest",
+		WarmDeadline: time.Now().Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("1", "0")
 }

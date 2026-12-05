@@ -35,7 +35,8 @@ func (Factory) Manifest() plugin.Manifest {
 		Version:  "builtin",
 		Category: plugin.CategoryAuth,
 		Runtime:  plugin.RuntimeBuiltin,
-		Stages:   []string{plugin.StageAuthenticate, plugin.StageVerify, plugin.StageEnrich},
+		// Auth Verify/Enrich carriers are closed by the stage contract.
+		Stages: []string{plugin.StageAuthenticate},
 		ConfigSchema: `{
 			"type":"object",
 			"properties":{
@@ -185,9 +186,10 @@ func (i *instance) Authenticate(_ context.Context, in plugin.AuthInput) (plugin.
 		}
 	}
 	return plugin.AuthResult{
-		Subject:       meta.Subject{ID: subjectID, AuthDomain: i.cfg.Domain},
-		Attrs:         attrs,
-		AllowedModels: models,
+		Subject:           meta.Subject{ID: subjectID, AuthDomain: i.cfg.Domain},
+		Attrs:             attrs,
+		AllowedModels:     models,
+		CredentialHeaders: credentialHeaders(i.cfg.Header),
 	}, nil
 }
 
@@ -350,6 +352,27 @@ func headerValue(headers map[string]string, name string) string {
 		}
 	}
 	return ""
+}
+
+// CallerAuthFields lists inbound fields that can carry caller JWT credentials.
+func CallerAuthFields(raw []byte) []string {
+	var cfg struct {
+		Header string `json:"header"`
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	return credentialHeaders(cfg.Header)
+}
+
+func credentialHeaders(header string) []string {
+	if strings.TrimSpace(header) == "" {
+		header = "Authorization"
+	}
+	if strings.EqualFold(header, "Cookie") {
+		return []string{header}
+	}
+	return []string{header, "Cookie"}
 }
 
 func extractBearer(raw string) string {

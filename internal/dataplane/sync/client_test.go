@@ -2,15 +2,19 @@ package sync_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	planholder "github.com/inferbraid/inferbraid/internal/dataplane/plan"
+	dprev "github.com/inferbraid/inferbraid/internal/dataplane/revocations"
 	dpsync "github.com/inferbraid/inferbraid/internal/dataplane/sync"
+	"github.com/inferbraid/inferbraid/internal/testutil"
 )
 
 func TestPrepareValidatesDigestAndWarmsWithoutCuttingTraffic(t *testing.T) {
@@ -305,6 +309,148 @@ func TestHelloAdvertisesNegotiationInputs(t *testing.T) {
 		SessionGeneration:   "session-1",
 	}); !errors.Is(err, dpsync.ErrNegotiation) {
 		t.Fatalf("unsupported selection error = %v", err)
+	}
+}
+
+func TestRevocationSyncFeedsLocalUseGateAndFailsClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testutil.NewVirtualClock(time.Unix(1_000, 0))
+	view := dprev.NewView("group-1", clock, time.Minute)
+	client, err := dpsync.NewClient(dpsync.Config{
+		InstanceID:   "instance-1",
+		SyncVersions: []string{"sync/v1"},
+		PlanVersions: []string{planv1.SchemaVersion},
+		Capabilities: []string{"chat.v1"},
+		Revocations:  view,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := client.BeginSession()
+	if err := session.AcceptHello(syncv1.HelloAck{
+		ReleaseGroup:        "group-1",
+		SelectedSyncVersion: "sync/v1",
+		SessionGeneration:   "session-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pending := session.RevocationMessages()
+	if len(pending) != 1 || pending[0].Refresh == nil ||
+		pending[0].Refresh.Scope.Kind != syncv1.StreamRevocations {
+		t.Fatalf("pending revocation refresh = %+v", pending)
+	}
+	if client.CheckNewUse(syncv1.RevocationKindCredential, "default/upstream@v1") == nil {
+		t.Fatal("new use was allowed before authoritative refresh")
+	}
+
+	empty, err := json.Marshal(syncv1.RevocationSnapshot{
+		ReleaseGroup: "group-1", Records: []syncv1.RevocationRecord{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies, err := session.HandleRevocationMessage(syncv1.ControlMessage{
+		RefreshResult: &syncv1.RefreshResult{
+			RefreshID:         pending[0].Refresh.RefreshID,
+			Scope:             pending[0].Refresh.Scope,
+			Version:           "0",
+			Digest:            syncv1.Digest(empty),
+			Snapshot:          empty,
+			SessionGeneration: "session-1",
+		},
+	})
+	if err != nil || len(replies) != 0 {
+		t.Fatalf("refresh replies = %+v err=%v", replies, err)
+	}
+	if err := client.CheckNewUse(syncv1.RevocationKindCredential, "default/upstream@v1"); err != nil {
+		t.Fatalf("fresh view rejected new use: %v", err)
+	}
+	clock.Advance(time.Minute)
+	if err := client.CheckNewUse(syncv1.RevocationKindCredential, "default/upstream@v1"); err == nil {
+		t.Fatal("expired local view allowed new use")
+	}
+	clock.Advance(time.Minute)
+	// A late refresh from the same session renews freshness from its own t0.
+	renewal, err := view.BeginRefresh("refresh-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies, err = session.HandleRevocationMessage(syncv1.ControlMessage{
+		RefreshResult: &syncv1.RefreshResult{
+			RefreshID:         renewal.RefreshID,
+			Scope:             renewal.Scope,
+			Version:           renewal.Version,
+			Digest:            syncv1.Digest(empty),
+			Snapshot:          empty,
+			SessionGeneration: "session-1",
+		},
+	})
+	if err != nil || len(replies) != 0 {
+		t.Fatalf("unmatched refresh replies = %+v err=%v", replies, err)
+	}
+
+	streamCtx, release := client.TrackStream(ctx, syncv1.RevocationKindCredential, "default/upstream@v1")
+	defer release()
+	otherCtx, releaseOther := client.TrackStream(ctx, syncv1.RevocationKindCredential, "default/other@v2")
+	defer releaseOther()
+	payload, err := json.Marshal(syncv1.RevocationSnapshot{
+		ReleaseGroup: "group-1",
+		Watermark:    1,
+		Records: []syncv1.RevocationRecord{{
+			RequestID: "req-1", ReleaseGroup: "group-1",
+			Kind: syncv1.RevocationKindCredential, VersionID: "default/upstream@v1",
+			Watermark: 1, CancelInFlight: true,
+			HardDeadline: clock.Now().Add(-time.Second),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies, err = session.HandleRevocationMessage(syncv1.ControlMessage{Snapshot: &syncv1.Snapshot{
+		Scope:             syncv1.StreamScope{Kind: syncv1.StreamRevocations, ReleaseGroup: "group-1"},
+		Version:           "1",
+		Digest:            syncv1.Digest(payload),
+		Payload:           payload,
+		SessionGeneration: "session-1",
+	}})
+	if err != nil || len(replies) != 0 {
+		t.Fatalf("snapshot replies = %+v err=%v", replies, err)
+	}
+	if err := client.CheckNewUse(syncv1.RevocationKindCredential, "default/upstream@v1"); err == nil {
+		t.Fatal("revoked version was still allowed for a new use")
+	}
+	select {
+	case <-streamCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("hard revocation did not cancel the associated stream")
+	}
+	select {
+	case <-otherCtx.Done():
+		t.Fatal("hard revocation cancelled an unrelated stream")
+	default:
+	}
+
+	staleSession := client.BeginSession()
+	if err := staleSession.AcceptHello(syncv1.HelloAck{
+		ReleaseGroup:        "group-1",
+		SelectedSyncVersion: "sync/v1",
+		SessionGeneration:   "session-2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	replies, err = staleSession.HandleRevocationMessage(syncv1.ControlMessage{Snapshot: &syncv1.Snapshot{
+		Scope:             syncv1.StreamScope{Kind: syncv1.StreamRevocations, ReleaseGroup: "group-1"},
+		Version:           "0",
+		Digest:            syncv1.Digest(empty),
+		Payload:           empty,
+		SessionGeneration: "session-1",
+	}})
+	if err != nil || len(replies) != 1 || replies[0].Resync == nil {
+		t.Fatalf("old-session snapshot replies = %+v err=%v", replies, err)
+	}
+	if err := client.CheckNewUse(syncv1.RevocationKindCredential, "default/upstream@v1"); err == nil {
+		t.Fatal("old snapshot resurrected a revoked version")
 	}
 }
 

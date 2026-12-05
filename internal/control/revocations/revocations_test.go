@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
@@ -64,6 +65,98 @@ func TestAuthorityPersistsMonotonicRevocationsAndPushesImmediately(t *testing.T)
 	}
 	if _, err := reopened.Refresh(ctx, "group-a", 3); !errors.Is(err, revocations.ErrStaleWatermark) {
 		t.Fatalf("refresh ahead of authority error = %v", err)
+	}
+}
+
+func TestRevokeCommitsFactGateAndAuditInOneTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := newMemoryStore()
+	authority := revocations.NewAuthority(st)
+	coordinator := release.NewCoordinator("group-a", st, nil)
+	auditKey := store.Key{Namespace: "_system", Kind: "revocation_audit", Name: "req-1"}
+
+	authority.SetWatermarkAdvancer(coordinator.AdvanceRevocationWatermarkTx)
+	authority.SetWatermarkObserver(coordinator.ObserveRevocationWatermark)
+	authority.SetAuditor(func(ctx context.Context, tx store.Txn, _ revocations.Record, actor string) error {
+		if _, err := tx.Get(ctx, auditKey); err == nil {
+			return nil
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		return tx.Put(ctx, store.Object{Key: auditKey, Revision: "1", Payload: []byte(actor)}, "")
+	})
+
+	record, err := authority.RevokeWithActor(ctx, revocations.Request{
+		RequestID:    "req-1",
+		ReleaseGroup: "group-a",
+		Kind:         revocations.KindCredential,
+		VersionID:    "default/upstream@v1",
+	}, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Watermark != 1 {
+		t.Fatalf("watermark = %d", record.Watermark)
+	}
+	if watermark := coordinator.Snapshot().RevocationWatermark; watermark != 1 {
+		t.Fatalf("release gate watermark = %d, want 1", watermark)
+	}
+	audit, err := st.Snapshot(ctx, auditKey)
+	if err != nil || string(audit.Payload) != "operator" {
+		t.Fatalf("audit = %q err=%v", audit.Payload, err)
+	}
+
+	groupKey := store.Key{Namespace: "_system", Kind: "release_group_state", Name: "group-a"}
+	before, err := st.Snapshot(ctx, groupKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authority.RevokeWithActor(ctx, revocations.Request{
+		RequestID:    "req-1",
+		ReleaseGroup: "group-a",
+		Kind:         revocations.KindCredential,
+		VersionID:    "default/upstream@v1",
+	}, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.Snapshot(ctx, groupKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Revision != after.Revision {
+		t.Fatalf("idempotent replay rewrote release gate: %q -> %q", before.Revision, after.Revision)
+	}
+}
+
+func TestFailedWatermarkAdvanceRollsBackRevocation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := newMemoryStore()
+	authority := revocations.NewAuthority(st)
+	authority.SetWatermarkAdvancer(func(context.Context, store.Txn, string, uint64) error {
+		return errors.New("injected gate failure")
+	})
+	published := false
+	authority.SetPublisher(func(revocations.Snapshot) { published = true })
+
+	if _, err := authority.Revoke(ctx, revocations.Request{
+		RequestID:    "req-1",
+		ReleaseGroup: "group-a",
+		Kind:         revocations.KindCredential,
+		VersionID:    "default/upstream@v1",
+	}); err == nil {
+		t.Fatal("expected revocation to fail when the release gate fails")
+	}
+	snapshot, err := authority.Snapshot(ctx, "group-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Watermark != 0 || len(snapshot.Records) != 0 {
+		t.Fatalf("partial revocation persisted: %+v", snapshot)
+	}
+	if published {
+		t.Fatal("failed transaction published a revocation")
 	}
 }
 
@@ -155,12 +248,12 @@ func TestOrdinaryRevocationDoesNotCancelPinnedInflightStream(t *testing.T) {
 	t.Parallel()
 	canceler := revocations.NewStreamCanceler()
 	view := revocations.NewView("group-a", canceler)
-	streamCtx, release := canceler.Track(
+	streamCtx, untrack := canceler.Track(
 		context.Background(),
 		revocations.KindCredential,
 		"default/upstream@version-1",
 	)
-	defer release()
+	defer untrack()
 	if err := view.ApplyPush(revocations.Snapshot{
 		ReleaseGroup: "group-a",
 		Watermark:    1,

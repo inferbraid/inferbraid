@@ -212,6 +212,39 @@ func TestReplayPolicyIsConservativeAcrossCommitRejectAndBounds(t *testing.T) {
 	}
 }
 
+func TestCoordinatorMaintainRenewsShortLeaseBeforeHardExpiry(t *testing.T) {
+	owner := &fakeLeaseOwner{}
+	coordinator := attempt.NewCoordinator(
+		context.Background(), "short-lease", nil,
+		attempt.Authorization{Endpoints: map[string]map[string]string{"pool-a": {}}},
+	)
+	if err := coordinator.EnterPool(context.Background(), "pool-a", "pool", "plugin-v1", owner,
+		func(_ context.Context, key string) (plugin.AdmitResult, error) {
+			result := leaseResult("pool-lease", plugin.LeaseScopePool, "pool-a", key, time.Now())
+			result.Lease.ExpiresAt = time.Now().Add(300 * time.Millisecond)
+			return result, nil
+		}); err != nil {
+		t.Fatal(err)
+	}
+	maintained := coordinator.Maintain(context.Background())
+	deadline := time.After(2 * time.Second)
+	for len(owner.renewalKeys()) == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("short lease was not renewed before hard expiry")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	select {
+	case <-maintained.Done():
+		t.Fatal("lease context was canceled during renewal")
+	default:
+	}
+	if err := coordinator.Finish(context.Background(), plugin.FinishReasonCompleted); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func leaseResult(
 	id string,
 	scope plugin.LeaseScope,

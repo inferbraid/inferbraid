@@ -1,5 +1,6 @@
 import { ClipboardCheck } from 'lucide-react'
 import type { PreviewResponse } from '../api/types'
+import { FailureReasons } from './FailureReasons'
 
 export function DiffView({ preview }: { preview?: PreviewResponse | null }) {
   if (!preview) {
@@ -34,7 +35,7 @@ export function DiffView({ preview }: { preview?: PreviewResponse | null }) {
       <DiffList label="Changed" items={diff?.changed} />
       <DiffList label="Removed" items={diff?.removed} />
       {preview.issues?.length ? (
-        <p className="warn">{preview.issues.length} issue(s) in preview</p>
+        <FailureReasons issues={preview.issues} title="Preview issues" />
       ) : (
         <p className="ok">No preview issues</p>
       )}

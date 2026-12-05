@@ -37,9 +37,15 @@ func TestDashboardCreateDraftsAndPublish(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString([]byte(material))
 	// Match the Dashboard's format: byte string, not an inline key in the pool.
 	credential := putDeclaration(t, client, credentialPath, "", map[string]string{"material": encoded})
-	entry := putDeclaration(t, client, namespace+"/entries/new-entry", "", adminv1.EntrySpec{
-		ReleaseGroup: "configured-e2e", Listener: "data", Host: configuredHost, PathPrefix: "/",
-		MatchMode: "by_model", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+	entry := putDeclaration(t, client, namespace+"/entries/new-entry", "", struct {
+		adminv1.EntrySpec
+		AuthMode string `json:"authMode"`
+	}{
+		EntrySpec: adminv1.EntrySpec{
+			ReleaseGroup: "configured-e2e", Listener: "data", Host: configuredHost, PathPrefix: "/",
+			MatchMode: "by_model", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+		},
+		AuthMode: "trusted",
 	})
 	pool := putDeclaration(t, client, namespace+"/pools/new-pool", "", adminv1.BackendPoolSpec{
 		Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
@@ -98,9 +104,14 @@ func TestDashboardCreateDraftsAndPublish(t *testing.T) {
 
 	response := chat(t.Context(), t, client, process.dataURL, "fake-caller", false)
 	defer response.Body.Close()
+	body, err = io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var result struct{ Model string }
-	err = json.NewDecoder(response.Body).Decode(&result)
-	if err != nil || response.StatusCode != http.StatusOK || result.Model != "dashboard-upstream" || upstreamCalls.Load() != 1 {
-		t.Fatalf("infer with created resources: status=%d calls=%d err=%v", response.StatusCode, upstreamCalls.Load(), err)
+	if err := json.Unmarshal(body, &result); err != nil ||
+		response.StatusCode != http.StatusOK || result.Model != "dashboard-upstream" || upstreamCalls.Load() != 1 {
+		t.Fatalf("infer with created resources: status=%d calls=%d err=%v body=%s",
+			response.StatusCode, upstreamCalls.Load(), err, body)
 	}
 }

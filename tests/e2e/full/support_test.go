@@ -32,22 +32,26 @@ type fullProcess struct {
 	stopped bool
 }
 
-func startFullProcess(t *testing.T, storePath string) *fullProcess {
+func startFullProcess(t *testing.T, storePath string, configure ...func(*app.ServeOptions)) *fullProcess {
 	t.Helper()
 	dataAddr := reserveAddress(t)
 	adminAddr := reserveAddress(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
+	opt := app.ServeOptions{
+		StoreDSN:      "sqlite://" + storePath,
+		Listen:        dataAddr,
+		AdminListen:   adminAddr,
+		ReleaseGroup:  fullGroup,
+		ReadTimeout:   5 * time.Second,
+		WriteTimeout:  5 * time.Second,
+		AllowLoopback: true,
+	}
+	for _, apply := range configure {
+		apply(&opt)
+	}
 	go func() {
-		errCh <- app.Serve(ctx, app.ServeOptions{
-			StoreDSN:      "sqlite://" + storePath,
-			Listen:        dataAddr,
-			AdminListen:   adminAddr,
-			ReleaseGroup:  fullGroup,
-			ReadTimeout:   5 * time.Second,
-			WriteTimeout:  5 * time.Second,
-			AllowLoopback: true,
-		})
+		errCh <- app.Serve(ctx, opt)
 	}()
 	process := &fullProcess{
 		cancel: cancel, errCh: errCh,
@@ -187,14 +191,20 @@ func putFullDeclarations(
 ) declarationSet {
 	t.Helper()
 	authConfig := json.RawMessage(fmt.Sprintf(`{"keys":{%q:"full-user"}}`, fullAPIKey))
-	entry := adminv1.EntrySpec{
-		ReleaseGroup: fullGroup,
-		Listener:     "data",
-		Host:         fullHost,
-		PathPrefix:   "/",
-		MatchMode:    "by_model",
-		Protocol:     adminv1.PluginMount{Active: "openai-chat@builtin"},
-		PrimaryAuth:  &adminv1.PluginMount{Active: "api-key@builtin", Config: authConfig},
+	entry := struct {
+		adminv1.EntrySpec
+		AuthMode string `json:"authMode"`
+	}{
+		EntrySpec: adminv1.EntrySpec{
+			ReleaseGroup: fullGroup,
+			Listener:     "data",
+			Host:         fullHost,
+			PathPrefix:   "/",
+			MatchMode:    "by_model",
+			Protocol:     adminv1.PluginMount{Active: "openai-chat@builtin"},
+			PrimaryAuth:  &adminv1.PluginMount{Active: "api-key@builtin", Config: authConfig},
+		},
+		AuthMode: "public",
 	}
 	if poolAKind == "" {
 		poolAKind = "self_hosted"
@@ -268,6 +278,13 @@ func publishPlan(
 
 func waitAdmitted(t *testing.T, client *http.Client, adminURL, revision string) {
 	t.Helper()
+	type admissionStatus struct {
+		CommittedRevision string `json:"committedRevision"`
+		AppliedRevision   string `json:"appliedRevision"`
+		Admitted          bool   `json:"admitted"`
+		Error             string `json:"error,omitempty"`
+	}
+	var last admissionStatus
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, adminURL+"/admin/v1/status", nil)
@@ -276,13 +293,12 @@ func waitAdmitted(t *testing.T, client *http.Client, adminURL, revision string) 
 		}
 		response, err := client.Do(request)
 		if err == nil {
-			var status struct {
-				CommittedRevision string `json:"committedRevision"`
-				AppliedRevision   string `json:"appliedRevision"`
-				Admitted          bool   `json:"admitted"`
-			}
+			var status admissionStatus
 			decodeErr := json.NewDecoder(response.Body).Decode(&status)
 			_ = response.Body.Close()
+			if decodeErr == nil && response.StatusCode == http.StatusOK {
+				last = status
+			}
 			if decodeErr == nil && response.StatusCode == http.StatusOK &&
 				status.CommittedRevision == revision &&
 				status.AppliedRevision == revision && status.Admitted {
@@ -291,7 +307,7 @@ func waitAdmitted(t *testing.T, client *http.Client, adminURL, revision string) 
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("revision %q was not applied and admitted", revision)
+	t.Fatalf("revision %q was not applied and admitted; last status=%+v", revision, last)
 }
 
 func chat(t *testing.T, client *http.Client, dataURL string) *http.Response {

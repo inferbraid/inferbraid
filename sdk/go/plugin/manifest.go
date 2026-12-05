@@ -120,7 +120,13 @@ func (e *CapabilityError) Error() string {
 }
 
 // CarrierSupportsStage reports the frozen per-carrier applicability matrix.
+// Only combinations with a real host call site and carrier signature appear
+// here. Auth Verify/Enrich and WASM L1 Filter are intentionally closed until
+// their request-path wiring is verified.
 func CarrierSupportsStage(runtime Runtime, category Category, stage string) bool {
+	if category == CategoryAuth && (stage == StageVerify || stage == StageEnrich) {
+		return false
+	}
 	switch runtime {
 	case RuntimeBuiltin:
 		return true
@@ -130,8 +136,7 @@ func CarrierSupportsStage(runtime Runtime, category Category, stage string) bool
 			category == CategoryObserver || category == CategoryMetricsCollector
 	case RuntimeWASM:
 		if category == CategoryL1 {
-			return stage == StageMatch || stage == StageFilter ||
-				stage == StageSelect || stage == StageFailover
+			return stage == StageMatch || stage == StageSelect || stage == StageFailover
 		}
 		if category == CategoryL2 {
 			return stage == StageFilter || stage == StageScore || stage == StagePick

@@ -64,9 +64,16 @@ func BuildFromPods(source Source, pods []PodView) ([]ObservedEndpoint, error) {
 		if generation == "" {
 			generation = pod.UID
 		}
+		port := pod.Port
+		if port <= 0 {
+			port = source.PortNumber
+		}
 		address := pod.IP
-		if pod.Port > 0 {
-			address = net.JoinHostPort(pod.IP, strconv.Itoa(int(pod.Port)))
+		if port > 0 {
+			address = net.JoinHostPort(pod.IP, strconv.Itoa(int(port)))
+		}
+		if source.Scheme != "" && !strings.Contains(address, "://") {
+			address = source.Scheme + "://" + address
 		}
 		out = append(out, ObservedEndpoint{
 			ID:           "pod:" + pod.UID,

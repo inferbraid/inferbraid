@@ -152,6 +152,9 @@ func (s *Store) PutCredential(
 		}
 		if source, ok := admin.SourceFromContext(ctx); ok {
 			result.Meta.Source = source
+			if source.Kind == adminv1.SourceKindCRD && source.ExternalID != "" {
+				result.Meta.UID = source.ExternalID
+			}
 		}
 		result.Versions = append([]adminv1.CredentialVersion{{
 			Version: version,

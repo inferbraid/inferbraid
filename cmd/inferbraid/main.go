@@ -9,11 +9,28 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/inferbraid/inferbraid/internal/app"
 	"github.com/inferbraid/inferbraid/internal/cli"
 	"github.com/inferbraid/inferbraid/internal/version"
 )
+
+type runtimeLimits struct {
+	connectTimeout      time.Duration
+	firstContentTimeout time.Duration
+	streamIdleTimeout   time.Duration
+	requestTimeout      time.Duration
+	maxConcurrent       int
+}
+
+func addRuntimeLimitFlags(fs *flag.FlagSet, limits *runtimeLimits) {
+	fs.DurationVar(&limits.connectTimeout, "connect-timeout", 0, "upstream connection timeout (default 5s)")
+	fs.DurationVar(&limits.firstContentTimeout, "first-content-timeout", 0, "first useful response content timeout (default 30s)")
+	fs.DurationVar(&limits.streamIdleTimeout, "stream-idle-timeout", 0, "stream idle timeout after content starts (default 30s)")
+	fs.DurationVar(&limits.requestTimeout, "request-timeout", 0, "whole request timeout, including streams (default 30s)")
+	fs.IntVar(&limits.maxConcurrent, "max-concurrent", 0, "maximum concurrent admitted requests (0 disables the limit)")
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -54,35 +71,68 @@ func runServe(args []string) error {
 	tlsKey := fs.String("tls-key", "", "PEM service private key (required for cp/dp)")
 	tlsCA := fs.String("tls-ca", "", "PEM trusted CA bundle (required for cp/dp)")
 	wrappingKey := fs.String("wrapping-key-file", "", "credential wrapping key file (required by cp)")
-	adminToken := fs.String("admin-token", "test-token", "Admin bearer token")
+	adminToken := fs.String("admin-token", "test-token", "Admin bearer token (development only)")
+	adminTokenFile := fs.String("admin-token-file", "", "file containing the Admin bearer token; whitespace is trimmed")
+	operatorTokenFile := fs.String("operator-token-file", "", "file containing the dedicated CRD sync bearer token (merged/cp only)")
+	pluginCatalogFile := fs.String("plugin-catalog-file", "", "trusted JSON registry of external plugin versions and Unix sockets")
+	production := fs.Bool("production", false, "require explicit non-development security defaults")
+	dashboardDir := fs.String("dashboard-dir", "", "optional directory overriding embedded Dashboard assets")
+	disableDashboard := fs.Bool("disable-dashboard", false, "disable serving Dashboard assets on the Admin listener")
+	metricsAddr := fs.String("metrics-addr", "", "optional protected metrics listen address")
 	upstream := fs.String("upstream", "", "optional demo upstream base URL (e.g. http://127.0.0.1:18081)")
 	allowLoopback := fs.Bool("allow-loopback", false, "allow configured loopback backends (local development only)")
+	var limits runtimeLimits
+	addRuntimeLimitFlags(fs, &limits)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
+	resolvedAdminToken := *adminToken
+	if *adminTokenFile != "" {
+		token, err := app.ReadAdminTokenFile(*adminTokenFile)
+		if err != nil {
+			return err
+		}
+		resolvedAdminToken = token
+	}
+	if err := app.ValidateAdminToken(resolvedAdminToken, *production); err != nil {
+		return err
+	}
+	app.ConfigureProductionSecurity(*production)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	fmt.Fprintf(os.Stderr, "inferbraid %s mode=%s service=%s releaseGroup=%s data=%s admin=%s control=%s\n",
 		version.String(), *mode, *serviceID, *releaseGroup, *listen, *adminListen, *controlListen)
 	return app.Serve(ctx, app.ServeOptions{
-		Mode:            *mode,
-		ServiceID:       *serviceID,
-		StoreDSN:        *storeDSN,
-		Listen:          *listen,
-		AdminListen:     *adminListen,
-		ControlListen:   *controlListen,
-		ControlURL:      *controlURL,
-		ReleaseGroup:    *releaseGroup,
-		TLSCertFile:     *tlsCert,
-		TLSKeyFile:      *tlsKey,
-		TLSCAFile:       *tlsCA,
-		WrappingKeyFile: *wrappingKey,
-		AdminToken:      *adminToken,
-		Upstream:        *upstream,
-		AllowLoopback:   *allowLoopback,
+		Mode:                *mode,
+		ServiceID:           *serviceID,
+		StoreDSN:            *storeDSN,
+		Listen:              *listen,
+		AdminListen:         *adminListen,
+		ControlListen:       *controlListen,
+		ControlURL:          *controlURL,
+		ReleaseGroup:        *releaseGroup,
+		TLSCertFile:         *tlsCert,
+		TLSKeyFile:          *tlsKey,
+		TLSCAFile:           *tlsCA,
+		WrappingKeyFile:     *wrappingKey,
+		AdminToken:          resolvedAdminToken,
+		Production:          *production,
+		AdminTokenFile:      *adminTokenFile,
+		OperatorTokenFile:   *operatorTokenFile,
+		PluginCatalogFile:   *pluginCatalogFile,
+		DashboardDir:        *dashboardDir,
+		DisableDashboard:    *disableDashboard,
+		MetricsAddr:         *metricsAddr,
+		Upstream:            *upstream,
+		AllowLoopback:       *allowLoopback,
+		ConnectTimeout:      limits.connectTimeout,
+		FirstContentTimeout: limits.firstContentTimeout,
+		StreamIdleTimeout:   limits.streamIdleTimeout,
+		RequestTimeout:      limits.requestTimeout,
+		MaxConcurrent:       limits.maxConcurrent,
 	})
 }
 
@@ -107,9 +157,21 @@ Flags for serve:
   --tls-key string         PEM service private key (required for cp/dp)
   --tls-ca string          PEM trusted CA bundle (required for cp/dp)
   --wrapping-key-file      credential wrapping key file (required by cp)
-  --admin-token string     Admin bearer token (default test-token)
+  --admin-token string     Admin bearer token (development only; default test-token)
+  --admin-token-file       file containing the Admin bearer token; whitespace is trimmed
+  --operator-token-file    file containing the dedicated CRD sync bearer token (merged/cp only)
+  --plugin-catalog-file    trusted JSON registry of external plugin versions and Unix sockets
+  --production             require explicit non-development security defaults
+  --dashboard-dir          directory overriding embedded Dashboard assets (optional)
+  --disable-dashboard      disable serving Dashboard assets on the Admin listener
+  --metrics-addr           protected metrics listen address (optional)
   --upstream string        demo upstream base URL (optional)
   --allow-loopback         allow configured loopback backends (local development only)
+  --connect-timeout        upstream connection timeout (default 5s)
+  --first-content-timeout  first useful response content timeout (default 30s)
+  --stream-idle-timeout    stream idle timeout after content starts (default 30s)
+  --request-timeout        whole request timeout, including streams (default 30s)
+  --max-concurrent int     maximum concurrent admitted requests (0 disables the limit)
 
 Admin client commands print machine-readable JSON results. Run
   inferbraid apply -h

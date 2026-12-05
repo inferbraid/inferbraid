@@ -5,7 +5,7 @@
     "releaseGroup": "local",
     "baseRevision": "",
     "candidateRevision": "revision-1",
-    "planDigest": "sha256:9886b8b8733b21f19a88ae31b051abe8e7d49f5846129a1a2265cd64d2de58b9",
+    "planDigest": "sha256:d3ca0b82884329cced084e29d464b1e1f84cfb576c05db1ead56b6db235ab02d",
     "state": "Converged",
     "weights": {"pool-a": 100, "pool-b": 0}
   },
@@ -15,7 +15,7 @@
     "releaseGroup": "local",
     "baseRevision": "revision-1",
     "candidateRevision": "revision-2",
-    "planDigest": "sha256:4d45317783c605c63cbf3676509f4e47f78864abe10d1eb80220487f16e28a8b",
+    "planDigest": "sha256:732eaa01900e0f9487525fa5623caa6298b56b8e7deb3f6374c9f4554bd6a443",
     "state": "Converged",
     "weights": {"pool-a": 0, "pool-b": 100}
   }

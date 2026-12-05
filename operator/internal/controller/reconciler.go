@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
@@ -38,10 +40,14 @@ type Reconciler struct {
 	Config         Config
 
 	mu             sync.Mutex
+	discoveryMu    sync.Mutex
 	receipts       map[string]string                    // Kubernetes UID -> last successful Admin write revision
+	projected      map[string]projectedDeclaration      // Kubernetes UID -> last accepted declaration
+	poolAdminUIDs  map[string]string                    // Kubernetes UID -> Control Plane BackendPool UID
 	pendingBatch   map[string]adminv1.ResourceSelection // key: kind/namespace/name@uid#generation
 	lastFullRepair time.Time
 	releases       *ReleaseTracker
+	observeSeq     atomic.Uint64
 }
 
 // NewReconciler constructs a reconciler with discovery and secret dedupe helpers.
@@ -64,6 +70,8 @@ func NewReconciler(admin AdminMirror, cfg Config) *Reconciler {
 		Clock:          realClock{},
 		Config:         cfg,
 		receipts:       map[string]string{},
+		projected:      map[string]projectedDeclaration{},
+		poolAdminUIDs:  map[string]string{},
 		pendingBatch:   map[string]adminv1.ResourceSelection{},
 		releases:       newReleaseTracker(),
 	}
@@ -90,13 +98,24 @@ func (r *Reconciler) ReconcileDeclaration(ctx context.Context, snapshot Declarat
 	case KindModelRoute:
 		mirror, err = r.upsertRoute(ctx, snapshot)
 	case KindBackendPool:
-		if r.Discovery == nil && usesDynamicDiscovery(snapshot.BackendPool) {
-			err = ErrDiscoveryUnavailable
+		if usesDynamicDiscovery(snapshot.BackendPool) {
+			if r.Discovery == nil {
+				err = ErrDiscoveryUnavailable
+			} else if _, parseErr := discovery.ParsePoolSource(snapshot.Ref.Namespace, snapshot.BackendPool.Spec, snapshot.BackendPool.Annotations); parseErr != nil {
+				err = parseErr
+			} else {
+				mirror, err = r.upsertPool(ctx, snapshot)
+				if err == nil && mirror.Accepted && mirror.AdminUID != "" {
+					r.mu.Lock()
+					r.poolAdminUIDs[snapshot.Ref.UID] = mirror.AdminUID
+					r.mu.Unlock()
+				}
+				if err == nil && mirror.Accepted {
+					err = r.syncPoolDiscovery(ctx, snapshot, mirror.AdminUID)
+				}
+			}
 		} else {
 			mirror, err = r.upsertPool(ctx, snapshot)
-			if err == nil && mirror.Accepted && r.Discovery != nil && usesDynamicDiscovery(snapshot.BackendPool) {
-				err = r.syncPoolDiscovery(ctx, snapshot)
-			}
 		}
 	case KindPluginVersion:
 		mirror, err = r.upsertPluginVersion(ctx, snapshot)
@@ -104,6 +123,9 @@ func (r *Reconciler) ReconcileDeclaration(ctx context.Context, snapshot Declarat
 		mirror, err = r.upsertCredential(ctx, snapshot)
 	default:
 		return status.Evaluation{}, fmt.Errorf("unsupported kind %q", snapshot.Ref.Kind)
+	}
+	if mirror.Accepted && snapshot.Ref.UID != "" {
+		r.rememberProjection(snapshot)
 	}
 
 	facts := status.Facts{
@@ -232,6 +254,7 @@ func (r *Reconciler) KeepLiveDeclarations(refs []ObjectRef) {
 	for uid := range r.receipts {
 		if !byUID[uid] {
 			delete(r.receipts, uid)
+			delete(r.poolAdminUIDs, uid)
 			r.SecretsDeduper.Forget(uid)
 		}
 	}
@@ -268,7 +291,61 @@ func (r *Reconciler) MarkFullRepair() {
 	r.lastFullRepair = r.now()
 }
 
+type projectedDeclaration struct {
+	Ref           ObjectRef
+	EntryRef      string
+	PluginVersion string
+}
+
+func (r *Reconciler) rememberProjection(snapshot DeclarationSnapshot) {
+	item := projectedDeclaration{Ref: snapshot.Ref}
+	if snapshot.ModelRoute != nil {
+		item.EntryRef = snapshot.ModelRoute.Spec.EntryRef
+	}
+	if snapshot.PluginVersion != nil {
+		item.PluginVersion = pluginVersion(snapshot)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.projected == nil {
+		r.projected = map[string]projectedDeclaration{}
+	}
+	r.projected[snapshot.Ref.UID] = item
+}
+
+// DeleteAbsent removes Admin mirrors for CRDs that are missing from a complete
+// list when Core still records that Kubernetes UID as the source.
+func (r *Reconciler) DeleteAbsent(ctx context.Context, live []ObjectRef) error {
+	liveUID := make(map[string]bool, len(live))
+	for _, ref := range live {
+		if ref.UID != "" {
+			liveUID[ref.UID] = true
+		}
+	}
+	r.mu.Lock()
+	gone := make([]projectedDeclaration, 0)
+	for uid, item := range r.projected {
+		if !liveUID[uid] {
+			gone = append(gone, item)
+		}
+	}
+	r.mu.Unlock()
+	sort.Slice(gone, func(i, j int) bool { return gone[i].Ref.UID < gone[j].Ref.UID })
+	var errs error
+	for _, item := range gone {
+		if err := r.ReconcileDelete(ctx, item.Ref, item.EntryRef, item.PluginVersion); err != nil {
+			errs = errors.Join(errs, err)
+			continue
+		}
+		r.mu.Lock()
+		delete(r.projected, item.Ref.UID)
+		r.mu.Unlock()
+	}
+	return errs
+}
+
 func (r *Reconciler) upsertCredential(ctx context.Context, snapshot DeclarationSnapshot) (MirrorResult, error) {
+	ctx = crdSourceContext(ctx, snapshot.Ref)
 	if r.Secrets == nil {
 		return MirrorResult{}, fmt.Errorf("secret reader is not configured")
 	}
@@ -300,21 +377,46 @@ func (r *Reconciler) upsertCredential(ctx context.Context, snapshot DeclarationS
 	return result, err
 }
 
+func UsesDynamicDiscovery(pool *operatorv1alpha1.BackendPool) bool {
+	return usesDynamicDiscovery(pool)
+}
+
 func usesDynamicDiscovery(pool *operatorv1alpha1.BackendPool) bool {
+	if pool == nil {
+		return false
+	}
 	source := pool.Annotations[discovery.AnnotationSource]
 	return pool.Spec.Discovery != nil || (source != "" && source != discovery.SourceKindStatic)
 }
 
-func (r *Reconciler) syncPoolDiscovery(ctx context.Context, snapshot DeclarationSnapshot) error {
+// SyncPoolDiscovery observes current Ready endpoints for a dynamic BackendPool
+// and synchronizes them plus any pending data-plane observation rounds without
+// creating a new configuration release.
+func (r *Reconciler) SyncPoolDiscovery(ctx context.Context, snapshot DeclarationSnapshot) error {
+	if snapshot.BackendPool == nil || !usesDynamicDiscovery(snapshot.BackendPool) {
+		return nil
+	}
+	if r.Discovery == nil {
+		return ErrDiscoveryUnavailable
+	}
+	r.mu.Lock()
+	adminUID := r.poolAdminUIDs[snapshot.Ref.UID]
+	r.mu.Unlock()
+	return r.syncPoolDiscovery(ctx, snapshot, adminUID)
+}
+
+func (r *Reconciler) syncPoolDiscovery(ctx context.Context, snapshot DeclarationSnapshot, adminPoolUID string) error {
+	r.discoveryMu.Lock()
+	defer r.discoveryMu.Unlock()
+
 	pool := snapshot.BackendPool
 	if pool == nil {
 		return nil
 	}
-	definitionRevision := ""
+	poolUID := firstNonEmpty(adminPoolUID, snapshot.Ref.UID)
 	bindingID := ""
 	if pool.Spec.Discovery != nil {
-		definitionRevision = pool.Spec.Discovery.DefinitionRevision
-		bindingID = pool.Spec.Discovery.BindingID
+		bindingID = pool.Spec.Discovery.EffectiveBindingID(poolUID)
 	}
 	if bindingID == "" && len(pool.Spec.StaticEndpoints) == 0 && pool.Annotations[discovery.AnnotationSource] == "" {
 		return nil
@@ -322,13 +424,13 @@ func (r *Reconciler) syncPoolDiscovery(ctx context.Context, snapshot Declaration
 	if bindingID == "" {
 		bindingID = "crd:" + snapshot.Ref.UID
 	}
-	source, err := discovery.ParseSource(snapshot.Ref.Namespace, pool.Spec.StaticEndpoints, pool.Annotations, definitionRevision)
+	source, err := discovery.ParsePoolSource(snapshot.Ref.Namespace, pool.Spec, pool.Annotations)
 	if err != nil {
 		return err
 	}
 	key := discovery.BindingKey{
 		Namespace: snapshot.Ref.Namespace,
-		PoolUID:   snapshot.Ref.UID,
+		PoolUID:   poolUID,
 		BindingID: bindingID,
 	}
 	// Freeze when a previous source exists with a different definition so old
@@ -359,7 +461,8 @@ func (r *Reconciler) syncPoolDiscovery(ctx context.Context, snapshot Declaration
 	if err != nil {
 		return err
 	}
-	requestID := fmt.Sprintf("%s:%s:%d", r.Config.ObservationPrefix, snapshot.Ref.UID, snapshot.Ref.Generation)
+	seq := r.observeSeq.Add(1)
+	requestID := fmt.Sprintf("%s:%s:%d:%d", r.Config.ObservationPrefix, snapshot.Ref.UID, snapshot.Ref.Generation, seq)
 	_, err = r.Discovery.ClaimAndObserve(ctx, key, requestID, func(adminv1.ObservationClaim) ([]discovery.ObservedEndpoint, error) {
 		if frozen.Kind == discovery.SourceKindStatic {
 			return discovery.StaticEndpoints(pool.Spec.StaticEndpoints, frozen.AddressMode), nil

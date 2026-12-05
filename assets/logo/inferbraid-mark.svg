@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 166" fill="none" role="img" aria-label="InferBraid">
+  <defs>
+    <mask id="under-1" maskUnits="userSpaceOnUse">
+      <rect width="140" height="166" fill="#fff"/>
+      <path d="M30 20C30 41 70 41 70 62" fill="none" stroke="#000" stroke-width="19" stroke-linecap="butt"/>
+    </mask>
+    <mask id="under-2" maskUnits="userSpaceOnUse">
+      <rect width="140" height="166" fill="#fff"/>
+      <path d="M110 62C110 83 70 83 70 104" fill="none" stroke="#000" stroke-width="19" stroke-linecap="butt"/>
+    </mask>
+    <mask id="under-3" maskUnits="userSpaceOnUse">
+      <rect width="140" height="166" fill="#fff"/>
+      <path d="M30 104C30 125 70 125 70 146" fill="none" stroke="#000" stroke-width="19" stroke-linecap="butt"/>
+    </mask>
+  </defs>
+  <g fill="none" stroke-linecap="round" stroke-width="13">
+    <path d="M70 20C70 41 30 41 30 62" stroke="#14344C" mask="url(#under-1)"/>
+    <path d="M110 20V62" stroke="#0E7C86"/>
+    <path d="M30 20C30 41 70 41 70 62" stroke="#1A6FA8"/>
+    <path d="M70 62C70 83 110 83 110 104" stroke="#1A6FA8" mask="url(#under-2)"/>
+    <path d="M30 62V104" stroke="#14344C"/>
+    <path d="M110 62C110 83 70 83 70 104" stroke="#0E7C86"/>
+    <path d="M70 104C70 125 30 125 30 146" stroke="#0E7C86" mask="url(#under-3)"/>
+    <path d="M110 104V146" stroke="#1A6FA8"/>
+    <path d="M30 104C30 125 70 125 70 146" stroke="#14344C"/>
+  </g>
+</svg>

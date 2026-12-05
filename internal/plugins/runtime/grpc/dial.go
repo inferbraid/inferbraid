@@ -26,7 +26,6 @@ func dial(ctx context.Context, endpoint Endpoint, tlsCfg TLSConfig, limits Limit
 
 	opts := []grpc.DialOption{
 		grpc.WithDefaultCallOptions(
-			grpc.CallContentSubtype(jsonCodecName),
 			grpc.MaxCallRecvMsgSize(limits.MaxRecvMsgBytes),
 			grpc.MaxCallSendMsgSize(limits.MaxSendMsgBytes),
 		),

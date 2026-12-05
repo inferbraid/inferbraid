@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import App from './App'
 import { createAdminFixtureFetch, createDefaultFixtureState } from './api/fixture'
+import type { NewResourceKind } from './lib/createResource'
 
 async function setup(denyWrites = false) {
   const state = createDefaultFixtureState()
@@ -20,11 +21,13 @@ async function setup(denyWrites = false) {
   const user = userEvent.setup()
   await user.type(screen.getByLabelText('Admin bearer token'), 'test-token')
   await user.click(screen.getByRole('button', { name: 'Sign in' }))
-  const open = await screen.findByRole('button', { name: 'New resource' })
-  async function create(kind: string, name: string) {
-    await user.click(open)
+  await screen.findByTestId('overview')
+  async function create(kind: NewResourceKind, name: string) {
+    await user.click(screen.getByTestId(`type-tab-${kind}`))
+    await user.click(screen.getByTestId('new-resource'))
     const dialog = within(await screen.findByRole('dialog', { name: 'New resource' }))
-    await user.selectOptions(dialog.getByLabelText('Resource type'), kind)
+    expect(dialog.getByLabelText('Resource type')).toHaveValue(kind)
+    await user.clear(dialog.getByLabelText('Name'))
     await user.type(dialog.getByLabelText('Name'), name)
     return dialog
   }
@@ -34,6 +37,7 @@ async function setup(denyWrites = false) {
 describe('Dashboard resource creation', () => {
   it('creates a credential, entry, pool and route without publishing or sending If-Match', async () => {
     const { user, create, requests, state } = await setup()
+    await user.click(screen.getByTestId('type-tab-credential'))
     await user.type(screen.getByRole('searchbox'), 'unrelated filter')
     let dialog = await create('credential', 'new-key')
     await user.type(dialog.getByLabelText('Credential material'), 'clé-local')
@@ -44,20 +48,22 @@ describe('Dashboard resource creation', () => {
     expect(sessionStorage.length).toBe(0)
 
     dialog = await create('entry', 'new-entry')
+    await user.clear(dialog.getByLabelText('Host'))
     await user.type(dialog.getByLabelText('Host'), 'new.example.test')
+    // Explicit trusted anonymous remains available; public API key is the default.
     await user.selectOptions(dialog.getByLabelText('Caller authentication'), 'anonymous')
     await user.click(dialog.getByRole('button', { name: 'Save draft' }))
     await screen.findByTestId('resource-row-entry-new-entry')
 
     dialog = await create('pool', 'new-pool')
     await user.type(dialog.getByLabelText('Endpoint URL'), 'https://models.example.test')
-    await user.type(dialog.getByLabelText('Credential name'), 'new-key')
+    await user.selectOptions(dialog.getByLabelText('Credential name'), 'new-key')
     await user.click(dialog.getByRole('button', { name: 'Save draft' }))
     await screen.findByTestId('resource-row-pool-new-pool')
 
     dialog = await create('route', 'new-route')
-    await user.type(dialog.getByLabelText('Entry name'), 'new-entry')
-    await user.type(dialog.getByLabelText('Backend pool name'), 'new-pool')
+    await user.selectOptions(dialog.getByLabelText('Entry name'), 'new-entry')
+    await user.selectOptions(dialog.getByLabelText('Backend pool name'), 'new-pool')
     await user.type(dialog.getByLabelText('Model name'), 'new-model')
     await user.click(dialog.getByRole('button', { name: 'Save draft' }))
     await screen.findByTestId('resource-row-route-new-route')
@@ -74,6 +80,8 @@ describe('Dashboard resource creation', () => {
     expect(state.entries['default/new-entry'].spec).toMatchObject({
       listener: 'data', releaseGroup: 'default', matchMode: 'by_model', protocol: { active: 'openai-chat@builtin' },
     })
+    expect(state.entries['default/new-entry'].spec.primaryAuth).toBeUndefined()
+    expect(JSON.parse(writes[1].body ?? '{}').authMode).toBe('trusted')
     expect(state.pools['default/new-pool'].spec).toMatchObject({
       credentialRef: 'new-key', staticEndpoints: [{ address: 'https://models.example.test', selectable: true }],
     })
@@ -82,10 +90,38 @@ describe('Dashboard resource creation', () => {
     })
   })
 
+  it('defaults new entries to namespace Caller API keys and still supports inline api-key auth', async () => {
+    const { user, create, state } = await setup()
+    let dialog = await create('entry', 'global-entry')
+    await user.clear(dialog.getByLabelText('Host'))
+    await user.type(dialog.getByLabelText('Host'), 'global.example.test')
+    await user.click(dialog.getByRole('button', { name: 'Save draft' }))
+    await screen.findByTestId('resource-row-entry-global-entry')
+    expect(state.entries['default/global-entry'].spec.primaryAuth).toEqual({
+      active: 'api-key@builtin',
+      config: { header: 'Authorization', useGlobalKeys: true },
+    })
+
+    dialog = await create('entry', 'keyed-entry')
+    await user.clear(dialog.getByLabelText('Host'))
+    await user.type(dialog.getByLabelText('Host'), 'keyed.example.test')
+    await user.selectOptions(dialog.getByLabelText('Caller authentication'), 'plugin')
+    await user.type(dialog.getByLabelText('Caller key'), 'caller-secret')
+    await user.type(dialog.getByLabelText('Caller identity'), 'alice')
+    await user.click(dialog.getByRole('button', { name: 'Save draft' }))
+    await screen.findByTestId('resource-row-entry-keyed-entry')
+    expect(state.entries['default/keyed-entry'].spec.primaryAuth).toEqual({
+      active: 'api-key@builtin',
+      config: { keys: { 'caller-secret': 'alice' } },
+    })
+    expect(screen.queryByDisplayValue('caller-secret')).not.toBeInTheDocument()
+  })
+
   it('does not overwrite a same-name resource and keeps the draft after Admin rejects it', async () => {
     const { user, create, state } = await setup()
     const original = state.entries['default/chat']
     const dialog = await create('entry', 'chat')
+    await user.clear(dialog.getByLabelText('Host'))
     await user.type(dialog.getByLabelText('Host'), 'changed.example.test')
     await user.selectOptions(dialog.getByLabelText('Caller authentication'), 'anonymous')
     await user.click(dialog.getByRole('button', { name: 'Save draft' }))
@@ -112,11 +148,9 @@ describe('Dashboard resource creation', () => {
     expect(await dialog.findByRole('alert')).toHaveTextContent(/without credentials/i)
     await user.click(dialog.getByRole('button', { name: 'Cancel' }))
     dialog = await create('route', 'bad-route')
-    await user.type(dialog.getByLabelText('Entry name'), 'chat')
-    await user.type(dialog.getByLabelText('Backend pool name'), 'other/pool')
-    await user.type(dialog.getByLabelText('Model name'), 'new-model')
-    await user.click(dialog.getByRole('button', { name: 'Save draft' }))
-    expect(await dialog.findByRole('alert')).toHaveTextContent(/same namespace/i)
+    expect(dialog.getByRole('option', { name: 'chat' })).toBeInTheDocument()
+    expect(dialog.getByRole('option', { name: 'gpu-pool' })).toBeInTheDocument()
+    expect(dialog.queryByRole('option', { name: 'other/pool' })).not.toBeInTheDocument()
     expect(requests.some(({ method }) => method === 'PUT')).toBe(false)
   })
 

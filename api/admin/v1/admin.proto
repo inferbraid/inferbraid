@@ -42,11 +42,26 @@ service Releases {
   rpc Revoke(RevocationRequest) returns (Revocation);
 }
 
+// CallerKeys is the public contract for the caller-key REST API.
+// REST paths are /admin/v1/namespaces/{ns}/caller-keys and
+// /admin/v1/namespaces/{ns}/caller-keys/{name}. Secret material is returned
+// only by PutCallerKey when the server generates or accepts a new secret.
+service CallerKeys {
+  rpc ListCallerKeys(ListCallerKeysRequest) returns (ListCallerKeysResponse);
+  rpc PutCallerKey(PutCallerKeyRequest) returns (CallerKeyWriteResponse);
+  rpc GetCallerKey(GetCallerKeyRequest) returns (CallerKey);
+  rpc DeleteCallerKey(DeleteCallerKeyRequest) returns (google.protobuf.Empty);
+}
+
+// Discovery REST paths live under /admin/v1/namespaces/{ns}/discovery/bindings.
+// ClaimObservation is POST .../observations. AcknowledgeObservation is
+// POST .../observations/ack.
 service Discovery {
   rpc ListBindings(ListBindingsRequest) returns (ListBindingsResponse);
   rpc SetWriter(SetWriterRequest) returns (DiscoveryBinding);
   rpc ReplaceEndpoints(ReplaceEndpointsRequest) returns (EndpointInventory);
   rpc ClaimObservation(ClaimObservationRequest) returns (ObservationClaim);
+  rpc AcknowledgeObservation(AcknowledgeObservationRequest) returns (EndpointInventory);
 }
 
 service Operations {
@@ -67,6 +82,10 @@ message ResourceMeta {
   Source source = 5;
 }
 
+// Source is server-recorded. REST ignores source in the JSON body.
+// kind=admin uses the authenticated subject as external_id.
+// kind=crd is recorded from X-InferBraid-Source-Kind,
+// X-InferBraid-Source-External-Id and X-InferBraid-Source-Generation.
 message Source {
   string kind = 1;
   string external_id = 2;
@@ -285,6 +304,61 @@ message ReplaceEndpointsRequest { string namespace = 1; string binding_id = 2; s
 message EndpointInventory { string binding_id = 1; string writer_generation = 2; string inventory_version = 3; repeated Endpoint endpoints = 4; }
 message ClaimObservationRequest { string namespace = 1; string binding_id = 2; string pool_uid = 3; string writer_generation = 4; string request_id = 5; }
 message ObservationClaim { string round_id = 1; repeated string refresh_ids = 2; string current_version = 3; }
+message AcknowledgeObservationRequest {
+  string namespace = 1;
+  string binding_id = 2;
+  string pool_uid = 3;
+  string writer_generation = 4;
+  string inventory_version = 5;
+  string round_id = 6;
+  string inventory_digest = 7;
+  bool full_inventory = 8;
+  repeated Endpoint endpoints = 9;
+}
+
+message ListCallerKeysRequest { string namespace = 1; }
+message ListCallerKeysResponse { repeated CallerKey items = 1; }
+message GetCallerKeyRequest { string namespace = 1; string name = 2; }
+message DeleteCallerKeyRequest { string namespace = 1; string name = 2; string if_match = 3; }
+message PutCallerKeyRequest {
+  string namespace = 1;
+  string name = 2;
+  string if_match = 3;
+  CallerKeyWrite spec = 4;
+}
+message CallerKey {
+  ResourceMeta meta = 1;
+  CallerKeySpec spec = 2;
+}
+message CallerKeySpec {
+  string subject = 1;
+  map<string, string> attrs = 2;
+  // allowed_models_set distinguishes a JSON null (unrestricted) from an empty list.
+  repeated string allowed_models = 3;
+  bool allowed_models_set = 4;
+  repeated string allowed_entries = 5;
+  string key_prefix = 6;
+  bool enabled = 7;
+  string expires_at = 8;
+  string description = 9;
+}
+message CallerKeyWrite {
+  string subject = 1;
+  map<string, string> attrs = 2;
+  repeated string allowed_models = 3;
+  bool allowed_models_set = 4;
+  repeated string allowed_entries = 5;
+  bool enabled = 6;
+  bool enabled_set = 7;
+  string expires_at = 8;
+  string description = 9;
+  string secret = 10;
+  bool rotate = 11;
+}
+message CallerKeyWriteResponse {
+  CallerKey caller_key = 1;
+  string secret = 2;
+}
 
 message WithdrawalRequest {
   string request_id = 1;

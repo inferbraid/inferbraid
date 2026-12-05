@@ -2,6 +2,8 @@ import type {
   APIError,
   BackendPool,
   BackendPoolSpec,
+  CallerKey,
+  CallerKeyWrite,
   Credential,
   Entry,
   ExplainResponse,
@@ -26,6 +28,7 @@ export interface FixtureState {
   routes: Record<string, ModelRoute>
   pools: Record<string, BackendPool>
   credentials: Record<string, Credential>
+  callerKeys?: Record<string, CallerKey>
   releases: Record<string, Release>
   status: Status
   snapshot: Snapshot
@@ -103,6 +106,7 @@ export function createDefaultFixtureState(): FixtureState {
     },
     pools: { 'default/gpu-pool': crdPool },
     credentials: { 'default/upstream-key': credential },
+    callerKeys: {},
     releases: {
       'rel-warming': {
         id: 'rel-warming',
@@ -215,6 +219,18 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
     if (path === '/admin/v1/status' && method === 'GET') {
       return jsonResponse(200, state.status)
     }
+    if (path === '/admin/v1/plugins' && method === 'GET') {
+      return jsonResponse(200, {
+        plugins: [
+          { name: 'api-key', version: 'builtin', category: 'auth', runtime: 'builtin', key: 'api-key@builtin', stages: ['Authenticate'], publishable: true, state: 'executable' },
+          { name: 'openai-chat', version: 'builtin', category: 'protocol', runtime: 'builtin', key: 'openai-chat@builtin', stages: ['Decode', 'EncodeUpstream'], publishable: true, state: 'executable' },
+          { name: 'weighted', version: 'builtin', category: 'l1', runtime: 'builtin', key: 'weighted@builtin', stages: ['Select'], publishable: true, state: 'executable' },
+          { name: 'healthy', version: 'builtin', category: 'l2', runtime: 'builtin', key: 'healthy@builtin', stages: ['Filter'], publishable: true, state: 'executable' },
+          { name: 'access-log', version: 'builtin', category: 'observer', runtime: 'builtin', key: 'access-log@builtin', stages: ['ConsumeEvents'], publishable: true, state: 'executable' },
+          { name: 'jwt', version: 'builtin', category: 'auth', runtime: 'builtin', key: 'jwt@builtin', stages: ['Authenticate'], publishable: false, state: 'registered', note: 'auth extension deferred until request-path verification' },
+        ],
+      })
+    }
     if (path === '/admin/v1/snapshot' && method === 'GET') {
       return jsonResponse(200, {
         ...state.snapshot,
@@ -223,9 +239,73 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
           routes: Object.values(state.routes),
           pools: Object.values(state.pools),
           credentials: Object.values(state.credentials),
+          callerKeys: Object.values(state.callerKeys ?? {}),
           plugins: [],
         },
       })
+    }
+
+    const callerKeyListMatch = path.match(/^\/admin\/v1\/namespaces\/([^/]+)\/caller-keys$/)
+    if (callerKeyListMatch && method === 'GET') {
+      const ns = decodeURIComponent(callerKeyListMatch[1])
+      const items = Object.values(state.callerKeys ?? {}).filter((item) => item.meta.namespace === ns)
+      return jsonResponse(200, { items })
+    }
+
+    const callerKeyMatch = path.match(/^\/admin\/v1\/namespaces\/([^/]+)\/caller-keys\/([^/]+)$/)
+    if (callerKeyMatch) {
+      const ns = decodeURIComponent(callerKeyMatch[1])
+      const name = decodeURIComponent(callerKeyMatch[2])
+      const k = key(ns, name)
+      state.callerKeys ??= {}
+      if (method === 'GET') {
+        const item = state.callerKeys[k]
+        return item ? jsonResponse(200, item) : errorResponse(404, ErrorCodes.NotFound, `caller key ${k} not found`)
+      }
+      if (method === 'PUT') {
+        const existing = state.callerKeys[k]
+        if (!existing && ifMatch) {
+          return errorResponse(412, ErrorCodes.PreconditionMismatch, 'If-Match does not match')
+        }
+        if (existing && (!ifMatch || existing.meta.revision !== ifMatch)) {
+          return errorResponse(412, ErrorCodes.PreconditionMismatch, 'If-Match does not match')
+        }
+        const write = JSON.parse(String(init?.body ?? '{}')) as CallerKeyWrite
+        const resolvedSubject = write.subject?.trim() || name
+        const needSecret = !existing || Boolean(write.rotate) || Boolean(write.secret?.trim())
+        const secret = needSecret ? (write.secret?.trim() || `ib-key-fixture-${name}-${Date.now()}`) : undefined
+        const nextRev = existing ? String(Number(existing.meta.revision) + 1 || 2) : '1'
+        const saved: CallerKey = {
+          meta: {
+            namespace: ns,
+            name,
+            uid: existing?.meta.uid ?? `ck-${name}`,
+            revision: nextRev,
+            source: { kind: 'admin', externalId: 'test-user' },
+          },
+          spec: {
+            subject: resolvedSubject,
+            attrs: write.attrs,
+            allowedModels: write.allowedModels,
+            allowedEntries: write.allowedEntries,
+            keyPrefix: secret ? `${secret.slice(0, 12)}…` : (existing?.spec.keyPrefix ?? 'ib-key-fixt…'),
+            enabled: write.enabled ?? existing?.spec.enabled ?? true,
+            expiresAt: write.expiresAt || undefined,
+            description: write.description?.trim() || undefined,
+          },
+        }
+        state.callerKeys[k] = saved
+        return jsonResponse(200, { ...saved, ...(secret ? { secret } : {}) })
+      }
+      if (method === 'DELETE') {
+        const existing = state.callerKeys[k]
+        if (!existing) return errorResponse(404, ErrorCodes.NotFound, `caller key ${k} not found`)
+        if (!ifMatch || existing.meta.revision !== ifMatch) {
+          return errorResponse(412, ErrorCodes.PreconditionMismatch, 'If-Match does not match')
+        }
+        delete state.callerKeys[k]
+        return new Response(null, { status: 204 })
+      }
     }
     if (path === '/admin/v1/diagnostics/explain' && method === 'POST') {
       return jsonResponse(200, state.explainStub)
@@ -284,7 +364,9 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
         const existing = state.entries[k]
         const conflict = writePrecondition(existing, ifMatch)
         if (conflict) return conflict
-        const body = JSON.parse(String(init?.body ?? '{}'))
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        const authMode = body.authMode === 'public' || body.authMode === 'trusted' ? body.authMode : undefined
+        const { authMode: _ignored, ...specFields } = body
         const next: Entry = {
           meta: {
             namespace: ns,
@@ -293,7 +375,8 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
             revision: existing ? bumpRevision(existing.meta.revision) : 'rev-1',
             source: existing?.meta.source ?? { kind: 'api' },
           },
-          spec: body,
+          spec: specFields as unknown as Entry['spec'],
+          ...(authMode ? { authMode } : {}),
         }
         state.entries[k] = next
         return jsonResponse(200, next)
@@ -307,24 +390,37 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
     }
 
     const routeMatch = path.match(/^\/admin\/v1\/namespaces\/([^/]+)\/entries\/([^/]+)\/routes\/([^/]+)$/)
-    if (routeMatch && method === 'PUT') {
+    if (routeMatch) {
       const ns = decodeURIComponent(routeMatch[1])
       const entryId = decodeURIComponent(routeMatch[2])
       const name = decodeURIComponent(routeMatch[3])
       const k = key(ns, name)
-      const existing = state.routes[k]
-      const conflict = writePrecondition(existing, ifMatch)
-      if (conflict) return conflict
-      const next: ModelRoute = {
-        meta: {
-          namespace: ns, name, revision: existing ? bumpRevision(existing.meta.revision) : 'rev-1',
-          source: { kind: 'api' },
-        },
-        entryId,
-        spec: JSON.parse(String(init?.body)) as ModelRouteSpec,
+      if (method === 'GET') {
+        const route = state.routes[k]
+        if (!route) return errorResponse(404, ErrorCodes.NotFound, 'route not found')
+        return jsonResponse(200, route)
       }
-      state.routes[k] = next
-      return jsonResponse(200, next)
+      if (method === 'PUT') {
+        const existing = state.routes[k]
+        const conflict = writePrecondition(existing, ifMatch)
+        if (conflict) return conflict
+        const next: ModelRoute = {
+          meta: {
+            namespace: ns, name, revision: existing ? bumpRevision(existing.meta.revision) : 'rev-1',
+            source: { kind: 'api' },
+          },
+          entryId,
+          spec: JSON.parse(String(init?.body)) as ModelRouteSpec,
+        }
+        state.routes[k] = next
+        return jsonResponse(200, next)
+      }
+      if (method === 'DELETE') {
+        const existing = state.routes[k]
+        if (!existing) return errorResponse(404, ErrorCodes.NotFound, 'route not found')
+        delete state.routes[k]
+        return new Response(null, { status: 204 })
+      }
     }
 
     const poolMatch = path.match(/^\/admin\/v1\/namespaces\/([^/]+)\/pools\/([^/]+)$/)

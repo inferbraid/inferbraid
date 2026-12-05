@@ -109,6 +109,14 @@ func TestJWTEmptyModelsClaim(t *testing.T) {
 	}
 }
 
+func TestCallerAuthFieldsIncludesConfiguredHeaderAndCookie(t *testing.T) {
+	t.Parallel()
+	fields := jwtauth.CallerAuthFields([]byte(`{"header":"X-JWT"}`))
+	if len(fields) != 2 || fields[0] != "X-JWT" || fields[1] != "Cookie" {
+		t.Fatalf("fields = %#v", fields)
+	}
+}
+
 func signHS256(t *testing.T, secret string, claims map[string]any) string {
 	t.Helper()
 	header, _ := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT"})

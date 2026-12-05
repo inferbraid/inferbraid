@@ -1,8 +1,10 @@
-import type { BackendPoolSpec, CredentialWrite, EntrySpec, ModelRouteSpec } from '../api/types'
-import { validateEntrySpec } from './validation'
+import type { BackendPoolSpec, CredentialWrite, Endpoint, EntryWrite, ModelRouteSpec, StagePipeline } from '../api/types'
+import { primaryAuthFromForm } from './authConfig'
+import { buildL1Pipeline, buildObserverMounts, l2PresetById } from './catalog'
+import { validateBackendPoolSpec, validateEntrySpec } from './validation'
 
 type ResourceConfig =
-  | { kind: 'entry'; spec: EntrySpec }
+  | { kind: 'entry'; spec: EntryWrite }
   | { kind: 'pool'; spec: BackendPoolSpec }
   | { kind: 'route'; entryId: string; spec: ModelRouteSpec }
   | { kind: 'credential'; write: CredentialWrite }
@@ -12,11 +14,6 @@ export type NewResourceKind = NewResource['kind']
 
 export function readResourceDraft(kind: NewResourceKind, fields: FormData): NewResource {
   const field = (name: string) => String(fields.get(name) ?? '').trim()
-  const required = (name: string, label: string) => {
-    const value = field(name)
-    if (!value) throw new Error(`${label} is required.`)
-    return value
-  }
   const namespace = field('namespace')
   const name = field('name')
   if (!isSegment(namespace) || !isSegment(name)) {
@@ -26,20 +23,20 @@ export function readResourceDraft(kind: NewResourceKind, fields: FormData): NewR
 
   switch (kind) {
     case 'entry': {
-      const auth = field('callerAuth')
-      if (auth !== 'anonymous' && auth !== 'plugin') {
-        throw new Error('Choose how callers authenticate before saving the entry.')
-      }
-      const plugin = field('authPlugin')
-      if (auth === 'plugin' && !plugin) throw new Error('Authentication plugin is required.')
-      const spec: EntrySpec = {
-        releaseGroup: field('releaseGroup'),
-        listener: field('listener'),
+      const auth = primaryAuthFromForm(fields)
+      if (auth.error) throw new Error(auth.error)
+      const observers = fields.getAll('observer').map((value) => String(value).trim()).filter(Boolean)
+      const spec: EntryWrite = {
+        releaseGroup: field('releaseGroup') || 'default',
+        // Current Core data-plane HTTP front is the logical listener "data".
+        listener: field('listener') || 'data',
         host: field('host'),
-        pathPrefix: field('pathPrefix'),
-        matchMode: field('matchMode'),
-        protocol: { active: field('protocol') },
-        ...(auth === 'plugin' ? { primaryAuth: { active: plugin } } : {}),
+        pathPrefix: field('pathPrefix') || '/',
+        matchMode: field('matchMode') || 'by_model',
+        protocol: { active: field('protocol') || 'openai-chat@builtin' },
+        authMode: auth.authMode,
+        ...(auth.mount ? { primaryAuth: auth.mount } : {}),
+        ...(observers.length ? { observerPlugins: buildObserverMounts(observers) } : {}),
       }
       const invalid = validateEntrySpec(spec)[0]
       if (invalid) throw new Error(invalid.message)
@@ -47,36 +44,30 @@ export function readResourceDraft(kind: NewResourceKind, fields: FormData): NewR
     }
     case 'pool': {
       const address = field('endpoint')
-      if (!/^https?:\/\/[^/\\]/iu.test(address) || address.includes('\\')) {
-        throw new Error('Enter an absolute HTTP or HTTPS endpoint URL.')
-      }
-      let endpoint: URL
-      try {
-        endpoint = new URL(address)
-      } catch {
-        throw new Error('Enter a valid HTTP or HTTPS endpoint URL.')
-      }
-      if (!['http:', 'https:'].includes(endpoint.protocol) || !endpoint.hostname ||
-          endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
-        throw new Error('Use an HTTP or HTTPS endpoint URL without credentials, a query, or a fragment.')
-      }
       const credentialRef = field('credentialRef')
       if (credentialRef && !isSegment(credentialRef)) {
         throw new Error('Enter a credential name in the same namespace.')
       }
-      return {
-        kind, ...identity,
-        spec: {
-          kind: field('poolKind'),
-          protocol: { active: required('protocol', 'Protocol plugin') },
-          upstreamModel: field('upstreamModel') || undefined,
-          upstreamAuth: credentialRef ? 'credential' : 'none',
-          credentialRef: credentialRef || undefined,
-          capabilities: { operation: required('operation', 'Operation ID'), ...(fields.has('streaming') ? { streaming: 'true' } : {}) },
-          staticEndpoints: [{ id: 'primary', generation: '1', address, selectable: true }],
-          l2Pipeline: {},
+      const kindValue = field('poolKind') || 'self_hosted'
+      const l2Pipeline = kindValue === 'self_hosted'
+        ? readL2Pipeline(fields.get('l2Pipeline'), field('l2Preset') || 'baseline')
+        : {}
+      const spec: BackendPoolSpec = {
+        kind: kindValue,
+        protocol: { active: field('protocol') || 'openai-chat@builtin' },
+        upstreamModel: field('upstreamModel') || undefined,
+        upstreamAuth: credentialRef ? 'credential' : 'none',
+        credentialRef: credentialRef || undefined,
+        capabilities: {
+          operation: field('operation') || 'openai.chat',
+          ...(fields.has('streaming') ? { streaming: 'true' } : {}),
         },
+        staticEndpoints: [{ id: newEndpointID(), generation: '1', address, selectable: true }],
+        l2Pipeline,
       }
+      const invalid = validateBackendPoolSpec(spec)[0]
+      if (invalid) throw new Error(`${invalid.field}: ${invalid.message}`)
+      return { kind, ...identity, spec }
     }
     case 'route': {
       const entryId = field('entry')
@@ -87,14 +78,18 @@ export function readResourceDraft(kind: NewResourceKind, fields: FormData): NewR
       const model = field('model')
       const routeKey = field('routeKey')
       if (!model && !routeKey) throw new Error('Enter a model name or an explicit route key.')
+      const targets = [{ pool, weight: 100 }]
+      const maxAttempts = Number(field('failoverMaxAttempts') || '2')
       return {
         kind, ...identity, entryId,
         spec: {
           model: model || undefined,
           routeKey: routeKey || undefined,
-          operationId: required('operation', 'Operation ID'),
-          targets: [{ pool, weight: 100 }],
-          l1Pipeline: {},
+          operationId: field('operation') || 'openai.chat',
+          targets,
+          l1Pipeline: buildL1Pipeline(field('l1Preset') || 'weights', targets, {
+            maxAttempts: Number.isFinite(maxAttempts) && maxAttempts >= 1 ? maxAttempts : 2,
+          }),
         },
       }
     }
@@ -104,6 +99,33 @@ export function readResourceDraft(kind: NewResourceKind, fields: FormData): NewR
       return { kind, ...identity, write: { material } }
     }
   }
+}
+
+/** Endpoint IDs are stable identities, never derived from list position. */
+export function newEndpointID(existing: Endpoint[] = []): string {
+  const used = new Set(existing.map((item) => item.id))
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const bytes = crypto.getRandomValues(new Uint8Array(6))
+    const id = `ep-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+    if (!used.has(id)) return id
+  }
+  return `ep-${Date.now().toString(16)}-${used.size}`
+}
+
+function clonePipeline(pipeline?: StagePipeline): StagePipeline {
+  return pipeline ? JSON.parse(JSON.stringify(pipeline)) as StagePipeline : {}
+}
+
+function readL2Pipeline(raw: FormDataEntryValue | null, presetId: string): StagePipeline {
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw) as StagePipeline
+      if (parsed && typeof parsed === 'object') return clonePipeline(parsed)
+    } catch {
+      // fall through to preset
+    }
+  }
+  return clonePipeline(l2PresetById(presetId)?.pipeline)
 }
 
 function isSegment(value: string): boolean {

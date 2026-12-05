@@ -19,6 +19,7 @@ const resources = {
       spec: {
         targets: [{ pool: 'default/backend', weight: 100 }],
         l1Pipeline: {
+          match: [{ active: 'route-match@v2' }],
           filter: [{ active: 'route-filter@v1' }],
           score: [{ active: 'unused-stage@v1' }],
         },
@@ -31,7 +32,17 @@ const resources = {
     },
   ],
   pools: [
-    { meta: meta('default', 'backend'), spec: { credentialRef: 'default/api-key' } },
+    {
+      meta: meta('default', 'backend'),
+      spec: {
+        kind: 'self_hosted',
+        credentialRef: 'default/api-key',
+        l2Pipeline: {
+          filter: [{ active: 'endpoint-filter@v2' }],
+          score: [{ active: 'least-request@builtin' }, { active: 'endpoint-score@v1' }],
+        },
+      },
+    },
     { meta: meta('other', 'backend'), spec: { credentialRef: 'other/api-key' } },
     { meta: meta('default', 'unused'), spec: { credentialRef: 'unused' } },
   ],
@@ -44,7 +55,12 @@ const resources = {
     { meta: meta('default', 'protocol'), spec: { version: 'v2' } },
     { meta: meta('other', 'protocol'), spec: { version: 'v2' } },
     { meta: meta('default', 'protocol'), spec: { version: 'v3' } },
+    { meta: meta('default', 'route-match'), spec: { version: 'v2' } },
     { meta: meta('default', 'route-filter'), spec: { version: 'v1' } },
+    { meta: meta('default', 'endpoint-filter'), spec: { version: 'v2' } },
+    { meta: meta('default', 'endpoint-score'), spec: { version: 'v1' } },
+    { meta: meta('default', 'endpoint-score'), spec: { version: 'v2' } },
+    { meta: meta('default', 'least-request'), spec: { version: 'builtin' } },
     { meta: meta('default', 'unused-stage'), spec: { version: 'v1' } },
   ],
 }
@@ -89,11 +105,17 @@ async function openPublish() {
   return user
 }
 
+async function showAdvanced(user: Awaited<ReturnType<typeof openPublish>>) {
+  const details = screen.getByText('Advanced identifiers').closest('details')
+  if (!details?.open) await user.click(screen.getByText('Advanced identifiers'))
+}
+
 describe('Dashboard release requests against Admin response shapes', () => {
   it('uses the selected group and sends only its routes and referenced declarations to preview and publish', async () => {
     const requests = setup(() => ({ releaseGroups: [blue, green] }))
     const user = await openPublish()
     await user.selectOptions(screen.getByLabelText('Release group'), 'blue')
+    await showAdvanced(user)
     expect(screen.getByLabelText('Base revision')).toHaveValue('')
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     await screen.findByRole('heading', { name: 'Preview diff' })
@@ -106,7 +128,10 @@ describe('Dashboard release requests against Admin response shapes', () => {
       { namespace: 'default', kind: 'pool', name: 'backend', revision: 'rev-backend' },
       { namespace: 'default', kind: 'credential', name: 'api-key', revision: 'rev-api-key' },
       { namespace: 'default', kind: 'plugin', name: 'protocol@v2', revision: 'rev-protocol' },
+      { namespace: 'default', kind: 'plugin', name: 'route-match@v2', revision: 'rev-route-match' },
       { namespace: 'default', kind: 'plugin', name: 'route-filter@v1', revision: 'rev-route-filter' },
+      { namespace: 'default', kind: 'plugin', name: 'endpoint-filter@v2', revision: 'rev-endpoint-filter' },
+      { namespace: 'default', kind: 'plugin', name: 'endpoint-score@v1', revision: 'rev-endpoint-score' },
     ]
     expect(requests[0]).toMatchObject({
       releaseGroup: 'blue', baseRevision: '', selections: expect.arrayContaining(selections),
@@ -123,31 +148,41 @@ describe('Dashboard release requests against Admin response shapes', () => {
     }))
     const user = await openPublish()
     await user.selectOptions(screen.getByLabelText('Release group'), 'green')
+    await showAdvanced(user)
     expect(screen.getByLabelText('Base revision')).toHaveValue('actual-green-base')
     fireEvent.change(screen.getByLabelText('Base revision'), { target: { value: 'explicit-base' } })
     fireEvent.change(screen.getByLabelText('Request ID'), { target: { value: 'explicit-id' } })
     desiredRevision = 'new-base'
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await screen.findByRole('heading', { name: 'Preview diff' })
     await user.click(screen.getByTestId('publish-button'))
     await screen.findByTestId('publish-message')
-    expect(requests).toEqual([expect.objectContaining({
-      releaseGroup: 'green', baseRevision: 'explicit-base', requestId: 'explicit-id',
-    })])
+    expect(requests).toEqual([
+      expect.objectContaining({ releaseGroup: 'green', baseRevision: 'explicit-base' }),
+      expect.objectContaining({ releaseGroup: 'green', baseRevision: 'explicit-base', requestId: 'explicit-id' }),
+    ])
+    expect(requests[0].selections).toEqual(requests[1].selections)
     expect(screen.getByLabelText('Request ID')).toHaveValue('explicit-id')
     expect(screen.getByLabelText('Base revision')).toHaveValue('explicit-base')
     await user.click(screen.getByRole('button', { name: 'Use current revision' }))
     expect(screen.getByLabelText('Base revision')).toHaveValue('new-base')
+    expect(screen.getByTestId('publish-button')).toBeDisabled()
   })
 
   it('reuses the generated request ID and base on retry before generating a new ID', async () => {
     const requests = setup(() => ({ releaseGroups: [green] }), [503, 202])
     const user = await openPublish()
+    await showAdvanced(user)
     const id = (screen.getByLabelText('Request ID') as HTMLInputElement).value
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await screen.findByRole('heading', { name: 'Preview diff' })
     await user.click(screen.getByTestId('publish-button'))
     expect(await screen.findByTestId('publish-message')).toHaveTextContent('Please retry')
     expect(screen.getByLabelText('Request ID')).toHaveValue(id)
     await user.click(screen.getByTestId('publish-button'))
     expect(await screen.findByTestId('publish-message')).toHaveTextContent(/publish accepted/i)
-    expect(requests[1]).toEqual(requests[0])
+    // preview + failed publish + retry publish
+    expect(requests[1]).toEqual(requests[2])
     expect(requests[1].requestId).toBe(id)
     expect(screen.getByLabelText('Request ID')).not.toHaveValue(id)
   })
@@ -156,6 +191,7 @@ describe('Dashboard release requests against Admin response shapes', () => {
     const requests = setup(() => ({ releaseGroup: 'green', committedRevision: 'legacy-base', converged: true }))
     const user = await openPublish()
     expect(screen.getByLabelText('Release group')).toHaveValue('green')
+    await showAdvanced(user)
     expect(screen.getByLabelText('Base revision')).toHaveValue('legacy-base')
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     await waitFor(() => expect(requests[0]).toMatchObject({ releaseGroup: 'green', baseRevision: 'legacy-base' }))
@@ -169,10 +205,11 @@ describe('Dashboard release requests against Admin response shapes', () => {
     expect(requests).toHaveLength(0)
   })
 
-  it('does not use declarations from a different group to build an empty or unrelated release', async () => {
+  it('requires preview before publish and does not invent an unrelated group selection', async () => {
     const requests = setup(() => ({ releaseGroups: [{ ...blue, releaseGroup: 'absent' }] }))
     const user = await openPublish()
-    await user.click(screen.getByTestId('publish-button'))
+    expect(screen.getByTestId('publish-button')).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(await screen.findByTestId('publish-message')).toHaveTextContent(/no entries/i)
     expect(requests).toHaveLength(0)
   })

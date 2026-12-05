@@ -58,6 +58,56 @@ func TestPutEntryUsesAdminContractAndBearerIdentity(t *testing.T) {
 	}
 }
 
+func TestDiscoveryClientUsesAuthoritativeAdminPaths(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/v1/namespaces/default/discovery/bindings":
+			if r.URL.Query().Get("poolUid") != "pool-1" {
+				t.Errorf("poolUid = %q", r.URL.Query().Get("poolUid"))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bindings": []adminv1.DiscoveryBinding{{Namespace: "default", PoolUID: "pool-1", BindingID: "binding-1"}},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/admin/v1/namespaces/default/discovery/bindings/binding-1/writer":
+			_ = json.NewEncoder(w).Encode(adminv1.DiscoveryBinding{WriterGeneration: "1"})
+		case r.Method == http.MethodPut && r.URL.Path == "/admin/v1/namespaces/default/discovery/bindings/binding-1/endpoints":
+			_ = json.NewEncoder(w).Encode(adminv1.EndpointInventory{InventoryVersion: "2"})
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/v1/namespaces/default/discovery/bindings/binding-1/observations":
+			_ = json.NewEncoder(w).Encode(adminv1.ObservationClaim{RoundID: "round-1"})
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/v1/namespaces/default/discovery/bindings/binding-1/observations/ack":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"inventory": adminv1.EndpointInventory{InventoryVersion: "3"},
+			})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client, err := adminclient.New(adminclient.Config{Endpoint: server.URL, BearerToken: "operator-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	bindings, err := client.Discovery().ListDiscoveryBindings(ctx, "default", "pool-1", "")
+	if err != nil || len(bindings) != 1 {
+		t.Fatalf("ListDiscoveryBindings = %#v, %v", bindings, err)
+	}
+	if _, err := client.Discovery().SetDiscoveryWriter(ctx, "default", "binding-1", adminv1.SetWriterRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Discovery().ReplaceEndpoints(ctx, "default", "binding-1", adminv1.ReplaceEndpointsRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Discovery().ClaimObservation(ctx, "default", "binding-1", adminv1.ClaimObservationRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	inventory, err := client.Discovery().AcknowledgeObservation(ctx, "default", "binding-1", adminclient.ObservationResult{})
+	if err != nil || inventory.InventoryVersion != "3" {
+		t.Fatalf("AcknowledgeObservation = %#v, %v", inventory, err)
+	}
+}
+
 func TestClientReturnsStructuredAdminError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusPreconditionFailed)

@@ -1,6 +1,9 @@
 package meta
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 // UsageAvailability distinguishes an upstream-reported value from absence and
 // from operations where token accounting does not apply.
@@ -21,6 +24,64 @@ type Usage struct {
 	OutputTokens *int64            `json:"outputTokens,omitempty"`
 	TotalTokens  *int64            `json:"totalTokens,omitempty"`
 	Semantics    string            `json:"semantics,omitempty"` // cumulative or incremental
+}
+
+// ParseOpenAIChatUsage extracts upstream-reported token counts from a complete
+// OpenAI Chat JSON response or from the data frames of an SSE response. It
+// never estimates counts. Explicit zero values remain non-nil pointers; a
+// partial set is reported as UsagePartial and no usage object as UsageMissing.
+func ParseOpenAIChatUsage(payload []byte, stream bool) (Usage, bool) {
+	if len(bytes.TrimSpace(payload)) == 0 {
+		return Usage{Availability: UsageMissing}, false
+	}
+	objects := make([][]byte, 0, 2)
+	if stream {
+		for line := range bytes.SplitSeq(payload, []byte{'\n'}) {
+			line = bytes.TrimSpace(line)
+			if !bytes.HasPrefix(line, []byte("data:")) {
+				continue
+			}
+			data := bytes.TrimSpace(line[len("data:"):])
+			if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
+				continue
+			}
+			objects = append(objects, data)
+		}
+	} else {
+		objects = append(objects, payload)
+	}
+	empty := Usage{Availability: UsageMissing}
+	for _, object := range objects {
+		var envelope struct {
+			Usage json.RawMessage `json:"usage"`
+		}
+		if err := json.Unmarshal(object, &envelope); err != nil || len(envelope.Usage) == 0 {
+			continue
+		}
+		var counts struct {
+			Input  *int64 `json:"prompt_tokens"`
+			Output *int64 `json:"completion_tokens"`
+			Total  *int64 `json:"total_tokens"`
+		}
+		if err := json.Unmarshal(envelope.Usage, &counts); err != nil {
+			continue
+		}
+		if counts.Input == nil && counts.Output == nil && counts.Total == nil {
+			continue
+		}
+		availability := UsagePartial
+		if counts.Input != nil && counts.Output != nil && counts.Total != nil {
+			availability = UsageReported
+		}
+		return Usage{
+			Availability: availability,
+			InputTokens:  counts.Input,
+			OutputTokens: counts.Output,
+			TotalTokens:  counts.Total,
+			Semantics:    "cumulative",
+		}, true
+	}
+	return empty, false
 }
 
 // ChatRequest is the minimal chat.v1 operation-family request.

@@ -15,25 +15,31 @@ const (
 	SchemaVersion = "plan/v1"
 	// DigestAlgorithm is the only digest encoding accepted by this version.
 	DigestAlgorithm = "sha256"
+	// FailurePolicyFailClosed is the default stage policy. Optional stages may
+	// add a skip fallback only after the runtime enforces the semantics.
+	FailurePolicyFailClosed = "fail_closed"
+	// PluginContractVersion is the compiler/plugin config contract watermark.
+	PluginContractVersion = "plugin/v1"
 )
 
 // Plan is the compiled immutable execution plan delivered to data planes.
 // It contains resolved identities only. Declarations, runtime health, dynamic
 // endpoint inventory, release IDs, wall-clock values, and secrets are excluded.
 type Plan struct {
-	SchemaVersion        string                    `json:"schemaVersion"`
-	ReleaseGroup         string                    `json:"releaseGroup"`
-	Revision             string                    `json:"revision"`
-	Digest               string                    `json:"digest"`
-	SelectedDeclarations []ResourceVersion         `json:"selectedDeclarations"`
-	EntryMatches         []EntryMatch              `json:"entryMatches"`
-	AuthorizedRoutes     []AuthorizedRoute         `json:"authorizedRoutes"`
-	Pools                []BackendPool             `json:"pools"`
-	DiscoveryBindings    []DiscoveryBinding        `json:"discoveryBindings"`
-	Stages               []Stage                   `json:"stages"`
-	PluginVersions       []PinnedPluginVersion     `json:"pluginVersions"`
-	CredentialVersions   []PinnedCredentialVersion `json:"credentialVersions"`
-	RequiredCapabilities []CapabilityRequirement   `json:"requiredCapabilities"`
+	SchemaVersion         string                    `json:"schemaVersion"`
+	PluginContractVersion string                    `json:"pluginContractVersion,omitempty"`
+	ReleaseGroup          string                    `json:"releaseGroup"`
+	Revision              string                    `json:"revision"`
+	Digest                string                    `json:"digest"`
+	SelectedDeclarations  []ResourceVersion         `json:"selectedDeclarations"`
+	EntryMatches          []EntryMatch              `json:"entryMatches"`
+	AuthorizedRoutes      []AuthorizedRoute         `json:"authorizedRoutes"`
+	Pools                 []BackendPool             `json:"pools"`
+	DiscoveryBindings     []DiscoveryBinding        `json:"discoveryBindings"`
+	Stages                []Stage                   `json:"stages"`
+	PluginVersions        []PinnedPluginVersion     `json:"pluginVersions"`
+	CredentialVersions    []PinnedCredentialVersion `json:"credentialVersions"`
+	RequiredCapabilities  []CapabilityRequirement   `json:"requiredCapabilities"`
 
 	// Capabilities and Bindings are retained for early hand-written clients.
 	// New consumers use RequiredCapabilities and DiscoveryBindings.
@@ -43,19 +49,35 @@ type Plan struct {
 
 // Stage describes one compiled pipeline mount.
 type Stage struct {
-	MountID       string          `json:"mountId"`
-	Scope         string          `json:"scope"`
-	Category      string          `json:"category"`
-	Stage         string          `json:"stage"`
-	PluginName    string          `json:"pluginName"`
-	PluginVersion string          `json:"pluginVersion"`
-	Carrier       string          `json:"carrier"`
-	Config        json.RawMessage `json:"config,omitempty"`
+	MountID               string          `json:"mountId"`
+	Scope                 string          `json:"scope"`
+	Namespace             string          `json:"namespace,omitempty"`
+	Category              string          `json:"category"`
+	Stage                 string          `json:"stage"`
+	PluginName            string          `json:"pluginName"`
+	PluginVersion         string          `json:"pluginVersion"`
+	Carrier               string          `json:"carrier"`
+	PluginContractVersion string          `json:"pluginContractVersion,omitempty"`
+	FailurePolicy         string          `json:"failurePolicy,omitempty"`
+	TimeoutMillis         int64           `json:"timeoutMillis,omitempty"`
+	ScoreWeight           float64         `json:"scoreWeight,omitempty"`
+	Optional              bool            `json:"optional,omitempty"`
+	AllowedPools          []string        `json:"allowedPools,omitempty"`
+	Config                json.RawMessage `json:"config,omitempty"`
 
 	// Deprecated compatibility fields for the foundation skeleton.
 	Name       string `json:"name,omitempty"`
 	PluginKey  string `json:"pluginKey,omitempty"`
 	ConfigJSON []byte `json:"configJson,omitempty"`
+}
+
+// StageNamespace returns the mount namespace, defaulting old plans to the
+// original single-namespace identity.
+func (s Stage) StageNamespace() string {
+	if s.Namespace == "" {
+		return "default"
+	}
+	return s.Namespace
 }
 
 // ResourceVersion fixes one declaration used by compilation.
@@ -75,11 +97,13 @@ type EntryMatch struct {
 	PathPrefix      string `json:"pathPrefix"`
 	MatchMode       string `json:"matchMode"`
 	ProtocolMountID string `json:"protocolMountId"`
+	AuthMode        string `json:"authMode,omitempty"`
 	AuthMountID     string `json:"authMountId,omitempty"`
 }
 
 // AuthorizedRoute binds one public route key to an authorized pool set.
 type AuthorizedRoute struct {
+	Namespace            string       `json:"namespace,omitempty"`
 	EntryID              string       `json:"entryId"`
 	RouteKey             string       `json:"routeKey"`
 	OperationID          string       `json:"operationId"`
@@ -87,10 +111,29 @@ type AuthorizedRoute struct {
 	RequiredCapabilities []string     `json:"requiredCapabilities"`
 }
 
+// RouteNamespace returns the route namespace, defaulting old plans to the
+// original single-namespace identity.
+func (r AuthorizedRoute) RouteNamespace() string {
+	if r.Namespace == "" {
+		return "default"
+	}
+	return r.Namespace
+}
+
 // PoolTarget is an ordered, weighted L1 target.
 type PoolTarget struct {
-	PoolID string `json:"poolId"`
-	Weight int32  `json:"weight"`
+	Namespace string `json:"namespace,omitempty"`
+	PoolID    string `json:"poolId"`
+	Weight    int32  `json:"weight"`
+}
+
+// TargetNamespace returns the pool namespace, defaulting old plans to the
+// original single-namespace identity.
+func (t PoolTarget) TargetNamespace() string {
+	if t.Namespace == "" {
+		return "default"
+	}
+	return t.Namespace
 }
 
 // BackendPool is a fully resolved pool description.
@@ -106,6 +149,15 @@ type BackendPool struct {
 	CredentialVersionID string            `json:"credentialVersionId,omitempty"`
 	UpstreamAuth        string            `json:"upstreamAuth,omitempty"`
 	Capabilities        map[string]string `json:"capabilities"`
+}
+
+// PoolNamespace returns the pool namespace, defaulting old plans to the
+// original single-namespace identity.
+func (p BackendPool) PoolNamespace() string {
+	if p.Namespace == "" {
+		return "default"
+	}
+	return p.Namespace
 }
 
 // StaticEndpoint is declared topology, not dynamic discovery inventory.
@@ -153,8 +205,38 @@ func (p Plan) Normalized() Plan {
 	if n.SchemaVersion == "" {
 		n.SchemaVersion = SchemaVersion
 	}
+	if n.PluginContractVersion == "" {
+		n.PluginContractVersion = PluginContractVersion
+	}
 	n.Digest = ""
 	nonNilSlices(&n)
+	for i := range n.AuthorizedRoutes {
+		if n.AuthorizedRoutes[i].Namespace == "" {
+			n.AuthorizedRoutes[i].Namespace = "default"
+		}
+		for j := range n.AuthorizedRoutes[i].PoolTargets {
+			if n.AuthorizedRoutes[i].PoolTargets[j].Namespace == "" {
+				n.AuthorizedRoutes[i].PoolTargets[j].Namespace = "default"
+			}
+		}
+	}
+	for i := range n.Pools {
+		if n.Pools[i].Namespace == "" {
+			n.Pools[i].Namespace = "default"
+		}
+	}
+	for i := range n.Stages {
+		if n.Stages[i].Namespace == "" {
+			n.Stages[i].Namespace = "default"
+		}
+		if n.Stages[i].PluginContractVersion == "" {
+			n.Stages[i].PluginContractVersion = PluginContractVersion
+		}
+		if n.Stages[i].FailurePolicy == "" {
+			n.Stages[i].FailurePolicy = FailurePolicyFailClosed
+		}
+		sort.Strings(n.Stages[i].AllowedPools)
+	}
 	sort.Slice(n.SelectedDeclarations, func(i, j int) bool {
 		a, b := n.SelectedDeclarations[i], n.SelectedDeclarations[j]
 		return a.Namespace+"\x00"+a.Kind+"\x00"+a.Name+"\x00"+a.Revision <
@@ -167,9 +249,13 @@ func (p Plan) Normalized() Plan {
 	})
 	sort.Slice(n.AuthorizedRoutes, func(i, j int) bool {
 		a, b := n.AuthorizedRoutes[i], n.AuthorizedRoutes[j]
-		return a.EntryID+"\x00"+a.RouteKey < b.EntryID+"\x00"+b.RouteKey
+		return a.Namespace+"\x00"+a.EntryID+"\x00"+a.RouteKey <
+			b.Namespace+"\x00"+b.EntryID+"\x00"+b.RouteKey
 	})
-	sort.Slice(n.Pools, func(i, j int) bool { return n.Pools[i].ID < n.Pools[j].ID })
+	sort.Slice(n.Pools, func(i, j int) bool {
+		a, b := n.Pools[i], n.Pools[j]
+		return a.Namespace+"\x00"+a.ID < b.Namespace+"\x00"+b.ID
+	})
 	sort.Slice(n.DiscoveryBindings, func(i, j int) bool {
 		return n.DiscoveryBindings[i].PoolUID+"\x00"+n.DiscoveryBindings[i].BindingID <
 			n.DiscoveryBindings[j].PoolUID+"\x00"+n.DiscoveryBindings[j].BindingID

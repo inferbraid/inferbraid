@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -17,6 +19,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib" // PostgreSQL driver for test schema isolation.
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
@@ -30,6 +34,7 @@ const (
 	optionsEnvironment = "INFERBRAID_INTEGRATION_OPTIONS"
 	integrationGroup   = "integration"
 	adminToken         = "test-token"
+	postgresDSNEnv     = "INFERBRAID_TEST_POSTGRES_DSN"
 )
 
 func TestInferBraidProcess(t *testing.T) {
@@ -47,9 +52,54 @@ func TestInferBraidProcess(t *testing.T) {
 	}
 }
 
-func TestSplitDeploymentMTLSFailoverAndGate(t *testing.T) {
-	certificates := testutil.NewTestCertificates(t)
+func TestSplitDeploymentMTLSFailoverAndGateSQLite(t *testing.T) {
 	storePath := filepath.Join(t.TempDir(), "shared.db")
+	runSplitDeploymentMTLSFailoverAndGate(t, "sqlite://"+storePath, "sqlite")
+}
+
+func TestSplitDeploymentMTLSFailoverAndGatePostgres(t *testing.T) {
+	base := os.Getenv(postgresDSNEnv)
+	if base == "" {
+		t.Skipf("SKIP postgres split integration: %s is not set", postgresDSNEnv)
+	}
+	runSplitDeploymentMTLSFailoverAndGate(t, isolatedPostgresDSN(t, base), "postgres")
+}
+
+// isolatedPostgresDSN gives each run its own schema so the shared CI database
+// cannot mask cross-run state. The DSN is verified by the process-reported
+// Store driver in runSplitDeploymentMTLSFailoverAndGate.
+func isolatedPostgresDSN(t *testing.T, base string) string {
+	t.Helper()
+	ctx := context.Background()
+	db, err := sql.Open("pgx", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	schema := fmt.Sprintf("inferbraid_it_%d", time.Now().UnixNano())
+	if _, err := db.ExecContext(ctx, fmt.Sprintf("CREATE SCHEMA %q", schema)); err != nil {
+		t.Fatalf("create isolated schema: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(ctx, fmt.Sprintf("DROP SCHEMA %q CASCADE", schema)); err != nil {
+			t.Errorf("drop isolated schema: %v", err)
+		}
+	})
+
+	if parsed, err := url.Parse(base); err == nil && parsed.Scheme == "postgres" {
+		query := parsed.Query()
+		query.Set("search_path", schema)
+		parsed.RawQuery = query.Encode()
+		return parsed.String()
+	}
+	return strings.TrimRight(base, " ") + " search_path=" + schema
+}
+
+func runSplitDeploymentMTLSFailoverAndGate(
+	t *testing.T, storeDSN, wantStore string,
+) {
+	t.Helper()
+	certificates := testutil.NewTestCertificates(t)
 	wrappingKeyPath := filepath.Join(t.TempDir(), "wrapping.key")
 	if err := os.WriteFile(wrappingKeyPath, bytes.Repeat([]byte{0x42}, 32), 0o600); err != nil {
 		t.Fatal(err)
@@ -63,7 +113,7 @@ func TestSplitDeploymentMTLSFailoverAndGate(t *testing.T) {
 	dp1Data, dp2Data, crossData := reserveAddress(t), reserveAddress(t), reserveAddress(t)
 	cp1 := startProcess(t, app.ServeOptions{
 		Mode: "cp", ServiceID: "cp-1",
-		StoreDSN:    "sqlite://" + storePath,
+		StoreDSN:    storeDSN,
 		AdminListen: cp1Admin, ControlListen: cp1Control,
 		ReleaseGroup:    integrationGroup,
 		TLSCertFile:     certificates.ServerCertPath,
@@ -76,9 +126,10 @@ func TestSplitDeploymentMTLSFailoverAndGate(t *testing.T) {
 	cp1AdminURL := "https://" + cp1Admin
 	cp2AdminURL := "https://" + cp2Admin
 	waitProcessStatus(t, adminClient, cp1AdminURL+"/healthz", cp1)
+	assertStoreDriver(t, adminClient, cp1AdminURL, wantStore)
 	cp2 := startProcess(t, app.ServeOptions{
 		Mode: "cp", ServiceID: "cp-2",
-		StoreDSN:    "sqlite://" + storePath,
+		StoreDSN:    storeDSN,
 		AdminListen: cp2Admin, ControlListen: cp2Control,
 		ReleaseGroup:    integrationGroup,
 		TLSCertFile:     certificates.ServerCertPath,
@@ -107,6 +158,10 @@ func TestSplitDeploymentMTLSFailoverAndGate(t *testing.T) {
 	})
 	waitProcessStatus(t, http.DefaultClient, "http://"+dp1Data+"/healthz", dp1)
 	waitProcessStatus(t, http.DefaultClient, "http://"+crossData+"/healthz", cross)
+	// Liveness is not readiness: without an applied plan and admission, /readyz
+	// must remain unavailable.
+	requireNotReady(t, "http://"+dp1Data+"/readyz")
+	requireNotReady(t, "http://"+crossData+"/readyz")
 
 	openStalledSession(t, adminClient, "https://"+cp1Control, "dp-2")
 	revisions := putDeclarations(t, adminClient, cp1AdminURL, mockURL)
@@ -252,11 +307,17 @@ func putDeclarations(
 	adminURL, upstream string,
 ) declarationRevisions {
 	t.Helper()
-	entry := adminv1.EntrySpec{
-		ReleaseGroup: integrationGroup,
-		Listener:     "data", Host: "chat.example.test", PathPrefix: "/",
-		MatchMode: "by_model",
-		Protocol:  adminv1.PluginMount{Active: "openai-chat@builtin"},
+	entry := struct {
+		adminv1.EntrySpec
+		AuthMode string `json:"authMode"`
+	}{
+		EntrySpec: adminv1.EntrySpec{
+			ReleaseGroup: integrationGroup,
+			Listener:     "data", Host: "chat.example.test", PathPrefix: "/",
+			MatchMode: "by_model",
+			Protocol:  adminv1.PluginMount{Active: "openai-chat@builtin"},
+		},
+		AuthMode: "trusted",
 	}
 	route := adminv1.ModelRouteSpec{
 		Model: "mock-gpt", OperationID: "openai.chat",
@@ -627,6 +688,48 @@ func mtlsClient(config *tls.Config) *http.Client {
 			TLSClientConfig:   config,
 			DisableKeepAlives: true,
 		},
+	}
+}
+
+func assertStoreDriver(
+	t *testing.T, client *http.Client, adminURL, wantStore string,
+) {
+	t.Helper()
+	response := adminRequest(
+		t, client, http.MethodGet, adminURL+"/admin/v1/version", "", nil,
+	)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("version status=%d body=%s", response.StatusCode, body)
+	}
+	var version struct {
+		Store string `json:"store"`
+	}
+	if err := json.Unmarshal(body, &version); err != nil {
+		t.Fatal(err)
+	}
+	if version.Store != wantStore {
+		t.Fatalf("store driver = %q, want %q", version.Store, wantStore)
+	}
+}
+
+func requireNotReady(t *testing.T, target string) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request) //nolint:gosec // Target is a test-owned loopback URL.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("%s status = %d, want 503 (no applied/admitted plan)", target, response.StatusCode)
 	}
 }
 

@@ -4,8 +4,11 @@ package httpserver
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -25,6 +28,25 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
+// UseCheck is the minimal host-owned view needed to gate one credential use.
+// It never carries caller-supplied headers or request bodies.
+type UseCheck struct {
+	RequestID           string
+	CredentialVersionID string
+	Namespace           string
+	EntryID             string
+	RouteKey            string
+	SubjectID           string
+	PoolID              string
+	EndpointID          string
+}
+
+// UseGuard is injected by the host and backed by the DP-local revocation view.
+// An error means fail closed: the upstream request must not be sent.
+type UseGuard interface {
+	CheckUse(context.Context, UseCheck) error
+}
+
 // Options configures optional data-plane HTTP server behavior.
 type Options struct {
 	Plan                 *plan.Holder
@@ -36,12 +58,36 @@ type Options struct {
 	Credentials          map[string]transport.Credential
 	MaxBodyBytes         int64
 	MaxReplayBufferBytes int64
-	FirstContentTimeout  time.Duration
-	StreamIdleTimeout    time.Duration
+	// ConnectTimeout bounds target dialing when the server owns the client.
+	ConnectTimeout time.Duration
+	// FirstContentTimeout bounds the first useful JSON or SSE content.
+	FirstContentTimeout time.Duration
+	// StreamIdleTimeout bounds SSE gaps after content has started.
+	StreamIdleTimeout time.Duration
+	// RequestTimeout is the hard whole-request budget, including SSE streams.
+	RequestTimeout time.Duration
+	// MaxConcurrent and QueueSlots bound admitted work. Zero disables the
+	// limiter; QueueSlots is additional waiting capacity, not concurrency.
+	MaxConcurrent int
+	QueueSlots    int
+	MaxQueueWait  time.Duration
+	// PoolHealthOptions configures temporary avoidance of faulty pools.
+	PoolHealthOptions pipeline.PoolHealthOptions
+	// Observers are host-wired, entry-bound observers keyed by compiled mount ID.
+	// The process wiring supplies these from the pinned runtime.
+	Observers map[string]plugin.Observer
+	// UseGuard gates each credential use against the DP-local revocation view.
+	UseGuard UseGuard
+	// UseGuardRequired fails closed when no guard is wired. Process wiring
+	// must enable this once the local revocation view is available.
+	UseGuardRequired bool
 	// StateStore is the optional P-03 Responses ownership hook (I-03 wiring).
 	StateStore protocol.StateStore
 	// PlanRegistry validates L2 Pick plan types before dispatch (P-06 / I-03).
 	PlanRegistry *plans.Registry
+	// AccessLog is deprecated. Formal requests no longer write synchronous
+	// access lines; events go only to entry-bound observers.
+	AccessLog io.Writer
 }
 
 // Server is the data-plane HTTP front door.
@@ -58,15 +104,32 @@ type Server struct {
 	MaxReplayBufferBytes int64
 	FirstContentTimeout  time.Duration
 	StreamIdleTimeout    time.Duration
+	RequestTimeout       time.Duration
+	MaxConcurrent        int
+	QueueSlots           int
+	Observers            map[string]plugin.Observer
+	UseGuard             UseGuard
+	UseGuardRequired     bool
 	StateStore           protocol.StateStore
 	PlanRegistry         *plans.Registry
+	AccessLog            io.Writer
 	Mux                  *http.ServeMux
+
+	health           *pipeline.PoolHealth
+	slots            chan struct{}
+	waiters          chan struct{}
+	maxQueueWait     time.Duration
+	observerDelivery observerDelivery
 }
 
 // Runtime holds the immutable request dependencies published with an execution plan.
 type Runtime struct {
 	Runner      *pipeline.Runner
 	Credentials map[string]transport.Credential
+	// Observers are pinned with the plan revision so old in-flight requests
+	// keep using the same observer instances during rotation.
+	Observers map[string]plugin.Observer
+	UseGuard  UseGuard
 }
 
 // New constructs a data-plane HTTP server.
@@ -92,8 +155,15 @@ func NewWithOptions(p *pipeline.Runner, opt Options) *Server {
 		MaxReplayBufferBytes: opt.MaxReplayBufferBytes,
 		FirstContentTimeout:  opt.FirstContentTimeout,
 		StreamIdleTimeout:    opt.StreamIdleTimeout,
+		RequestTimeout:       opt.RequestTimeout,
+		MaxConcurrent:        opt.MaxConcurrent,
+		QueueSlots:           opt.QueueSlots,
+		Observers:            opt.Observers,
+		UseGuard:             opt.UseGuard,
+		UseGuardRequired:     opt.UseGuardRequired,
 		StateStore:           opt.StateStore,
 		PlanRegistry:         opt.PlanRegistry,
+		AccessLog:            opt.AccessLog,
 		Mux:                  http.NewServeMux(),
 	}
 	if s.PlanRegistry == nil {
@@ -109,7 +179,23 @@ func NewWithOptions(p *pipeline.Runner, opt Options) *Server {
 		s.MaxReplayBufferBytes = 256 << 10
 	}
 	if s.Client == nil {
-		s.Client = transport.NewHTTPClient(0)
+		s.Client = transport.NewHTTPClientWithOptions(transport.Options{
+			ConnectTimeout: opt.ConnectTimeout,
+			RequestTimeout: s.RequestTimeout,
+		})
+	} else {
+		s.Client = s.Client.WithConnectTimeout(opt.ConnectTimeout)
+	}
+	if s.MaxConcurrent > 0 {
+		s.slots = make(chan struct{}, s.MaxConcurrent)
+		if s.QueueSlots > 0 {
+			s.waiters = make(chan struct{}, s.QueueSlots)
+		}
+	}
+	s.maxQueueWait = opt.MaxQueueWait
+	s.health = pipeline.NewPoolHealth(opt.PoolHealthOptions)
+	if s.Pipeline != nil {
+		s.Pipeline.Health = s.health
 	}
 	s.Mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -118,8 +204,57 @@ func NewWithOptions(p *pipeline.Runner, opt Options) *Server {
 	return s
 }
 
-// Handler returns the HTTP handler.
-func (s *Server) Handler() http.Handler { return s.Mux }
+// Handler returns the HTTP handler. Access logging is not part of this path;
+// request events are delivered only to observers bound to the matched entry.
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+			s.Mux.ServeHTTP(w, r)
+			return
+		}
+		release, status := s.admit(r.Context())
+		if status != 0 {
+			writeJSON(w, status, map[string]string{"error": "overloaded", "reason": "admission_queue_full"})
+			return
+		}
+		defer release()
+		s.Mux.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) admit(ctx context.Context) (release func(), status int) {
+	if s.slots == nil {
+		return func() {}, 0
+	}
+	select {
+	case s.slots <- struct{}{}:
+		return func() { <-s.slots }, 0
+	default:
+	}
+	if s.waiters == nil {
+		return nil, http.StatusTooManyRequests
+	}
+	select {
+	case s.waiters <- struct{}{}:
+	default:
+		return nil, http.StatusTooManyRequests
+	}
+	defer func() { <-s.waiters }()
+	var timer <-chan time.Time
+	if s.maxQueueWait > 0 {
+		t := time.NewTimer(s.maxQueueWait)
+		defer t.Stop()
+		timer = t.C
+	}
+	select {
+	case s.slots <- struct{}{}:
+		return func() { <-s.slots }, 0
+	case <-ctx.Done():
+		return nil, 0
+	case <-timer:
+		return nil, http.StatusTooManyRequests
+	}
+}
 
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	if s.pin != nil {
@@ -137,12 +272,12 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "plan_runtime_unavailable"})
 				return
 			}
-			s.handleConfigured(w, r, pinned.Plan(), runtime)
+			s.handleConfigured(w, r, pinned, runtime)
 			return
 		}
 	} else if pinned, ok := s.Plan.PinForRequest(); ok {
 		defer pinned.Release()
-		s.handleConfigured(w, r, pinned.Plan(), &Runtime{Runner: s.Pipeline, Credentials: s.Credentials})
+		s.handleConfigured(w, r, pinned, &Runtime{Runner: s.Pipeline, Credentials: s.Credentials})
 		return
 	} else if s.PlanRequired {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
@@ -184,33 +319,57 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, res.StatusCode, payload)
 }
 
-func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, applied planv1.Plan, runtime *Runtime) {
+func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned *plan.PinnedPlan, runtime *Runtime) {
+	applied := pinned.Plan()
+	start := time.Now()
+	writer := &eventWriter{ResponseWriter: w, status: http.StatusOK}
+	w = writer
+
 	entry, ok := pipeline.MatchEntry(applied.EntryMatches, s.Listener, r.Host, r.URL.Path)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "entry_not_found"})
 		return
 	}
-
-	authResult, err := runtime.Runner.Authenticate(r.Context(), entry.AuthMountID, r.Header, firstQueryValues(r.URL.Query()))
-	if err != nil {
-		writeKernelError(w, err)
-		return
+	requestID := newHostRequestID()
+	observers := runtime.Observers
+	if observers == nil {
+		observers = s.Observers
+	}
+	mounts := observerMounts(applied, entry, observers)
+	emit := func(event observerEvent) {
+		s.emitObservers(pinned, mounts, event)
+	}
+	emitRequest := func(eventType, result, failureKind, poolID string, attempts int) {
+		emit(observerEvent{
+			kind: eventType, requestID: requestID, namespace: entry.Namespace, entryID: entry.EntryID,
+			listener: s.Listener, status: writer.status, durationMs: time.Since(start).Milliseconds(),
+			result: result, failureKind: failureKind, poolID: poolID, attempts: attempts,
+		})
 	}
 
+	authResult, err := runtime.Runner.Authenticate(r.Context(), entry, r.Header, firstQueryValues(r.URL.Query()))
+	if err != nil {
+		writeKernelError(w, err)
+		emitRequest(requestFailed, "auth_failed", "auth_failed", "", 0)
+		return
+	}
 	requestPath := stripEntryPrefix(r.URL.Path, entry.PathPrefix)
 	operationID := identifyOperation(r.Method, requestPath)
 	if operationID == "openai.models" {
 		s.handleModelsList(w, applied, entry, authResult.AllowedModels)
+		emitRequest(requestCompleted, "completed", "", "", 0)
 		return
 	}
 	if operationID == "" {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "operation_not_found"})
+		emitRequest(requestFailed, "operation_not_found", "operation_not_found", "", 0)
 		return
 	}
 
 	body, err := readBoundedBody(r.Body, s.MaxBodyBytes)
 	if err != nil {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "body_too_large"})
+		emitRequest(requestFailed, "body_too_large", "body_too_large", "", 0)
 		return
 	}
 	replayable := int64(len(body)) <= s.MaxReplayBufferBytes
@@ -218,22 +377,25 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, applie
 	routeKey, previousResponseID, err := extractRouteKey(entry.MatchMode, requestPath, body)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
 		return
 	}
 	if strings.TrimSpace(routeKey) == "" && entry.MatchMode != "passthrough" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "model_required"})
+		emitRequest(requestFailed, "model_required", "model_required", "", 0)
 		return
 	}
 	if entry.MatchMode == "passthrough" && routeKey == "" {
 		routeKey = "*"
 	}
-	route, err := pipeline.AuthorizeRoute(applied.AuthorizedRoutes, entry.EntryID, routeKey, operationID, authResult.AllowedModels)
+	route, err := pipeline.AuthorizeRouteInNamespace(applied.AuthorizedRoutes, entry.Namespace, entry.EntryID, routeKey, operationID, authResult.AllowedModels)
 	if err != nil {
 		writeKernelError(w, err)
+		emitRequest(requestFailed, "route_not_found", "route_not_found", "", 0)
 		return
 	}
 
-	if previousResponseID != "" {
+	if previousResponseID != "" && operationID == "openai.responses" {
 		decision := protocol.ValidateInputRef(r.Context(), s.StateStore, protocol.StateRef{
 			OpaqueID: previousResponseID, Domain: "responses", OwnerID: "gateway",
 			Generation: "1", AuthScope: protocol.AuthScope{
@@ -248,6 +410,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, applie
 			writeJSON(w, http.StatusBadRequest, map[string]string{
 				"error": "state_ref_rejected", "reason": decision.Reason,
 			})
+			emitRequest(requestFailed, "state_ref_rejected", stateObserverFailureKind(decision.Reason), "", 0)
 			return
 		}
 	}
@@ -258,11 +421,11 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, applie
 			OperationID: operationID, RouteKey: route.RouteKey,
 			RequiredCaps: append([]string(nil), route.RequiredCapabilities...),
 		},
-		Subject: authResult.Subject, Attrs: authResult.Attrs,
-		RequestID: r.Header.Get("X-Request-Id"),
+		Subject: authResult.Subject, Attrs: authResult.Attrs, RequestID: requestID,
 	})
 	if err != nil {
 		writeKernelError(w, err)
+		emitRequest(requestFailed, "not_admitted", "no_eligible_target", "", 0)
 		return
 	}
 	finishReason := plugin.FinishReasonFailed
@@ -272,14 +435,28 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, applie
 		_ = decision.Finish(finishCtx, finishReason)
 	}()
 
+	resultLabel := "upstream_failed"
+	failureKind := ""
+	poolID := ""
+	attempts := 0
+	defer func() {
+		if resultLabel == "completed" {
+			emitRequest(requestCompleted, resultLabel, "", poolID, attempts)
+			return
+		}
+		emitRequest(requestFailed, resultLabel, failureKind, poolID, attempts)
+	}()
+
 	if decision.PlanType != "" {
 		if err := s.PlanRegistry.Require(decision.PlanType); err != nil {
+			failureKind, resultLabel = "unregistered_plan_type", "unregistered_plan_type"
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 				"error": "unregistered_plan_type", "planType": decision.PlanType,
 			})
 			return
 		}
 		if decision.PlanType == plans.PlanPrefillDecodeV1 {
+			failureKind, resultLabel = "unsupported_plan_type", "unsupported_plan_type"
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 				"error":  "pd_dispatch_requires_host_transport",
 				"reason": "prefill-decode plans are validated but executed via pdexec host transport",
@@ -288,75 +465,222 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, applie
 		}
 	}
 
-	if decision.Pool.UpstreamModel != "" {
-		body, err = replaceJSONModel(body, decision.Pool.UpstreamModel)
+	client := s.Client
+	if s.RequestTimeout > 0 {
+		client = client.WithRequestTimeout(s.RequestTimeout)
+	}
+	var leaseCtx context.Context
+	var proxyResult proxy.Result
+	var proxyErr error
+	var emitCapturedUsage func()
+	for {
+		if err := r.Context().Err(); err != nil {
+			finishReason, failureKind, resultLabel = plugin.FinishReasonCanceled, "client_canceled", "client_canceled"
+			return
+		}
+		decisionBody := body
+		if decision.Pool.UpstreamModel != "" {
+			decisionBody, err = replaceJSONModel(body, decision.Pool.UpstreamModel)
+			if err != nil {
+				failureKind, resultLabel = "invalid_json", "invalid_request"
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+				return
+			}
+		}
+		upstreamURL, err := buildTargetURL(decision.Endpoint.Address, entry.PathPrefix, r.URL.Path, r.URL.RawQuery, decision.Pool.Capabilities["pathRewrite"])
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			failureKind, resultLabel = "invalid_target", "invalid_target"
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "invalid_target"})
 			return
 		}
-	}
-	upstreamURL, err := buildTargetURL(decision.Endpoint.Address, entry.PathPrefix, r.URL.Path, r.URL.RawQuery, decision.Pool.Capabilities["pathRewrite"])
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "invalid_target"})
-		return
-	}
-	var credential *transport.Credential
-	if decision.Pool.CredentialVersionID != "" {
-		value, found := runtime.Credentials[decision.Pool.CredentialVersionID]
-		if !found {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "credential_unavailable"})
+		credential, err := credentialFor(decision.Pool, runtime.Credentials)
+		if err != nil {
+			failureKind, resultLabel = "credential_unavailable", "credential_unavailable"
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 			return
 		}
-		credential = &value
-	} else if decision.Pool.UpstreamAuth != "none" && decision.Pool.Kind == "external" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "upstream_auth_unspecified"})
-		return
+		guard := runtime.UseGuard
+		if guard == nil {
+			guard = s.UseGuard
+		}
+		if guard == nil && s.UseGuardRequired {
+			failureKind, resultLabel = "use_guard_unavailable", "use_guard_unavailable"
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "use_guard_unavailable"})
+			return
+		}
+		if guard != nil {
+			err = guard.CheckUse(r.Context(), UseCheck{
+				RequestID: requestID, CredentialVersionID: decision.Pool.CredentialVersionID,
+				Namespace: entry.Namespace, EntryID: entry.EntryID, RouteKey: route.RouteKey,
+				SubjectID: authResult.Subject.ID, PoolID: decision.Pool.ID, EndpointID: decision.Endpoint.ID,
+			})
+			if err != nil {
+				failureKind, resultLabel = "credential_revoked", "credential_revoked"
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "credential_revoked"})
+				return
+			}
+		}
+		leaseCtx = decision.MaintainLeases(r.Context())
+		if errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable) {
+			finishReason, failureKind, resultLabel = plugin.FinishReasonTimeout, "lease_unavailable", "lease_unavailable"
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "lease_unavailable"})
+			return
+		}
+		outbound := r.Clone(leaseCtx)
+		outbound.Body = io.NopCloser(bytes.NewReader(decisionBody))
+		outbound.ContentLength = int64(len(decisionBody))
+		outbound.GetBody = nil
+		attemptID := fmt.Sprintf("%s/attempt/%d", requestID, decision.Attempt+1)
+		attemptNo := decision.Attempt + 1
+		var usagePayload []byte
+		var usageStream, usageSeen bool
+		usageSink := func(payload []byte, stream bool) {
+			usagePayload, usageStream, usageSeen = payload, stream, true
+		}
+		emitCapturedUsage = func() {
+			if !usageSeen {
+				return
+			}
+			usage := meta.Usage{Availability: meta.UsageNotApplicable}
+			if operationID == "openai.chat" {
+				var seen bool
+				usage, seen = meta.ParseOpenAIChatUsage(usagePayload, usageStream)
+				if !seen {
+					usage.Availability = meta.UsageMissing
+				}
+			}
+			emitUsage(emit, requestID, attemptID, entry, route, decision.Pool.ID, resultLabel, usage)
+		}
+		proxyResult, proxyErr = proxy.ForwardAttempt(leaseCtx, client, w, outbound, proxy.AttemptOptions{
+			TargetURL: upstreamURL, TargetID: decision.Endpoint.ID, TargetGeneration: decision.Endpoint.Generation,
+			RequireHTTPS: decision.Pool.Kind == "external",
+			Revalidate: func(endpointID, generation string) bool {
+				if decision.Pool.DiscoveryBindingID != "" {
+					return runtime.Runner.RecheckPoolEndpoint(
+						applied.ReleaseGroup, decision.Pool, endpointID, generation, decision.Endpoint.Address,
+					)
+				}
+				return staticEndpointAuthorized(decision.Pool, endpointID, generation, decision.Endpoint.Address)
+			},
+			Credential: credential, FirstContentTimeout: s.FirstContentTimeout,
+			CallerAuthFields: authResult.CredentialHeaders, HostRequestID: requestID,
+			StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
+			TotalTimeout: s.RequestTimeout, UsageSink: usageSink,
+		})
+		poolID, attempts = decision.Pool.ID, attemptNo
+		if proxyErr == nil {
+			decision.RecordSuccess()
+			finishReason, resultLabel = plugin.FinishReasonCompleted, "completed"
+			emitCapturedUsage()
+			if proxyResult.Stream && proxyResult.FirstContentLatency > 0 {
+				emitFirstToken(emit, requestID, attemptID, entry, route, decision.Pool.ID, proxyResult.FirstContentLatency)
+			}
+			return
+		}
+		if proxyResult.Committed {
+			decision.RecordSuccess()
+			finishReason = plugin.FinishReasonCompleted
+			if proxyResult.StreamAborted {
+				resultLabel = "stream_aborted"
+				emit(attemptEvent(streamAborted, requestID, attemptID, entry, route, decision.Pool.ID))
+			} else {
+				resultLabel = "completed"
+			}
+			emitCapturedUsage()
+			return
+		}
+		kind := classifyFailure(proxyResult, proxyErr)
+		failureKind, resultLabel = kind, "upstream_failed"
+		switch {
+		case errors.Is(proxyErr, context.Canceled):
+			finishReason = plugin.FinishReasonCanceled
+		case errors.Is(proxyErr, context.DeadlineExceeded):
+			finishReason = plugin.FinishReasonTimeout
+		}
+		emitAttemptFailure(emit, requestID, attemptID, entry, route, decision.Pool.ID, kind)
+		if !proxyResult.BusinessRejected && !errors.Is(proxyErr, context.Canceled) {
+			decision.RecordTransportFailure()
+		}
+
+		policy := attempt.ReplayPolicy{
+			MaxReplayBytes: s.MaxReplayBufferBytes, ReplayBytes: int64(len(decisionBody)),
+			RemainingAttempts:   decision.AttemptBudget - attemptNo,
+			WithinDeadline:      r.Context().Err() == nil,
+			DownstreamCommitted: proxyResult.Committed,
+		}
+		if !attempt.CanReplay(proxyResult.Evidence, policy) {
+			break
+		}
+		next, failoverErr := runtime.Runner.Failover(r.Context(), decision, kind)
+		if failoverErr != nil {
+			break
+		}
+		decision = next
 	}
 
-	leaseCtx := decision.MaintainLeases(r.Context())
-	if errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable) {
-		finishReason = plugin.FinishReasonTimeout
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "lease_unavailable"})
-		return
-	}
-	outbound := r.Clone(leaseCtx)
-	outbound.Body = io.NopCloser(bytes.NewReader(body))
-	outbound.ContentLength = int64(len(body))
-	outbound.GetBody = nil
-	result, proxyErr := proxy.ForwardAttempt(leaseCtx, s.Client, w, outbound, proxy.AttemptOptions{
-		TargetURL: upstreamURL, TargetID: decision.Endpoint.ID, TargetGeneration: decision.Endpoint.Generation,
-		RequireHTTPS: decision.Pool.Kind == "external",
-		Revalidate: func(endpointID, generation string) bool {
-			return staticEndpointAuthorized(decision.Pool, endpointID, generation, decision.Endpoint.Address)
-		},
-		Credential: credential, FirstContentTimeout: s.FirstContentTimeout,
-		StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
-	})
-	switch {
-	case proxyErr == nil:
-		finishReason = plugin.FinishReasonCompleted
-	case errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable):
-		finishReason = plugin.FinishReasonTimeout
-	case errors.Is(proxyErr, context.Canceled):
-		finishReason = plugin.FinishReasonCanceled
-	case errors.Is(proxyErr, context.DeadlineExceeded):
-		finishReason = plugin.FinishReasonTimeout
-	}
-	if proxyErr == nil || result.Committed {
-		return
-	}
+	emitCapturedUsage()
 	status := http.StatusBadGateway
-	if errors.Is(proxyErr, context.DeadlineExceeded) {
+	switch {
+	case errors.Is(proxyErr, context.DeadlineExceeded):
 		status = http.StatusGatewayTimeout
-	} else if errors.Is(proxyErr, attempt.ErrTargetRejected) ||
-		errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable) {
+	case resultEvidenceRejected(proxyResult) || errors.Is(proxyErr, attempt.ErrTargetRejected) ||
+		errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable):
 		status = http.StatusServiceUnavailable
+	case proxyResult.BusinessRejected && proxyResult.StatusCode > 0:
+		status = proxyResult.StatusCode
 	}
 	writeJSON(w, status, map[string]any{
 		"error":                    "upstream_failed",
-		"send_state":               result.Evidence.State,
-		"upstream_not_sent_reason": result.Evidence.NotSentReason,
+		"send_state":               proxyResult.Evidence.State,
+		"upstream_not_sent_reason": proxyResult.Evidence.NotSentReason,
 	})
+}
+
+func credentialFor(pool planv1.BackendPool, credentials map[string]transport.Credential) (*transport.Credential, error) {
+	if pool.CredentialVersionID != "" {
+		value, found := credentials[pool.CredentialVersionID]
+		if !found {
+			return nil, errors.New("credential_unavailable")
+		}
+		return &value, nil
+	}
+	if pool.UpstreamAuth != "none" && pool.Kind == "external" {
+		return nil, errors.New("upstream_auth_unspecified")
+	}
+	return nil, nil
+}
+
+func classifyFailure(result proxy.Result, err error) string {
+	if result.BusinessRejected {
+		return "business_rejected"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "client_canceled"
+	}
+	if result.Evidence.State == plugin.SendStateNotSent {
+		return "upstream_not_sent"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "upstream_timeout"
+	}
+	if result.StreamAborted {
+		return "stream_aborted"
+	}
+	return "transport_failed"
+}
+
+func resultEvidenceRejected(result proxy.Result) bool {
+	return result.Evidence.NotSentReason == attempt.NotSentTargetRejected ||
+		result.Evidence.NotSentReason == attempt.NotSentAddressDenied ||
+		result.Evidence.NotSentReason == attempt.NotSentTargetChanged
+}
+
+func newHostRequestID() string {
+	buffer := make([]byte, 16)
+	if _, err := rand.Read(buffer); err != nil {
+		return fmt.Sprintf("host-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buffer)
 }
 
 func (s *Server) handleModelsList(

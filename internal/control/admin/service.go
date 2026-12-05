@@ -50,10 +50,11 @@ type ReleaseReader interface {
 // TokenGrant is the M1 bearer-token authorization record. Empty namespace and
 // release-group maps mean unrestricted scope for the granted permissions.
 type TokenGrant struct {
-	Subject       string
-	Permissions   map[string]bool
-	Namespaces    map[string]bool
-	ReleaseGroups map[string]bool
+	Subject        string
+	Permissions    map[string]bool
+	Namespaces     map[string]bool
+	ReleaseGroups  map[string]bool
+	AllowCRDSource bool // Only the dedicated Operator grant may assert CRD provenance.
 }
 
 // PreviewDiff identifies the authoritative base and selected declaration

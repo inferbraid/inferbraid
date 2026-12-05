@@ -2,6 +2,8 @@
 package builtin
 
 import (
+	"io"
+
 	"github.com/inferbraid/inferbraid/internal/dataplane/signals"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/auth/apikey"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/auth/forwardauth"
@@ -51,7 +53,14 @@ type HostInterfaces struct {
 	// used by pdexec warmup/engine checks. Nil selects plans.DefaultRegistry.
 	PlanRegistry *plans.Registry
 	AuthHTTP     forwardauth.HTTPDoer
+	CallerKeys   apikey.KeyStore
 	SignalStore  *signals.Store
+	// AccessLog is the stdout (or other) writer for access-log@builtin.
+	// Nil keeps the plugin quiet unless INFERBRAID_ACCESS_LOG_STDOUT=1.
+	AccessLog io.Writer
+	// MetricsRegistry is the optional shared aggregate exposed by the host's
+	// protected scrape endpoint. Nil lets prometheus@builtin own a registry.
+	MetricsRegistry *promobs.Registry
 }
 
 // RegisterAll registers the foundation set of builtin plugins.
@@ -71,7 +80,7 @@ func RegisterAllWithHost(r *registry.Registry, host HostInterfaces) error {
 		signalReader = host.SignalStore
 	}
 	factories := []plugin.Factory{
-		apikey.Factory{},
+		apikey.Factory{Store: host.CallerKeys},
 		jwtauth.Factory{},
 		forwardauth.Factory{HTTP: host.AuthHTTP},
 		headermatch.Factory{},
@@ -98,9 +107,9 @@ func RegisterAllWithHost(r *registry.Registry, host HostInterfaces) error {
 		httpexec.Factory{Transport: host.HTTPTransport},
 		pdexec.Factory{Transport: host.PDTransport, PlanRegistry: host.PlanRegistry},
 		logobs.Factory{},
-		promobs.Factory{},
+		promobs.Factory{Registry: host.MetricsRegistry},
 		oteltrace.Factory{},
-		accesslog.Factory{},
+		accesslog.Factory{Writer: host.AccessLog},
 		httpbatch.Factory{},
 		vllm.Factory{},
 		sglang.Factory{},

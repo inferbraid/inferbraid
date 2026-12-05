@@ -1,9 +1,87 @@
 package k8se2e_test
 
 import (
+	"context"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
+	"time"
 )
+
+// TestNativeCRDAdminDataPlaneRealCluster is the required native Kubernetes
+// gate. It delegates to the Operator's real API-server + local Core suite and
+// fails on missing inputs, skips, zero execution, or any child failure. Plain
+// `go test ./tests/k8s-e2e/...` skips it; make test-k8s-e2e sets the opt-in
+// marker and run-required-go-test.sh treats that skip as a failure.
+func TestNativeCRDAdminDataPlaneRealCluster(t *testing.T) {
+	if os.Getenv("INFERBRAID_REQUIRE_K8S_E2E") != "1" {
+		t.Skip("SKIP: real-cluster gate runs only under make test-k8s-e2e")
+	}
+
+	kubeconfig := os.Getenv("INFERBRAID_TEST_KUBECONFIG")
+	coreBinary := os.Getenv("INFERBRAID_TEST_CORE_BINARY")
+	if kubeconfig == "" || coreBinary == "" {
+		t.Fatal("INFERBRAID_TEST_KUBECONFIG and INFERBRAID_TEST_CORE_BINARY are required")
+	}
+	kubeconfig, err := filepath.Abs(kubeconfig)
+	if err != nil {
+		t.Fatalf("resolve kubeconfig path: %v", err)
+	}
+	coreBinary, err = filepath.Abs(coreBinary)
+	if err != nil {
+		t.Fatalf("resolve Core binary path: %v", err)
+	}
+	for _, item := range []struct {
+		path       string
+		executable bool
+	}{
+		{kubeconfig, false},
+		{coreBinary, true},
+	} {
+		info, statErr := os.Stat(item.path)
+		if statErr != nil {
+			t.Fatalf("required path %q is unavailable: %v", item.path, statErr)
+		}
+		if info.IsDir() || (item.executable && info.Mode()&0o111 == 0) {
+			t.Fatalf("required path %q is not a usable file", item.path)
+		}
+	}
+	operatorDir, err := filepath.Abs(filepath.Join("..", "..", "operator"))
+	if err != nil {
+		t.Fatalf("resolve operator module path: %v", err)
+	}
+
+	goBin := os.Getenv("GO")
+	if goBin == "" {
+		goBin = "go"
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	// #nosec G702 -- The required gate explicitly opts in to a locally built
+	// Core binary and a disposable loopback kubeconfig supplied by the caller.
+	cmd := exec.CommandContext(ctx, goBin, "test", "-count=1", "-v", "./cmd/operator",
+		"-run", "^TestControllerWithLocalAPIServerAndCore$")
+	cmd.Dir = operatorDir
+	cmd.Env = append(os.Environ(),
+		"INFERBRAID_TEST_KUBECONFIG="+kubeconfig,
+		"INFERBRAID_TEST_CORE_BINARY="+coreBinary,
+	)
+	output, err := cmd.CombinedOutput()
+	text := string(output)
+	if err != nil {
+		t.Fatalf("required real-cluster suite failed: %v\n%s", err, text)
+	}
+	if strings.Contains(text, "testing: warning: no tests to run") ||
+		!regexp.MustCompile(`(?m)^--- PASS: TestControllerWithLocalAPIServerAndCore\b`).MatchString(text) {
+		t.Fatalf("required real-cluster suite did not execute successfully\n%s", text)
+	}
+	if regexp.MustCompile(`(?m)^\s*--- SKIP:`).MatchString(text) {
+		t.Fatalf("required real-cluster suite contains a skipped case\n%s", text)
+	}
+}
 
 // TestK8sE2ESuite documents the I-03 Kubernetes acceptance surface with
 // Gateway API / EPP explicitly deferred by user scope cut.

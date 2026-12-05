@@ -54,6 +54,7 @@ type leaseHandle struct {
 	mountID       string
 	baseKey       string
 	expiryID      uint64
+	renewRound    uint64
 }
 
 type admissionOutcome struct {
@@ -81,6 +82,10 @@ type Coordinator struct {
 	endpointLeases  []*leaseHandle
 	leaseIDs        map[string]*leaseHandle
 	currentOwners   map[string]LeaseOwner
+	maintainOnce    sync.Once
+	maintainCtx     context.Context
+	stopMaintain    context.CancelCauseFunc
+	maintainWG      sync.WaitGroup
 }
 
 // NewCoordinator creates a request lifecycle pinned to an authorized snapshot.
@@ -107,6 +112,85 @@ func NewCoordinator(
 
 // Context is canceled when the request ends or any associated hard lease expires.
 func (c *Coordinator) Context() context.Context { return c.ctx }
+
+// Maintain starts bounded renewal work and returns the attempt context that is
+// canceled when a lease cannot be kept alive. Calling it more than once returns
+// the same context.
+func (c *Coordinator) Maintain(parent context.Context) context.Context {
+	if parent == nil {
+		parent = context.Background()
+	}
+	c.maintainOnce.Do(func() {
+		ctx, cancel := context.WithCancelCause(parent)
+		c.maintainCtx, c.stopMaintain = ctx, cancel
+		c.maintainWG.Go(func() { c.runRenewals(ctx) })
+	})
+	return c.maintainCtx
+}
+
+// HasExpiredLease reports a lease that is already past its hard expiry.
+func (c *Coordinator) HasExpiredLease() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.clock.Now()
+	for _, handle := range c.leaseIDs {
+		if !handle.lease.ExpiresAt.IsZero() && !handle.lease.ExpiresAt.After(now) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Coordinator) runRenewals(ctx context.Context) {
+	// Leases may be issued with sub-second expiries; renew often enough to
+	// extend them before the hard expiry cancels the associated stream.
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.ctx.Done():
+			return
+		case <-ticker.C:
+			c.renewDue(ctx)
+		}
+	}
+}
+
+func (c *Coordinator) renewDue(ctx context.Context) {
+	c.mu.Lock()
+	type due struct {
+		id    string
+		round uint64
+	}
+	var renewals []due
+	now := c.clock.Now()
+	for id, handle := range c.leaseIDs {
+		if handle.lease.ExpiresAt.IsZero() {
+			continue
+		}
+		if until := handle.lease.ExpiresAt.Sub(now); until > 0 && until <= 2*time.Second {
+			handle.renewRound++
+			renewals = append(renewals, due{id: id, round: handle.renewRound})
+		}
+	}
+	c.mu.Unlock()
+	for _, item := range renewals {
+		if err := c.Renew(ctx, item.id, item.round); err != nil {
+			c.cancel()
+			return
+		}
+	}
+}
+
+// RequestAdmitted reports whether this logical request already ran the mount.
+func (c *Coordinator) RequestAdmitted(mountID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	outcome, exists := c.requestOutcomes[mountID]
+	return exists && outcome.done
+}
 
 // RequestAdmit invokes each request-admission mount at most once.
 func (c *Coordinator) RequestAdmit(
@@ -267,6 +351,10 @@ func (c *Coordinator) FinishAttempt(ctx context.Context, reason plugin.FinishRea
 
 // Finish releases endpoint, pool, and request leases in reverse acquisition order.
 func (c *Coordinator) Finish(ctx context.Context, reason plugin.FinishReason) error {
+	if c.stopMaintain != nil {
+		c.stopMaintain(nil)
+		c.maintainWG.Wait()
+	}
 	c.mu.Lock()
 	handles := append(c.detachEndpointLocked(), c.detachPoolLocked()...)
 	for _, handle := range slices.Backward(c.requestLeases) {

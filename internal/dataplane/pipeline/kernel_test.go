@@ -2,6 +2,7 @@ package pipeline_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -46,6 +47,53 @@ func TestAuthorizeModelTreatsExplicitEmptyAllowedModelsAsInvisible(t *testing.T)
 	route, err := pipeline.AuthorizeRoute(routes, "chat", "visible", "openai.chat", nil)
 	if err != nil || route.RouteKey != "visible" {
 		t.Fatalf("route = %#v, err = %v", route, err)
+	}
+}
+
+func TestAuthenticateEnforcesEntryAuthMode(t *testing.T) {
+	t.Parallel()
+
+	runner := pipeline.New()
+	runner.Authenticators = map[string]plugin.Authenticator{
+		"auth": allowingAuthenticator{},
+	}
+	for _, tt := range []struct {
+		name    string
+		entry   planv1.EntryMatch
+		wantErr bool
+	}{
+		{
+			name:    "public cannot silently become anonymous",
+			entry:   entryMatchWithAuthMode(t, "public", ""),
+			wantErr: true,
+		},
+		{
+			name:    "legacy empty mode cannot silently become anonymous",
+			entry:   planv1.EntryMatch{},
+			wantErr: true,
+		},
+		{
+			name:  "trusted may be anonymous",
+			entry: entryMatchWithAuthMode(t, "trusted", ""),
+		},
+		{
+			name:  "legacy plan may use pinned authenticator",
+			entry: planv1.EntryMatch{AuthMountID: "auth"},
+		},
+		{
+			name:  "public invokes mounted authenticator",
+			entry: entryMatchWithAuthMode(t, "public", "auth"),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := runner.Authenticate(t.Context(), tt.entry, http.Header{}, nil)
+			if tt.wantErr && !errors.Is(err, pipeline.ErrUnauthorized) {
+				t.Fatalf("err = %v, want unauthorized", err)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Authenticate() error = %v", err)
+			}
+		})
 	}
 }
 
@@ -146,4 +194,21 @@ type fakeL1Selector struct{ candidate string }
 func (fakeL1Selector) Close(context.Context) error { return nil }
 func (f fakeL1Selector) Select(context.Context, plugin.L1DecisionInput) (plugin.SelectResult, error) {
 	return plugin.SelectResult{CandidateID: f.candidate}, nil
+}
+
+type allowingAuthenticator struct{}
+
+func (allowingAuthenticator) Close(context.Context) error { return nil }
+func (allowingAuthenticator) Authenticate(context.Context, plugin.AuthInput) (plugin.AuthResult, error) {
+	return plugin.AuthResult{Subject: meta.Subject{ID: "caller"}}, nil
+}
+
+func entryMatchWithAuthMode(t *testing.T, mode, mountID string) planv1.EntryMatch {
+	t.Helper()
+	raw := []byte(`{"authMode":"` + mode + `","authMountId":"` + mountID + `"}`)
+	var entry planv1.EntryMatch
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		t.Fatal(err)
+	}
+	return entry
 }

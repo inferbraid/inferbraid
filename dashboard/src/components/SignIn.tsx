@@ -24,7 +24,7 @@ export function SignIn({ onSignIn }: { onSignIn: (token: string) => Promise<void
     <main className="grid min-h-dvh bg-white lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)]">
       <aside className="login-aside relative isolate flex flex-col overflow-hidden bg-chrome px-6 py-6 text-white sm:px-10 lg:p-12 xl:p-16">
         <div className="flex items-center gap-3">
-          <span className="brand-mark"><Route size={21} aria-hidden="true" /></span>
+          <img src="/inferbraid.svg" alt="" width={40} height={40} className="size-10 shrink-0" />
           <div>
             <p className="text-lg font-semibold leading-tight tracking-tight">InferBraid</p>
             <p className="text-xs text-slate-400">Gateway administration</p>
@@ -76,7 +76,7 @@ export function SignIn({ onSignIn }: { onSignIn: (token: string) => Promise<void
           </form>
           <p className="muted mt-6 flex items-start gap-2 border-t border-slate-200 pt-5 text-sm">
             <ShieldCheck size={17} className="mt-0.5 shrink-0 text-accent" aria-hidden="true" />
-            Your token stays in memory and is cleared when you sign out or reload.
+            Your token is exchanged for an HttpOnly session cookie (never stored in localStorage) and cleared when you sign out.
           </p>
         </div>
       </div>

@@ -3,11 +3,15 @@ package sync
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/control/release"
+	controlrev "github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
@@ -22,6 +26,12 @@ type Session struct {
 	pending []syncv1.ControlMessage
 }
 
+// RevocationAuthority is the authoritative read boundary used by ControlSync.
+type RevocationAuthority interface {
+	Snapshot(context.Context, string) (syncv1.RevocationSnapshot, error)
+	Refresh(context.Context, string, uint64) (syncv1.RevocationSnapshot, error)
+}
+
 // Hub routes typed sync messages to per-group coordinators (pre-gRPC testing).
 type Hub struct {
 	Store    store.Store
@@ -30,6 +40,7 @@ type Hub struct {
 	mu           sync.RWMutex
 	coordinators map[string]*release.Coordinator
 	sessions     map[string]map[string]*Session
+	revocations  RevocationAuthority
 }
 
 // NewHub constructs a message hub backed by the given store.
@@ -39,6 +50,34 @@ func NewHub(st store.Store, supportedSyncVersions []string) *Hub {
 		SyncVers:     supportedSyncVersions,
 		coordinators: make(map[string]*release.Coordinator),
 		sessions:     make(map[string]map[string]*Session),
+	}
+}
+
+// SetRevocations installs the authoritative revocation reader used for
+// Refresh, Resync, and reconnect catch-up.
+func (h *Hub) SetRevocations(authority RevocationAuthority) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.revocations = authority
+}
+
+// PublishRevocations enqueues ordinary full-snapshot pushes to every current
+// session in the affected release group. The authority calls it after commit.
+func (h *Hub) PublishRevocations(snapshot syncv1.RevocationSnapshot) {
+	h.mu.RLock()
+	sessions := make([]*Session, 0, len(h.sessions[snapshot.ReleaseGroup]))
+	for _, session := range h.sessions[snapshot.ReleaseGroup] {
+		sessions = append(sessions, session)
+	}
+	h.mu.RUnlock()
+	for _, session := range sessions {
+		if session == nil {
+			continue
+		}
+		session.mu.Lock()
+		session.pending = append(session.pending,
+			revocationSnapshotMessage(snapshot, session.Generation))
+		session.mu.Unlock()
 	}
 }
 
@@ -65,6 +104,42 @@ func (h *Hub) BeginRelease(ctx context.Context, group string, req release.Releas
 // Connect binds an instance to a release group for in-process message handling.
 func (h *Hub) Connect(releaseGroup, instanceID string) *Session {
 	return &Session{ReleaseGroup: releaseGroup, InstanceID: instanceID, hub: h}
+}
+
+// BindSession registers an already negotiated instance so ordinary revocation
+// pushes can be queued for its next control exchange.
+func (h *Hub) BindSession(releaseGroup, instanceID, generation string) *Session {
+	s := h.Connect(releaseGroup, instanceID)
+	s.Generation = generation
+	h.setCurrentSession(s)
+	return s
+}
+
+// UnbindSession removes a no-longer-current instance push target.
+func (h *Hub) UnbindSession(releaseGroup, instanceID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.sessions[releaseGroup], instanceID)
+}
+
+// PendingMessages returns queued ordinary pushes for one bound instance.
+func (h *Hub) PendingMessages(releaseGroup, instanceID string) []syncv1.ControlMessage {
+	h.mu.RLock()
+	session := h.sessions[releaseGroup][instanceID]
+	h.mu.RUnlock()
+	return h.Drain(session)
+}
+
+// HandleRevocationMessage handles a revocation-scoped stream message with an
+// explicit session generation. It is the split-CP wiring boundary.
+func (h *Hub) HandleRevocationMessage(
+	ctx context.Context,
+	releaseGroup, instanceID, generation string,
+	msg syncv1.ControlMessage,
+) ([]syncv1.ControlMessage, error) {
+	s := h.Connect(releaseGroup, instanceID)
+	s.Generation = generation
+	return h.Handle(ctx, s, msg)
 }
 
 // Drain returns commands asynchronously dispatched to this session.
@@ -125,6 +200,9 @@ func (h *Hub) Handle(ctx context.Context, s *Session, msg syncv1.ControlMessage)
 			h.setCurrentSession(s)
 			out = append(out, syncv1.ControlMessage{HelloAck: &ack})
 			out = append(out, c.CommandsForMember(s.InstanceID)...)
+			if snapshot, err := h.revocationSnapshotMessage(ctx, s.ReleaseGroup, s.Generation); err == nil {
+				out = append(out, snapshot)
+			}
 		}
 	case msg.Prepared != nil:
 		nack, err := c.HandlePrepared(ctx, s.InstanceID, *msg.Prepared)
@@ -173,6 +251,35 @@ func (h *Hub) Handle(ctx context.Context, s *Session, msg syncv1.ControlMessage)
 		if nack != nil {
 			out = append(out, syncv1.ControlMessage{Nack: nack})
 		}
+	case msg.Refresh != nil:
+		reply, nack := h.handleRevocationRefresh(ctx, s, *msg.Refresh)
+		if nack != nil {
+			out = append(out, syncv1.ControlMessage{Nack: nack})
+		} else {
+			out = append(out, reply)
+		}
+	case msg.Resync != nil:
+		reply, nack := h.handleRevocationResync(ctx, s, *msg.Resync)
+		if nack != nil {
+			out = append(out, syncv1.ControlMessage{Nack: nack})
+		} else {
+			out = append(out, reply)
+		}
+	case msg.Delta != nil:
+		if msg.Delta.Scope.Kind != syncv1.StreamRevocations {
+			return nil, fmt.Errorf("sync: unsupported delta stream")
+		}
+		reply, nack := h.handleRevocationResync(ctx, s, syncv1.Resync{
+			Scope:             msg.Delta.Scope,
+			KnownVersion:      msg.Delta.PreviousVersion,
+			Reason:            "delta_not_supported",
+			SessionGeneration: msg.Delta.SessionGeneration,
+		})
+		if nack != nil {
+			out = append(out, syncv1.ControlMessage{Nack: nack})
+		} else {
+			out = append(out, reply)
+		}
 	default:
 		return nil, fmt.Errorf("sync: unsupported inbound message")
 	}
@@ -207,4 +314,118 @@ func (h *Hub) enqueue(group, instanceID string, messages []syncv1.ControlMessage
 	session.mu.Lock()
 	session.pending = append(session.pending, messages...)
 	session.mu.Unlock()
+}
+
+func (h *Hub) handleRevocationRefresh(
+	ctx context.Context,
+	s *Session,
+	refresh syncv1.Refresh,
+) (syncv1.ControlMessage, *syncv1.Nack) {
+	if nack := validateRevocationScope(s, refresh.Scope, refresh.SessionGeneration, "refresh"); nack != nil {
+		return syncv1.ControlMessage{}, nack
+	}
+	h.mu.RLock()
+	authority := h.revocations
+	h.mu.RUnlock()
+	if authority == nil {
+		return syncv1.ControlMessage{}, revocationNack("refresh", "revocations_unavailable")
+	}
+	minimum := uint64(0)
+	if refresh.Version != "" {
+		parsed, err := strconv.ParseUint(refresh.Version, 10, 64)
+		if err != nil {
+			return syncv1.ControlMessage{}, revocationNack("refresh", "invalid_version")
+		}
+		minimum = parsed
+	}
+	snapshot, err := authority.Refresh(ctx, s.ReleaseGroup, minimum)
+	if err != nil {
+		if errors.Is(err, controlrev.ErrStaleWatermark) {
+			return syncv1.ControlMessage{}, revocationNack("refresh", "stale_watermark")
+		}
+		return syncv1.ControlMessage{}, revocationNack("refresh", "refresh_failed")
+	}
+	payload, err := json.Marshal(snapshot)
+	if err != nil {
+		return syncv1.ControlMessage{}, revocationNack("refresh", "encode_failed")
+	}
+	version := strconv.FormatUint(snapshot.Watermark, 10)
+	return syncv1.ControlMessage{RefreshResult: &syncv1.RefreshResult{
+		RefreshID:         refresh.RefreshID,
+		Scope:             refresh.Scope,
+		Version:           version,
+		Digest:            syncv1.Digest(payload),
+		Snapshot:          payload,
+		SessionGeneration: s.Generation,
+	}}, nil
+}
+
+func (h *Hub) handleRevocationResync(
+	ctx context.Context,
+	s *Session,
+	resync syncv1.Resync,
+) (syncv1.ControlMessage, *syncv1.Nack) {
+	if nack := validateRevocationScope(s, resync.Scope, resync.SessionGeneration, "resync"); nack != nil {
+		return syncv1.ControlMessage{}, nack
+	}
+	message, err := h.revocationSnapshotMessage(ctx, s.ReleaseGroup, s.Generation)
+	if err != nil {
+		return syncv1.ControlMessage{}, revocationNack("resync", "revocations_unavailable")
+	}
+	return message, nil
+}
+
+func (h *Hub) revocationSnapshotMessage(
+	ctx context.Context,
+	group, generation string,
+) (syncv1.ControlMessage, error) {
+	h.mu.RLock()
+	authority := h.revocations
+	h.mu.RUnlock()
+	if authority == nil {
+		return syncv1.ControlMessage{}, fmt.Errorf("sync: revocation authority is not configured")
+	}
+	snapshot, err := authority.Snapshot(ctx, group)
+	if err != nil {
+		return syncv1.ControlMessage{}, err
+	}
+	return revocationSnapshotMessage(snapshot, generation), nil
+}
+
+func revocationSnapshotMessage(snapshot syncv1.RevocationSnapshot, generation string) syncv1.ControlMessage {
+	payload, err := json.Marshal(snapshot)
+	if err != nil {
+		return syncv1.ControlMessage{}
+	}
+	return syncv1.ControlMessage{Snapshot: &syncv1.Snapshot{
+		Scope: syncv1.StreamScope{
+			Kind:         syncv1.StreamRevocations,
+			ReleaseGroup: snapshot.ReleaseGroup,
+		},
+		Version:           strconv.FormatUint(snapshot.Watermark, 10),
+		Digest:            syncv1.Digest(payload),
+		Payload:           payload,
+		SessionGeneration: generation,
+	}}
+}
+
+func validateRevocationScope(
+	s *Session,
+	scope syncv1.StreamScope,
+	generation, stage string,
+) *syncv1.Nack {
+	if scope.Kind != syncv1.StreamRevocations {
+		return revocationNack(stage, "unsupported_scope")
+	}
+	if s == nil || scope.ReleaseGroup != s.ReleaseGroup {
+		return revocationNack(stage, "release_group_mismatch")
+	}
+	if s.Generation != "" && generation != s.Generation {
+		return revocationNack(stage, "stale_session")
+	}
+	return nil
+}
+
+func revocationNack(stage, reason string) *syncv1.Nack {
+	return &syncv1.Nack{Stage: stage, Reason: reason}
 }

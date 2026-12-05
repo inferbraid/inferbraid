@@ -44,6 +44,7 @@ type Attempt struct {
 	RequireHTTPS     bool
 	Revalidate       func(targetID, generation string) bool
 	Credential       *Credential
+	CallerAuthFields []string
 	// FirstResponseTimeout opts into SSE responses with a caller-managed body
 	// deadline while bounding how long it takes to obtain response headers.
 	FirstResponseTimeout time.Duration
@@ -61,6 +62,38 @@ func NewHTTPClient(timeout time.Duration) *HTTPClient {
 		timeout = 30 * time.Second
 	}
 	return NewHTTPClientWithOptions(Options{RequestTimeout: timeout})
+}
+
+// WithConnectTimeout returns a shallow client copy with a bounded dial timeout.
+// It does not mutate the shared client used by other requests.
+func (c *HTTPClient) WithConnectTimeout(timeout time.Duration) *HTTPClient {
+	if c == nil || c.Client == nil || timeout <= 0 {
+		return c
+	}
+	clone := *c
+	client := *c.Client
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		transport = transport.Clone()
+		transport.DialContext = (&net.Dialer{Timeout: timeout}).DialContext
+		client.Transport = transport
+	}
+	clone.Client = &client
+	clone.options.ConnectTimeout = timeout
+	return &clone
+}
+
+// WithRequestTimeout returns a shallow client copy with a different whole-request
+// budget. It does not mutate the shared client used by other requests.
+func (c *HTTPClient) WithRequestTimeout(timeout time.Duration) *HTTPClient {
+	if c == nil || c.Client == nil || timeout <= 0 {
+		return c
+	}
+	clone := *c
+	client := *c.Client
+	client.Timeout = timeout
+	clone.Client = &client
+	clone.options.RequestTimeout = timeout
+	return &clone
 }
 
 // NewHTTPClientWithOptions returns a client with redirects and automatic
@@ -139,7 +172,7 @@ func (c *HTTPClient) Execute(ctx context.Context, in Attempt) (*http.Response, a
 
 	req := in.Request.Clone(ctx)
 	req.Header = in.Request.Header.Clone()
-	stripCallerCredentials(req.Header)
+	stripCallerCredentials(req.Header, in.CallerAuthFields)
 	if in.Credential != nil {
 		header := strings.TrimSpace(in.Credential.Header)
 		if header == "" {
@@ -270,9 +303,15 @@ func matchesHost(host string, patterns []string) bool {
 	return false
 }
 
-func stripCallerCredentials(header http.Header) {
+func stripCallerCredentials(header http.Header, additional []string) {
 	header.Del("Authorization")
 	header.Del("Proxy-Authorization")
+	header.Del("Cookie")
+	for _, field := range additional {
+		if field = strings.TrimSpace(field); field != "" {
+			header.Del(field)
+		}
+	}
 }
 
 // DrainAndClose reads and closes the response body when present.

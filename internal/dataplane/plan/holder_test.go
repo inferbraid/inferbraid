@@ -169,3 +169,55 @@ func TestPinnedPlanSurvivesSwitchAndReclaimsAfterLastReference(t *testing.T) {
 	mu.Unlock()
 	current.Release()
 }
+
+func TestRetainRuntimeConcurrentWithReleaseAndClear(t *testing.T) {
+	t.Parallel()
+	for range 64 {
+		var holder plan.Holder
+		reclaimed := make(chan struct{})
+		holder.StoreRuntime(planv1.Plan{Revision: "r1"}, nil, func() { close(reclaimed) })
+		pinned, ok := holder.PinForRequest()
+		if !ok {
+			t.Fatal("expected request pin")
+		}
+
+		start := make(chan struct{})
+		var release func()
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-start
+			release = pinned.RetainRuntime()
+		})
+		wg.Go(func() {
+			<-start
+			pinned.Release()
+		})
+		wg.Go(func() {
+			<-start
+			holder.Clear()
+		})
+		close(start)
+		wg.Wait()
+
+		if got := holder.ActivePins(); got != 0 {
+			t.Errorf("active request pins after release = %d", got)
+		}
+		if release != nil {
+			select {
+			case <-reclaimed:
+				t.Error("runtime reclaimed before background reference was released")
+			default:
+			}
+			release()
+			release()
+		}
+		select {
+		case <-reclaimed:
+		default:
+			t.Fatal("retired runtime not reclaimed after its last reference")
+		}
+		if pinned.RetainRuntime() != nil {
+			t.Fatal("released plan was retained")
+		}
+	}
+}

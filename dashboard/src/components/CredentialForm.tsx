@@ -74,8 +74,11 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
           autoComplete="off"
           value={material}
           aria-describedby="credential-hint"
-          disabled={disabled || busy || submitted}
-          onChange={(ev) => setMaterial(ev.target.value)}
+          disabled={disabled || busy}
+          onChange={(ev) => {
+            setMaterial(ev.target.value)
+            if (submitted) setSubmitted(false)
+          }}
           data-testid="credential-material"
         />
       </label>
@@ -92,11 +95,11 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
       ) : null}
       {submitted ? (
         <p className="ok" role="status" data-testid="credential-cleared">
-          Credential written and material cleared from the form.
+          Credential written and material cleared from the form. Enter new material above to rotate again.
         </p>
       ) : null}
       <div className="border-t border-slate-200 pt-3">
-        <button type="submit" className="btn btn-primary" disabled={disabled || busy || submitted}>
+        <button type="submit" className="btn btn-primary" disabled={disabled || busy}>
           {busy ? 'Writing…' : 'Write credential version'}
         </button>
       </div>

@@ -8,9 +8,17 @@ import (
 	"io"
 	"net/http"
 
+	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
+
+// EndpointResolver supplies runtime dynamic-discovery endpoints from the
+// data-plane-local discovery view without accessing Kubernetes or the control Store.
+type EndpointResolver interface {
+	EndpointsForPool(releaseGroup string, pool planv1.BackendPool) ([]planv1.StaticEndpoint, error)
+	RecheckPoolEndpoint(releaseGroup string, pool planv1.BackendPool, endpointID, generation, address string) bool
+}
 
 // StageName identifies a kernel pipeline stage.
 type StageName string
@@ -91,6 +99,13 @@ type Runner struct {
 	L2Scorers        map[string]plugin.L2Scorer
 	L2Pickers        map[string]plugin.L2Picker
 	L2PostSchedulers map[string]plugin.L2PostScheduler
+	// L1Failovers proposes retry targets; the kernel owns replay authorization
+	// and verifies the result against the authorized, filtered route candidates.
+	L1Failovers map[string]plugin.L1FailOverer
+	// Endpoints resolves dynamic-discovery pool endpoints from the local view.
+	Endpoints EndpointResolver
+	// Health temporarily avoids pools with repeated transport faults.
+	Health *PoolHealth
 }
 
 // New returns a runner with the default stage order.

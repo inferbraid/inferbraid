@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -112,6 +113,29 @@ func (f *Factory) Create(ctx context.Context, cfg []byte) (plugin.Instance, erro
 		_ = inst.Close(ctx)
 		return nil, plugin.NewError(plugin.KindUnavailable, "version_mismatch", "remote plugin version does not match pinned endpoint")
 	}
+	if len(describe.Stages) > 0 {
+		for _, stage := range manifest.Stages {
+			if !containsString(describe.Stages, stage) {
+				_ = inst.Close(ctx)
+				return nil, plugin.NewError(plugin.KindUnavailable, "stage_mismatch",
+					fmt.Sprintf("remote %s does not implement declared stage %s", manifest.Key(), stage))
+			}
+		}
+		for _, stage := range describe.Stages {
+			if stage == plugin.StageVerify || stage == plugin.StageEnrich {
+				_ = inst.Close(ctx)
+				return nil, plugin.NewError(plugin.KindUnavailable, "stage_mismatch",
+					fmt.Sprintf("remote declares closed auth stage %s", stage))
+			}
+		}
+	}
+	for _, permission := range describe.Permissions {
+		if !containsString(manifest.Permissions, permission) {
+			_ = inst.Close(ctx)
+			return nil, plugin.NewError(plugin.KindUnavailable, "permission_mismatch",
+				fmt.Sprintf("remote requests undeclared permission %s", permission))
+		}
+	}
 	for _, required := range describe.RequiredCapabilities {
 		if _, ok := f.cfg.HostCapabilities[required]; !ok {
 			_ = inst.Close(ctx)
@@ -161,6 +185,10 @@ var (
 )
 
 // ParseFactoryConfig decodes carrier JSON config used by examples and tests.
+func containsString(values []string, want string) bool {
+	return slices.Contains(values, want)
+}
+
 func ParseFactoryConfig(raw []byte) (FactoryConfig, error) {
 	var cfg FactoryConfig
 	if err := json.Unmarshal(raw, &cfg); err != nil {

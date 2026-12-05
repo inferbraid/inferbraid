@@ -27,4 +27,11 @@ if ! diff -ru "$tmp/first/api/gen" "$tmp/second/api/gen"; then
   exit 1
 fi
 
+for binding in plugin.pb.go plugin_grpc.pb.go; do
+  if ! diff -u "$tmp/first/api/gen/go/plugin/v1/$binding" "$root/api/plugin/v1/$binding"; then
+    echo "ERROR: public plugin bindings differ from generated output." >&2
+    exit 1
+  fi
+done
+
 echo "Protobuf generation is reproducible."

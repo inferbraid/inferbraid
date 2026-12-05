@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/inferbraid/inferbraid/internal/control/store/sqlite"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
@@ -40,6 +42,72 @@ func TestPutGetCAS(t *testing.T) {
 	})
 	if !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("want conflict, got %v", err)
+	}
+}
+
+func TestCompetingSQLiteWritersReadAfterPreviousCommit(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "writers.db")
+	first, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Close(t.Context()) })
+	second, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = second.Close(t.Context()) })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	key := store.Key{Namespace: "default", Kind: "Entry", Name: "competing"}
+	done := make(chan error, 1)
+	var premature bool
+	err = first.Txn(ctx, func(tx store.Txn) error {
+		if err := tx.Put(ctx, store.Object{Key: key, Revision: "1", Payload: []byte("{}")}, ""); err != nil {
+			return err
+		}
+		go func() {
+			done <- second.Txn(ctx, func(tx store.Txn) error {
+				current, err := tx.Get(ctx, key)
+				if err != nil {
+					return err
+				}
+				return tx.Put(ctx, store.Object{Key: key, Revision: "2", Payload: current.Payload}, current.Revision)
+			})
+		}()
+		select {
+		case <-done:
+			premature = true
+		case <-time.After(30 * time.Millisecond):
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if premature {
+		t.Fatal("competing transaction returned before the first writer committed")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := first.Snapshot(ctx, key); err != nil || got.Revision != "2" {
+		t.Fatalf("committed revision = %q, err = %v", got.Revision, err)
+	}
+}
+
+func TestOpenTreatsPathAsFileName(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "store ?#%.db")
+	db, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(t.Context()) })
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("database was not created at its literal path: %v", err)
 	}
 }
 

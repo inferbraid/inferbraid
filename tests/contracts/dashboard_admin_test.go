@@ -50,7 +50,7 @@ func TestDashboardAdminDependencySelections(t *testing.T) {
 	}
 	const namespace = "/namespaces/test"
 	call(t, http.MethodPut, namespace+"/entries/chat", adminv1.EntrySpec{
-		ReleaseGroup: "blue", Protocol: adminv1.PluginMount{Active: "custom-protocol@v2"},
+		ReleaseGroup: "blue", Protocol: adminv1.PluginMount{Active: "openai-chat@v2"},
 	}, http.StatusOK, nil)
 	call(t, http.MethodPut, namespace+"/entries/chat/routes/mock-gpt", adminv1.ModelRouteSpec{
 		Model: "mock-gpt", OperationID: "openai.chat",
@@ -66,8 +66,8 @@ func TestDashboardAdminDependencySelections(t *testing.T) {
 	call(t, http.MethodPut, namespace+"/credentials/mock-key", adminv1.CredentialWrite{
 		Material: []byte("fake-upstream-key"),
 	}, http.StatusOK, nil)
-	call(t, http.MethodPut, namespace+"/plugins/custom-protocol/versions/v2", adminv1.PluginVersionSpec{
-		Category: "protocol", Carrier: "builtin", ImplementationID: "test/custom-protocol",
+	call(t, http.MethodPut, namespace+"/plugins/openai-chat/versions/v2", adminv1.PluginVersionSpec{
+		Category: "protocol", Carrier: "builtin", ImplementationID: "builtin/openai-chat/1",
 		Stages: []string{"Decode"},
 	}, http.StatusOK, nil)
 

@@ -34,9 +34,12 @@ type AuthResult struct {
 	Subject       meta.Subject
 	Attrs         meta.Attrs
 	AllowedModels *[]string // nil = no restriction; empty = grant none
-	Rejected      bool
-	RejectCode    string
-	RejectMessage string
+	// CredentialHeaders lists additional caller headers the host must never
+	// forward to an inference upstream. It may only remove headers.
+	CredentialHeaders []string
+	Rejected          bool
+	RejectCode        string
+	RejectMessage     string
 }
 
 // RequestAdmittor performs once-per-request admission.
@@ -166,6 +169,11 @@ type L2DecisionInput struct {
 	PoolID     string
 	Meta       meta.RequestMeta
 	Candidates []Candidate
+	// AggregatedScores is the host-computed weighted aggregation of all L2
+	// Score results for this decision. Scores are ordered by Stage order and
+	// contain only authorized candidate IDs in [0,1]. Optional scores that
+	// could not be evaluated are absent rather than zero.
+	AggregatedScores []CandidateScore
 }
 
 // L2ScoreInput is kept as an alias for compatibility with early drafts.

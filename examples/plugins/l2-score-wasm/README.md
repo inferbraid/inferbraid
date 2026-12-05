@@ -1,16 +1,17 @@
-# External L2 Score (WASM)
+# L2 Score carrier fixture (WASM)
 
-Produces a sandboxed `inferbraid.wasm.v1` scorer artifact for the wazero carrier.
+Produces an `inferbraid.wasm.v1` test artifact for the internal wazero carrier.
+This fixture does not register or publish an external WASM scorer in Core.
+For a complete gateway release, see the
+[`l2-score-grpc` Protobuf example](../l2-score-grpc/).
 
 ## Run
 
 ```bash
-go run ./examples/plugins/l2-score-wasm /tmp
+dir="$(mktemp -d)"
+go run ./examples/plugins/l2-score-wasm "${dir}"
 ```
 
-Stdout is the WASM carrier config JSON (artifact path + digest). Register with
-`runtime.RegisterWASM` — no Core source changes required.
-
-The fixture module returns *missing* scores (empty list), demonstrating that
-missing ≠ zero for host validation. Replace with a TinyGo guest for real
-batch scoring in I-03.
+The command prints the test carrier's config JSON (artifact path and digest).
+The module returns an empty score list, which represents missing scores, not
+zero scores.

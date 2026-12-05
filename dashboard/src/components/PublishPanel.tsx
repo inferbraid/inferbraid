@@ -1,21 +1,30 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ClipboardCheck, RefreshCw, Send } from 'lucide-react'
-import type { PreviewResponse, Release, Status } from '../api/types'
+import type { PreviewResponse, Release, ResourceSelection, Status } from '../api/types'
+import { AdminAPIError } from '../api/client'
 import { describePublishReadiness, getReleaseGroups } from '../lib/release'
-import { validateReleaseRequest, type FieldError } from '../lib/validation'
+import { blockingIssues, formatIssues, validateReleaseRequest, type FieldError } from '../lib/validation'
 import { DiffView } from './DiffView'
 import { MemberStatus } from './MemberStatus'
 
 export interface PublishPanelProps {
   status?: Status | null
   release?: Release | null
-  onPreview: (input: { releaseGroup: string; baseRevision: string }) => Promise<PreviewResponse>
+  onPreview: (input: {
+    releaseGroup: string
+    baseRevision: string
+    selections: ResourceSelection[]
+  }) => Promise<PreviewResponse>
   onPublish: (input: {
     requestId: string
     releaseGroup: string
     baseRevision: string
+    selections: ResourceSelection[]
   }) => Promise<Release>
   onRefreshRelease: (id: string) => Promise<Release>
+  buildSelections: (releaseGroup: string) => ResourceSelection[]
+  /** True after a draft write in this session that has not been published yet. */
+  unpublishedEdits?: boolean
 }
 
 export function PublishPanel({
@@ -24,16 +33,56 @@ export function PublishPanel({
   onPreview,
   onPublish,
   onRefreshRelease,
+  buildSelections,
+  unpublishedEdits = false,
 }: PublishPanelProps) {
   const [generatedRequestId, setGeneratedRequestId] = useState(makeRequestId)
   const [requestIdOverride, setRequestIdOverride] = useState<string>()
   const [selectedGroup, setSelectedGroup] = useState<string>()
   const [baseOverride, setBaseOverride] = useState<string>()
   const [preview, setPreview] = useState<PreviewResponse | null>(null)
+  const [lockedSelections, setLockedSelections] = useState<ResourceSelection[] | null>(null)
+  const [lockSignature, setLockSignature] = useState<string>()
   const [current, setCurrent] = useState<Release | null>(release ?? null)
   const [errors, setErrors] = useState<FieldError[]>([])
   const [message, setMessage] = useState<{ text: string; tone: 'ok' | 'warn' | 'error' } | null>(null)
   const [busy, setBusy] = useState(false)
+
+  // Poll non-terminal releases automatically so operators see convergence without manual clicks.
+  useEffect(() => {
+    const id = current?.id
+    const state = (current?.state ?? '').toLowerCase()
+    if (!id || !state || state === 'converged' || state === 'failed' || state === 'aborted') {
+      return
+    }
+    let cancelled = false
+    let polls = 0
+    const timer = window.setInterval(() => {
+      polls += 1
+      if (polls > 20 || cancelled) {
+        window.clearInterval(timer)
+        return
+      }
+      void onRefreshRelease(id).then((next) => {
+        if (cancelled) return
+        setCurrent(next)
+        const nextState = (next.state ?? '').toLowerCase()
+        if (nextState === 'converged') {
+          setMessage({ text: `Publish ${next.id} converged.`, tone: 'ok' })
+          window.clearInterval(timer)
+        } else if (nextState === 'failed' || nextState === 'aborted') {
+          setMessage({ text: `Publish ${next.id} ended in ${next.state}.`, tone: 'error' })
+          window.clearInterval(timer)
+        }
+      }).catch(() => {
+        window.clearInterval(timer)
+      })
+    }, 1000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [current?.id, current?.state, onRefreshRelease])
 
   const groups = getReleaseGroups(status)
   const group = groups.find((g) => g.releaseGroup === selectedGroup) ??
@@ -42,17 +91,56 @@ export function PublishPanel({
   const baseRevision = baseOverride ?? group?.desiredRevision ?? ''
   const requestId = requestIdOverride ?? generatedRequestId
   const readiness = describePublishReadiness(current ?? undefined, status ?? undefined)
+  let currentSignature = ''
+  try {
+    currentSignature = selectionSignature(releaseGroup, baseRevision, buildSelections(releaseGroup))
+  } catch {
+    // The selection builder throws for an unscoped status; Preview reports it.
+    currentSignature = 'unavailable'
+  }
+  const previewStale = lockSignature !== undefined && lockSignature !== currentSignature
+  const canPublish = Boolean(group && lockedSelections && !previewStale)
+
+  function clearPreviewLock() {
+    setPreview(null)
+    setLockedSelections(null)
+    setLockSignature(undefined)
+  }
 
   async function handlePreview() {
     if (!group) return
     setBusy(true)
     setMessage(null)
-    setPreview(null)
+    clearPreviewLock()
     try {
-      const result = await onPreview({ releaseGroup, baseRevision })
+      const selections = buildSelections(releaseGroup)
+      const signature = selectionSignature(releaseGroup, baseRevision, selections)
+      const result = await onPreview({ releaseGroup, baseRevision, selections })
       setPreview(result)
+      const issues = blockingIssues(result.issues)
+      if (issues.length) {
+        setMessage({
+          text: `Preview found blocking issues; Publish stays locked. ${formatIssues(issues).join(' ')}`,
+          tone: 'error',
+        })
+        return
+      }
+      setLockedSelections(selections)
+      setLockSignature(signature)
+      setMessage({
+        text: `Preview locked ${selections.length} declaration(s). Publish will reuse this exact selection.`,
+        tone: 'ok',
+      })
     } catch (err) {
-      setMessage({ text: err instanceof Error ? err.message : 'Preview failed.', tone: 'error' })
+      if (err instanceof AdminAPIError && err.status === 422) {
+        const issues = formatIssues(err.api.issues)
+        setMessage({
+          text: issues.length ? `Preview rejected; Publish stays locked. ${issues.join(' ')}` : 'Preview rejected; Publish stays locked.',
+          tone: 'error',
+        })
+      } else {
+        setMessage({ text: err instanceof Error ? err.message : 'Preview failed.', tone: 'error' })
+      }
     } finally {
       setBusy(false)
     }
@@ -60,13 +148,35 @@ export function PublishPanel({
 
   async function handlePublish() {
     if (!group) return
+    if (!lockedSelections || previewStale) {
+      setMessage({
+        text: previewStale
+          ? 'Release group, base revision, or declarations changed. Run Preview again before Publish.'
+          : 'Run Preview first to lock the release selection, then publish.',
+        tone: 'warn',
+      })
+      return
+    }
     const fieldErrors = validateReleaseRequest({ requestId, releaseGroup, baseRevision })
     setErrors(fieldErrors)
     if (fieldErrors.length) return
     setBusy(true)
     setMessage(null)
     try {
-      const created = await onPublish({ requestId, releaseGroup, baseRevision })
+      const created = await onPublish({
+        requestId,
+        releaseGroup,
+        baseRevision,
+        selections: lockedSelections,
+      })
+      const issues = blockingIssues(created.issues)
+      if (issues.length) {
+        setMessage({
+          text: `Publish response contained blocking issues; do not treat it as live. ${formatIssues(issues).join(' ')}`,
+          tone: 'error',
+        })
+        return
+      }
       setCurrent(created)
       if (requestIdOverride === undefined) setGeneratedRequestId(makeRequestId())
       if ((created.state ?? '').toLowerCase() !== 'converged') {
@@ -100,8 +210,32 @@ export function PublishPanel({
       <div className="min-w-0 space-y-5">
         <section className="panel panel-body" aria-labelledby="prepare-title" aria-busy={busy}>
           <div>
-            <h2 id="prepare-title">Release configuration</h2>
-            <p className="muted mt-1">Choose a group to review and publish its declarations.</p>
+            <h2 id="prepare-title">Publish drafts</h2>
+            <p className="muted mt-1">
+              Saving a resource does not publish it. Preview, then Publish, to make the current drafts live.
+            </p>
+          </div>
+          <div className={unpublishedEdits ? 'warn' : group?.desiredRevision ? 'ok' : 'banner'} data-testid="publish-state">
+            {group?.desiredRevision ? (
+              <p>
+                Live plan for <strong>{group.releaseGroup}</strong> is{' '}
+                <code title={group.desiredRevision}>{shortRevision(group.desiredRevision)}</code>
+                {' · '}{group.converged ? 'converged' : 'not converged'}.
+              </p>
+            ) : (
+              <p>Nothing has been published for {releaseGroup || 'this gateway'} yet.</p>
+            )}
+            {unpublishedEdits ? (
+              <p className="mt-1">You changed drafts after the last publish. They are not live until you publish again.</p>
+            ) : (
+              <p className="mt-1">No draft edits in this session are waiting to be published.</p>
+            )}
+            {current ? (
+              <p className="mt-1">
+                Last publish this session: <strong>{current.state}</strong>, plan{' '}
+                <code title={current.candidateRevision}>{shortRevision(current.candidateRevision)}</code>.
+              </p>
+            ) : null}
           </div>
           <label>
             Release group
@@ -110,40 +244,44 @@ export function PublishPanel({
               disabled={busy || groups.length === 0}
               onChange={(e) => {
                 setSelectedGroup(e.target.value || undefined)
-                setPreview(null)
+                clearPreviewLock()
               }}
             >
               <option value="">Select a release group</option>
               {groups.map((g) => <option value={g.releaseGroup} key={g.releaseGroup}>{g.releaseGroup}</option>)}
             </select>
           </label>
-          <div className="grid-2">
-            <label>
-              Base revision
-              <input
-                className="font-mono"
-                value={baseRevision}
-                disabled={busy || !group}
-                placeholder={group?.desiredRevision === '' ? 'No committed revision yet' : undefined}
-                onChange={(e) => {
-                  setBaseOverride(e.target.value)
-                  setPreview(null)
-                }}
-              />
-            </label>
-            <label>
-              Request ID
-              <input className="font-mono" value={requestId} disabled={busy} onChange={(e) => setRequestIdOverride(e.target.value)} />
-            </label>
-          </div>
-          {baseOverride !== undefined ? (
-            <button type="button" className="btn" disabled={busy || !group} onClick={() => {
-              setBaseOverride(undefined)
-              setPreview(null)
-            }}>
-              Use current revision
-            </button>
-          ) : null}
+          <details className="rounded-lg border border-slate-200 px-3 py-2">
+            <summary className="cursor-pointer font-medium">Advanced identifiers</summary>
+            <div className="mt-3 grid gap-3">
+              <p className="muted text-xs">Filled in automatically. Change these only to retry a known publish or pin an older base.</p>
+              <label>
+                Base revision
+                <input
+                  className="font-mono"
+                  value={baseRevision}
+                  disabled={busy || !group}
+                  placeholder={group?.desiredRevision === '' ? 'No committed revision yet' : undefined}
+                  onChange={(e) => {
+                    setBaseOverride(e.target.value)
+                    clearPreviewLock()
+                  }}
+                />
+              </label>
+              <label>
+                Request ID
+                <input className="font-mono" value={requestId} disabled={busy} onChange={(e) => setRequestIdOverride(e.target.value)} />
+              </label>
+              {baseOverride !== undefined ? (
+                <button type="button" className="btn" disabled={busy || !group} onClick={() => {
+                  setBaseOverride(undefined)
+                  clearPreviewLock()
+                }}>
+                  Use current revision
+                </button>
+              ) : null}
+            </div>
+          </details>
           {errors.map((err) => (
             <p key={err.field} className="error" role="alert" data-testid="validation-error">
               {err.field}: {err.message}
@@ -153,7 +291,18 @@ export function PublishPanel({
             <button type="button" className="btn" disabled={busy || !group} onClick={handlePreview}>
               <ClipboardCheck size={16} aria-hidden="true" /> Preview
             </button>
-            <button type="button" className="btn btn-primary" disabled={busy || !group} onClick={handlePublish} data-testid="publish-button">
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || !canPublish}
+              onClick={handlePublish}
+              data-testid="publish-button"
+              title={canPublish
+                ? undefined
+                : previewStale
+                  ? 'Selection or base changed; preview again'
+                  : 'Preview first to lock the selection'}
+            >
               <Send size={15} aria-hidden="true" /> Publish
             </button>
           </div>
@@ -197,6 +346,22 @@ export function PublishPanel({
       </div>
     </div>
   )
+}
+
+function selectionSignature(
+  releaseGroup: string, baseRevision: string, selections: ResourceSelection[],
+): string {
+  const ordered = [...selections].sort((a, b) =>
+    [a.namespace, a.kind, a.name, a.revision].join('\x00').localeCompare(
+      [b.namespace, b.kind, b.name, b.revision].join('\x00'),
+    ),
+  )
+  return JSON.stringify({ releaseGroup, baseRevision, selections: ordered })
+}
+
+function shortRevision(revision: string): string {
+  if (revision.length <= 18) return revision
+  return `${revision.slice(0, 12)}…${revision.slice(-4)}`
 }
 
 function makeRequestId(): string {

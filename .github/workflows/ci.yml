@@ -22,6 +22,16 @@ jobs:
           version: v2.13.2
           install-mode: binary
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Build Dashboard assets for embedding
+        working-directory: dashboard
+        run: npm ci && npm run build
+
       - name: Run Core and Operator gates
         run: make ci
 
@@ -33,6 +43,35 @@ jobs:
           name: inferbraid-core-${{ github.sha }}
           path: dist/
           if-no-files-found: error
+
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Install dashboard dependencies
+        run: npm ci
+
+      - name: Dashboard tests
+        run: npm test
+
+      - name: Dashboard lint
+        run: npm run lint
+
+      - name: Dashboard build
+        run: npm run build
+
+      - name: Check whitespace and EOF conventions
+        working-directory: .
+        run: git diff --check
 
   api:
     runs-on: ubuntu-latest
@@ -62,3 +101,79 @@ jobs:
 
       - name: Run schema and generation gates
         run: make check-api
+
+  core-image:
+    needs: core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+          cache: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: inferbraid-core-${{ github.sha }}
+          path: dist/
+
+      - name: Build versioned Core image
+        run: make artifacts-image VERSION="${GITHUB_SHA}" SAVE_IMAGE=1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inferbraid-core-image-${{ github.sha }}
+          path: |
+            dist/core-image-*.buildinfo
+            dist/inferbraid-core-image-*.tar
+            dist/inferbraid-core-image-*.tar.sha256
+          if-no-files-found: error
+
+  production-candidate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: inferbraid
+          POSTGRES_PASSWORD: inferbraid
+          POSTGRES_DB: inferbraid
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U inferbraid -d inferbraid"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      INFERBRAID_TEST_POSTGRES_DSN: postgres://inferbraid:inferbraid@127.0.0.1:5432/inferbraid?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+          cache: true
+
+      - name: Real PostgreSQL Store gate
+        run: make test-store-pg
+
+      - name: Multi-process mTLS + PostgreSQL split gate
+        run: make test-integration-pg
+
+      - name: Upgrade and drain recovery gate
+        run: make test-upgrade-required
+
+      - name: Record gate context
+        run: |
+          mkdir -p dist
+          printf 'postgres=%s\n' "$INFERBRAID_TEST_POSTGRES_DSN" >dist/production-candidate-context.txt
+          psql "$INFERBRAID_TEST_POSTGRES_DSN" -Atc 'select version()' >>dist/production-candidate-context.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inferbraid-production-candidate-${{ github.sha }}
+          path: dist/production-candidate-context.txt
+          if-no-files-found: error

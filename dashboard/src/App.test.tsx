@@ -25,19 +25,22 @@ describe('Dashboard Admin flows', () => {
     expect(await screen.findByTestId('auth-error')).toHaveTextContent(/not authorized|unauthorized/i)
   })
 
-  it('combines name search and resource type filters and can clear an empty result', async () => {
+  it('filters by resource type tabs and can clear an empty name search', async () => {
     const user = userEvent.setup()
     render(<App useFixture />)
     await signIn(user)
-    const search = await screen.findByRole('searchbox', { name: 'Search resources' })
+    await user.click(await screen.findByTestId('type-tab-pool'))
+    const search = screen.getByRole('searchbox')
     await user.type(search, 'DEFAULT/GPU')
     expect(screen.getByTestId('resource-row-pool-gpu-pool')).toBeInTheDocument()
-    expect(screen.queryByTestId('resource-row-entry-chat')).not.toBeInTheDocument()
-    await user.selectOptions(screen.getByLabelText('Resource type'), 'entry')
+    await user.clear(search)
+    await user.type(search, 'missing-name')
     expect(screen.getByText('No matching resources')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
-    expect(screen.getByTestId('resource-row-entry-chat')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Clear search' }))
     expect(screen.getByTestId('resource-row-pool-gpu-pool')).toBeInTheDocument()
+    await user.click(screen.getByTestId('type-tab-entry'))
+    expect(screen.getByTestId('resource-row-entry-chat')).toBeInTheDocument()
+    expect(screen.queryByTestId('resource-row-pool-gpu-pool')).not.toBeInTheDocument()
   })
 
   it('shows sign-in progress and does not send duplicate requests', async () => {
@@ -62,7 +65,17 @@ describe('Dashboard Admin flows', () => {
     } finally {
       finish()
     }
-    await screen.findByTestId('resource-table')
+    await screen.findByTestId('overview')
+  })
+
+  it('explains that access logs require an entry observer', async () => {
+    const user = userEvent.setup()
+    render(<App useFixture />)
+    await signIn(user)
+    expect(await screen.findByText(/Only an Observer mounted on an Entry/i)).toHaveTextContent(
+      /asynchronously.*no access log/i,
+    )
+    expect(screen.queryByText(/Each data-plane request is printed/i)).not.toBeInTheDocument()
   })
 
   it('can refresh the inventory without starting a new session', async () => {
@@ -76,8 +89,10 @@ describe('Dashboard Admin flows', () => {
       return fixtureFetch(input, init)
     }} />)
     await signIn(user)
-    expect(await screen.findByText('No resources available')).toBeInTheDocument()
+    await user.click(await screen.findByTestId('type-tab-route'))
+    expect(await screen.findByText(/No model routes yet/i)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    await user.click(await screen.findByTestId('type-tab-entry'))
     expect(await screen.findByTestId('resource-row-entry-chat')).toBeInTheDocument()
   })
 
@@ -97,7 +112,8 @@ describe('Dashboard Admin flows', () => {
     const user = userEvent.setup()
     render(<App useFixture />)
     await signIn(user)
-    const open = await screen.findByRole('button', { name: 'Inspect default/chat' })
+    await user.click(await screen.findByTestId('type-tab-entry'))
+    const open = await screen.findByTestId('edit-entry-chat')
     open.focus()
     await user.keyboard('{Enter}')
     const host = await screen.findByTestId('field-host')
@@ -126,6 +142,7 @@ describe('Dashboard Admin flows', () => {
     const user = userEvent.setup()
     render(<App useFixture fixtureState={state} fetchImpl={fetchImpl} />)
     await signIn(user)
+    await user.click(await screen.findByTestId('type-tab-entry'))
     await user.click(await screen.findByTestId('resource-row-entry-chat'))
     const host = await screen.findByTestId('field-host')
     await user.clear(host)
@@ -140,6 +157,8 @@ describe('Dashboard Admin flows', () => {
     render(<App useFixture />)
     await signIn(user)
     await user.click(screen.getByTestId('tab-publish'))
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await screen.findByTestId('publish-message')
     await user.click(screen.getByTestId('publish-button'))
     expect(await screen.findByTestId('publish-message')).toHaveTextContent(/not converged/i)
     expect(screen.getByTestId('convergence-banner')).toHaveTextContent(/not converged/i)
@@ -150,6 +169,7 @@ describe('Dashboard Admin flows', () => {
     const user = userEvent.setup()
     render(<App useFixture />)
     await signIn(user)
+    await user.click(await screen.findByTestId('type-tab-credential'))
     await user.click(await screen.findByTestId('resource-row-credential-upstream-key'))
     const material = await screen.findByTestId('credential-material')
     await user.type(material, 'plain-secret-value')
@@ -175,7 +195,8 @@ describe('Dashboard Admin flows', () => {
       return response
     }} />)
     await signIn(user)
-    await user.click(await screen.findByRole('button', { name: 'Inspect default/upstream-key' }))
+    await user.click(await screen.findByTestId('type-tab-credential'))
+    await user.click(await screen.findByTestId('edit-credential-upstream-key'))
     const material = await screen.findByTestId('credential-material')
     await user.type(material, 'fake-key')
     await user.click(screen.getByRole('button', { name: /write credential version/i }))
@@ -188,6 +209,7 @@ describe('Dashboard Admin flows', () => {
     const user = userEvent.setup()
     render(<App useFixture />)
     await signIn(user)
+    await user.click(await screen.findByTestId('type-tab-pool'))
     await user.click(await screen.findByTestId('delete-pool-gpu-pool'))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByTestId('crd-reconcile-warning')).toHaveTextContent(CRD_DELETE_WARNING)

@@ -1,5 +1,5 @@
 import type {
-  BackendPool, Credential, Entry, ListedResource, ModelRoute, PluginMount, PluginVersion,
+  BackendPool, CallerKey, Credential, Entry, ListedResource, ModelRoute, PluginMount, PluginVersion,
   ResourceKind, ResourceMeta, ResourceSelection,
 } from '../api/types'
 
@@ -10,6 +10,7 @@ export function readSnapshot(resources: unknown) {
     routes: declarations<ModelRoute>(raw.routes),
     pools: declarations<BackendPool>(raw.pools),
     credentials: declarations<Credential>(raw.credentials),
+    callerKeys: declarations<CallerKey>(raw.callerKeys),
     plugins: declarations<PluginVersion>(raw.plugins),
   }
 }

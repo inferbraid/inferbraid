@@ -1,23 +1,74 @@
 import { useState, type FormEvent } from 'react'
-import type { Entry, EntrySpec } from '../api/types'
+import type { Entry, EntrySpec, PluginMount } from '../api/types'
+import {
+  apiKeyRowsFromConfig, buildPrimaryAuth, emptyForwardDraft, emptyJwtDraft,
+  forwardDraftFromConfig, isGlobalApiKeysConfig, jwtDraftFromConfig,
+  type ApiKeyRow, type ForwardAuthDraft, type JwtDraft,
+} from '../lib/authConfig'
+import {
+  buildObserverMounts,
+  builtinAuthPlugins,
+  builtinObserverPlugins,
+  observerActives,
+  unavailableAuthPlugins,
+  withCurrent,
+} from '../lib/catalog'
 import { retainDraftOnConflict, type ConflictState } from '../lib/conflicts'
 import { validateEntrySpec, type FieldError } from '../lib/validation'
+import { CallerAuthEditor } from './CallerAuthFields'
 import { SourceBadge } from './SourceBadge'
 
 export interface EntryFormProps {
   entry: Entry
   onSave: (spec: EntrySpec, ifMatch: string) => Promise<Entry>
   disabled?: boolean
+  /** Known release groups from Admin status; used for a simple select when present. */
+  groups?: string[]
 }
 
-export function EntryForm({ entry, onSave, disabled }: EntryFormProps) {
-  const [draft, setDraft] = useState<EntrySpec>({ ...entry.spec })
+const DEFAULT_LISTENER = 'data'
+const DEFAULT_PROTOCOL = 'openai-chat@builtin'
+
+type EntryWithAuthMode = Entry & { authMode?: 'public' | 'trusted' }
+
+export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormProps) {
+  const savedWithMode = entry as EntryWithAuthMode
+  const [draft, setDraft] = useState<EntrySpec>({
+    ...entry.spec,
+    listener: entry.spec.listener || DEFAULT_LISTENER,
+    protocol: { ...entry.spec.protocol, active: entry.spec.protocol?.active || DEFAULT_PROTOCOL },
+  })
   const [revision, setRevision] = useState(entry.meta.revision)
   const [errors, setErrors] = useState<FieldError[]>([])
   const [conflict, setConflict] = useState<ConflictState<EntrySpec> | null>(null)
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
+  const savedAuth = entry.spec.primaryAuth
+  const [entryAuthMode, setEntryAuthMode] = useState<'public' | 'trusted'>(
+    savedWithMode.authMode === 'trusted' || savedWithMode.authMode === 'public'
+      ? savedWithMode.authMode
+      : (savedAuth?.active ? 'public' : 'trusted'),
+  )
+  const [authMode, setAuthMode] = useState(savedAuth?.active ? 'plugin' : 'anonymous')
+  const [authPlugin, setAuthPlugin] = useState(savedAuth?.active || builtinAuthPlugins[0])
+  const [authDirty, setAuthDirty] = useState(false)
+  const [keyRows, setKeyRows] = useState<ApiKeyRow[]>(() => initialKeyRows(entry))
+  const [useGlobalKeys, setUseGlobalKeys] = useState<boolean>(() => {
+    if (savedAuth?.active === 'api-key@builtin') {
+      if (isGlobalApiKeysConfig(savedAuth.config)) return true
+      return initialKeyRows(entry).every((row) => !row.id && !row.subject)
+    }
+    return true
+  })
+  const [jwt, setJwt] = useState<JwtDraft>(() => savedAuth?.active === 'jwt@builtin' ? jwtDraftFromConfig(savedAuth.config) : emptyJwtDraft())
+  const [forward, setForward] = useState<ForwardAuthDraft>(() => (
+    savedAuth?.active === 'forward-auth@builtin' ? forwardDraftFromConfig(savedAuth.config) : emptyForwardDraft()
+  ))
+  const groupOptions = groups.length ? groups : [draft.releaseGroup].filter(Boolean)
+  const authOptions = withPlugin(builtinAuthPlugins, savedAuth?.active)
+  const [observers, setObservers] = useState<string[]>(() => observerActives(entry.spec.observerPlugins))
+  const observerOptions = withCurrent([...builtinObserverPlugins], observers)
 
   function update<K extends keyof EntrySpec>(key: K, value: EntrySpec[K]) {
     setDraft((prev) => ({ ...prev, [key]: value }))
@@ -26,21 +77,46 @@ export function EntryForm({ entry, onSave, disabled }: EntryFormProps) {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    const fieldErrors = validateEntrySpec(draft)
+    const auth = resolvePrimaryAuth(authMode, authPlugin, authDirty, draft.primaryAuth, { keyRows, useGlobalKeys, jwt, forward })
+    if (auth.error) {
+      setFormError(auth.error)
+      return
+    }
+    if (entryAuthMode === 'public' && !auth.mount) {
+      setFormError('A public entry requires a primary authentication plugin.')
+      return
+    }
+    const next: EntrySpec = {
+      ...draft,
+      listener: draft.listener.trim() || DEFAULT_LISTENER,
+      protocol: { ...draft.protocol, active: draft.protocol?.active || DEFAULT_PROTOCOL },
+      primaryAuth: auth.mount,
+      observerPlugins: buildObserverMounts(observers, draft.observerPlugins),
+      authMode: entryAuthMode,
+    } as EntrySpec
+    const fieldErrors = validateEntrySpec(next)
     setErrors(fieldErrors)
     if (fieldErrors.length) return
     setBusy(true)
     setFormError(null)
     try {
-      const saved = await onSave(draft, revision)
-      setRevision(saved.meta.revision)
-      setDraft({ ...saved.spec })
+      const savedEntry = await onSave(next, revision)
+      const savedMode = (savedEntry as EntryWithAuthMode).authMode
+      setRevision(savedEntry.meta.revision)
+      setDraft({
+        ...savedEntry.spec,
+        listener: savedEntry.spec.listener || DEFAULT_LISTENER,
+        protocol: { ...savedEntry.spec.protocol, active: savedEntry.spec.protocol?.active || DEFAULT_PROTOCOL },
+      })
+      if (savedMode === 'public' || savedMode === 'trusted') setEntryAuthMode(savedMode)
+      setKeyRows(initialKeyRows(savedEntry))
+      setObservers(observerActives(savedEntry.spec.observerPlugins))
+      setAuthDirty(false)
       setConflict(null)
       setSaved(true)
     } catch (err) {
-      const kept = retainDraftOnConflict(draft, err, revision)
+      const kept = retainDraftOnConflict(next, err, revision)
       if (kept) {
-        // Keep user input; do not overwrite from server.
         setConflict(kept)
         setFormError(kept.message)
       } else {
@@ -62,33 +138,22 @@ export function EntryForm({ entry, onSave, disabled }: EntryFormProps) {
           Entry · {entry.meta.namespace} · <code data-testid="entry-revision">{revision}</code>
         </p>
       </div>
-      <label>
-        Release group
-        <input
-          value={draft.releaseGroup}
-          disabled={disabled || busy}
-          onChange={(ev) => update('releaseGroup', ev.target.value)}
-          data-testid="field-releaseGroup"
-        />
-      </label>
-      <label>
-        Listener
-        <input
-          value={draft.listener}
-          disabled={disabled || busy}
-          onChange={(ev) => update('listener', ev.target.value)}
-          data-testid="field-listener"
-        />
-      </label>
-      <label>
-        Host
-        <input
-          value={draft.host}
-          disabled={disabled || busy}
-          onChange={(ev) => update('host', ev.target.value)}
-          data-testid="field-host"
-        />
-      </label>
+
+      <div className="stack">
+        <label>
+          Host
+          <input
+            value={draft.host}
+            disabled={disabled || busy}
+            onChange={(ev) => update('host', ev.target.value)}
+            data-testid="field-host"
+            placeholder="* or api.example.test"
+          />
+        </label>
+        <p className="hint">
+          Exact host, <code>*.example.test</code>, or <code>*</code> for any Host header. A literal <code>127.0.0.1</code> will not match requests to the machine IP.
+        </p>
+      </div>
       <label>
         Path prefix
         <input
@@ -99,23 +164,155 @@ export function EntryForm({ entry, onSave, disabled }: EntryFormProps) {
         />
       </label>
       <label>
-        Match mode
-        <input
+        Match by
+        <select
           value={draft.matchMode}
           disabled={disabled || busy}
           onChange={(ev) => update('matchMode', ev.target.value)}
           data-testid="field-matchMode"
-        />
+        >
+          <option value="by_model">Model name in the request</option>
+          <option value="by_path">URL path</option>
+          <option value="passthrough">Path passthrough</option>
+        </select>
       </label>
       <label>
-        Protocol active
-        <input
-          value={draft.protocol.active}
+        Entry access mode
+        <select
+          value={entryAuthMode}
           disabled={disabled || busy}
-          onChange={(ev) => update('protocol', { ...draft.protocol, active: ev.target.value })}
-          data-testid="field-protocol-active"
-        />
+          onChange={(ev) => {
+            setEntryAuthMode(ev.target.value === 'trusted' ? 'trusted' : 'public')
+            setSaved(false)
+          }}
+          data-testid="field-entry-auth-mode"
+        >
+          <option value="public">Public — primary authentication required</option>
+          <option value="trusted">Trusted ingress — anonymous callers allowed</option>
+        </select>
+        <span className="muted text-xs">Trust is declared here, never inferred from the request Host.</span>
       </label>
+      <label>
+        Caller authentication
+        <select
+          value={authMode}
+          disabled={disabled || busy}
+          onChange={(ev) => {
+            setAuthMode(ev.target.value)
+            setAuthDirty(true)
+            setSaved(false)
+          }}
+          data-testid="field-caller-auth"
+        >
+          <option value="anonymous">No authentication (trusted ingress only)</option>
+          <option value="plugin">Builtin authentication plugin</option>
+        </select>
+      </label>
+      {authMode === 'plugin' && (unavailableAuthPlugins as readonly string[]).includes(authPlugin) ? (
+        <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="status">
+          <code>{authPlugin}</code> is retained for migration but is not publishable on the formal request path.
+          Switch to <code>api-key@builtin</code> before the next preview/publish.
+        </p>
+      ) : null}
+      {authMode === 'plugin' ? (
+        <label>
+          Authentication plugin
+          <select
+            value={authPlugin}
+            disabled={disabled || busy}
+            onChange={(ev) => {
+              setAuthPlugin(ev.target.value)
+              setAuthDirty(true)
+              setSaved(false)
+            }}
+            data-testid="field-auth-plugin"
+          >
+            {authOptions.map((plugin) => (
+              <option key={plugin} value={plugin}>
+                {(unavailableAuthPlugins as readonly string[]).includes(plugin)
+                  ? `${plugin} (unsupported — migrate)`
+                  : plugin}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {authMode === 'plugin' ? (
+        <CallerAuthEditor
+          plugin={authPlugin}
+          rows={keyRows}
+          useGlobalKeys={useGlobalKeys}
+          onUseGlobalKeys={(next) => { setAuthDirty(true); setSaved(false); setUseGlobalKeys(next) }}
+          onRows={(next) => { setAuthDirty(true); setSaved(false); setKeyRows(next) }}
+          jwt={jwt}
+          onJwt={(next) => { setAuthDirty(true); setSaved(false); setJwt(next) }}
+          forward={forward}
+          onForward={(next) => { setAuthDirty(true); setSaved(false); setForward(next) }}
+          disabled={disabled || busy}
+        />
+      ) : null}
+
+      {groupOptions.length > 1 ? (
+        <label>
+          Publish ring
+          <select
+            value={draft.releaseGroup}
+            disabled={disabled || busy}
+            onChange={(ev) => update('releaseGroup', ev.target.value)}
+            data-testid="field-releaseGroup"
+          >
+            {groupOptions.map((group) => (
+              <option key={group} value={group}>{group}</option>
+            ))}
+          </select>
+          <span className="muted text-xs">Which data-plane ring gets this entry when you publish.</span>
+        </label>
+      ) : (
+        <>
+          <input type="hidden" name="releaseGroup" value={draft.releaseGroup} data-testid="field-releaseGroup" readOnly />
+          <p className="muted text-xs">
+            Publish ring <code>{draft.releaseGroup || 'default'}</code> · listener <code>{draft.listener || DEFAULT_LISTENER}</code> · protocol{' '}
+            <code>{draft.protocol.active || DEFAULT_PROTOCOL}</code>. Saving keeps these stored values. New entries use listener <code>{DEFAULT_LISTENER}</code>.
+          </p>
+        </>
+      )}
+
+      {groupOptions.length > 1 ? (
+        <p className="muted text-xs">
+          Listener <code>{draft.listener || DEFAULT_LISTENER}</code> and protocol <code>{draft.protocol.active || DEFAULT_PROTOCOL}</code> stay
+          as stored. The local data plane matches listener <code>{DEFAULT_LISTENER}</code>.
+        </p>
+      ) : null}
+
+      <fieldset className="choice-card" data-testid="field-observers">
+        <legend>Observers</legend>
+        <p className="hint">Async access logs / metrics. Nothing is emitted unless at least one is mounted.</p>
+        <div className="stack gap-2">
+          {observerOptions.map((plugin) => {
+            const checked = observers.includes(plugin)
+            return (
+              <label key={plugin} className="choice">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={disabled || busy}
+                  data-testid={`observer-${plugin}`}
+                  onChange={(event) => {
+                    setObservers((prev) => (
+                      event.target.checked
+                        ? [...prev, plugin]
+                        : prev.filter((item) => item !== plugin)
+                    ))
+                    setSaved(false)
+                  }}
+                />
+                <span><code>{plugin}</code></span>
+              </label>
+            )
+          })}
+        </div>
+      </fieldset>
+
       {errors.map((err) => (
         <p key={err.field} className="error" role="alert" data-testid="validation-error">
           {err.field}: {err.message}
@@ -140,4 +337,42 @@ export function EntryForm({ entry, onSave, disabled }: EntryFormProps) {
       </div>
     </form>
   )
+}
+
+function initialKeyRows(entry: Entry): ApiKeyRow[] {
+  if (Array.isArray(entry.callerKeys) && entry.callerKeys.length > 0) {
+    return entry.callerKeys.map((item) => ({
+      id: item.id,
+      secret: '',
+      subject: item.subject,
+      ...(item.attrs ? { attrs: item.attrs } : {}),
+      ...(item.allowedModels !== undefined ? { allowedModels: item.allowedModels } : {}),
+    }))
+  }
+  const auth = entry.spec.primaryAuth
+  const rows = auth?.active === 'api-key@builtin' ? apiKeyRowsFromConfig(auth.config) : []
+  return rows.length ? rows : (isGlobalApiKeysConfig(auth?.config) ? [] : [{ secret: '', subject: '' }])
+}
+
+function resolvePrimaryAuth(
+  mode: string,
+  plugin: string,
+  dirty: boolean,
+  current: PluginMount | undefined,
+  drafts: { keyRows: ApiKeyRow[]; useGlobalKeys: boolean; jwt: JwtDraft; forward: ForwardAuthDraft },
+): { mount?: PluginMount; error?: string } {
+  if (mode !== 'plugin') return {}
+  if (!dirty && current?.active === plugin) return { mount: current }
+  return buildPrimaryAuth({
+    plugin,
+    useGlobalKeys: drafts.useGlobalKeys,
+    apiKeys: drafts.keyRows,
+    jwt: drafts.jwt,
+    forward: drafts.forward,
+  }, current)
+}
+
+function withPlugin(plugins: readonly string[], current?: string): string[] {
+  if (!current || plugins.includes(current)) return [...plugins]
+  return [current, ...plugins]
 }

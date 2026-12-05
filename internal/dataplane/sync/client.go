@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
@@ -26,7 +27,22 @@ var (
 	ErrPlanMismatch = errors.New("control message does not match the applied plan")
 	// ErrDraining indicates that instance ingress is being drained.
 	ErrDraining = errors.New("data plane instance is draining")
+	// ErrRevocationViewUnavailable prevents new use when no local revocation
+	// view is installed. Missing views always fail closed.
+	ErrRevocationViewUnavailable = errors.New("data plane revocation view is unavailable")
 )
+
+// RevocationSink is the local, Store-free revocation view consumed by the sync
+// client. Implementations must fail closed when freshness cannot be proven.
+type RevocationSink interface {
+	BeginSession(string)
+	Session() string
+	BeginRefresh(string) (syncv1.Refresh, error)
+	ApplyRefresh(syncv1.RefreshResult) error
+	ApplySnapshot(syncv1.Snapshot) error
+	CheckNewUse(syncv1.RevocationKind, string) error
+	Track(context.Context, syncv1.RevocationKind, string) (context.Context, func())
+}
 
 // WarmupHook prepares one class of immutable plan dependency.
 type WarmupHook func(context.Context, planv1.Plan) error
@@ -49,6 +65,7 @@ type Config struct {
 	Holder          *plan.Holder
 	Warmup          WarmupHooks
 	PrepareRuntime  func(context.Context, planv1.Plan) (PreparedRuntime, error)
+	Revocations     RevocationSink
 }
 
 // PreparedRuntime owns the dependencies warmed for one candidate. Activate
@@ -68,6 +85,7 @@ type Client struct {
 	holder          *plan.Holder
 	warmup          WarmupHooks
 	prepareRuntime  func(context.Context, planv1.Plan) (PreparedRuntime, error)
+	revocations     RevocationSink
 
 	transition sync.Mutex
 	mu         sync.Mutex
@@ -86,6 +104,8 @@ type Client struct {
 	pendingDrained      []plan.Identity
 	pendingInstances    []string
 	demoRequests        int
+	nextRefresh         uint64
+	pendingRevocation   []syncv1.ControlMessage
 }
 
 type stagedPlan struct {
@@ -129,6 +149,7 @@ func NewClient(cfg Config) (*Client, error) {
 		holder:          holder,
 		warmup:          cfg.Warmup,
 		prepareRuntime:  cfg.PrepareRuntime,
+		revocations:     cfg.Revocations,
 		activated:       make(map[string]string),
 	}
 	holder.AddReclaimHook(client.planReclaimed)
@@ -146,6 +167,10 @@ func (c *Client) BeginSession() *Session {
 	c.currentSession = c.nextSession
 	c.releaseGroup = ""
 	c.sessionGeneration = ""
+	c.pendingRevocation = nil
+	if c.revocations != nil {
+		c.revocations.BeginSession("")
+	}
 	previous := c.staged
 	c.staged = nil
 	c.prepareSequence++
@@ -195,7 +220,133 @@ func (s *Session) AcceptHello(ack syncv1.HelloAck) error {
 	}
 	c.releaseGroup = ack.ReleaseGroup
 	c.sessionGeneration = ack.SessionGeneration
+	if c.revocations != nil {
+		c.revocations.BeginSession(ack.SessionGeneration)
+		c.nextRefresh++
+		refresh, err := c.revocations.BeginRefresh(
+			fmt.Sprintf("revocations-%d-%d", s.id, c.nextRefresh))
+		if err != nil {
+			return fmt.Errorf("dataplane sync: begin revocation refresh: %w", err)
+		}
+		c.pendingRevocation = append(c.pendingRevocation,
+			syncv1.ControlMessage{Refresh: &refresh})
+	}
 	return nil
+}
+
+// RevocationMessages returns the authoritative refresh started by AcceptHello
+// and any follow-up resync requests. Callers send these on the control stream.
+func (s *Session) RevocationMessages() []syncv1.ControlMessage {
+	if s == nil || s.client == nil {
+		return nil
+	}
+	c := s.client
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.currentSession != s.id {
+		return nil
+	}
+	out := c.pendingRevocation
+	c.pendingRevocation = nil
+	return out
+}
+
+type revocationFreshness interface {
+	NeedsRefresh(time.Duration) bool
+	BeginRefresh(string) (syncv1.Refresh, error)
+}
+
+// BeginRevocationRefreshIfNeeded starts one authoritative refresh when the
+// local view is missing or near expiry. Callers must send the returned
+// messages on the control stream.
+func (s *Session) BeginRevocationRefreshIfNeeded(leeway time.Duration) ([]syncv1.ControlMessage, error) {
+	if s == nil || s.client == nil {
+		return nil, ErrStaleSession
+	}
+	c := s.client
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.currentSession != s.id || c.sessionGeneration == "" {
+		return nil, ErrStaleSession
+	}
+	freshness, ok := c.revocations.(revocationFreshness)
+	if !ok || !freshness.NeedsRefresh(leeway) {
+		return nil, nil
+	}
+	c.nextRefresh++
+	refresh, err := freshness.BeginRefresh(fmt.Sprintf("revocations-%d-%d", s.id, c.nextRefresh))
+	if err != nil {
+		return nil, fmt.Errorf("dataplane sync: begin revocation refresh: %w", err)
+	}
+	return []syncv1.ControlMessage{{Refresh: &refresh}}, nil
+}
+
+// HandleRevocationMessage consumes revocation-scoped stream messages and
+// returns resync requests when freshness or identity cannot be proven.
+func (s *Session) HandleRevocationMessage(msg syncv1.ControlMessage) ([]syncv1.ControlMessage, error) {
+	if s == nil || s.client == nil {
+		return nil, ErrStaleSession
+	}
+	c := s.client
+	c.mu.Lock()
+	valid := c.currentSession == s.id && c.sessionGeneration != ""
+	c.mu.Unlock()
+	if !valid {
+		return nil, ErrStaleSession
+	}
+	if c.revocations == nil {
+		return nil, ErrRevocationViewUnavailable
+	}
+	switch {
+	case msg.Snapshot != nil && msg.Snapshot.Scope.Kind == syncv1.StreamRevocations:
+		if err := c.revocations.ApplySnapshot(*msg.Snapshot); err != nil {
+			return []syncv1.ControlMessage{c.revocationResync("snapshot_rejected")}, nil
+		}
+	case msg.RefreshResult != nil && msg.RefreshResult.Scope.Kind == syncv1.StreamRevocations:
+		if err := c.revocations.ApplyRefresh(*msg.RefreshResult); err != nil {
+			return []syncv1.ControlMessage{c.revocationResync("refresh_rejected")}, nil
+		}
+	case msg.Delta != nil && msg.Delta.Scope.Kind == syncv1.StreamRevocations:
+		return []syncv1.ControlMessage{c.revocationResync("delta_not_supported")}, nil
+	}
+	return nil, nil
+}
+
+func (c *Client) revocationResync(reason string) syncv1.ControlMessage {
+	c.mu.Lock()
+	generation := c.sessionGeneration
+	group := c.releaseGroup
+	c.mu.Unlock()
+	return syncv1.ControlMessage{Resync: &syncv1.Resync{
+		Scope: syncv1.StreamScope{
+			Kind:         syncv1.StreamRevocations,
+			ReleaseGroup: group,
+		},
+		Reason:            reason,
+		SessionGeneration: generation,
+	}}
+}
+
+// CheckNewUse is the request-path revocation gate. A missing or expired local
+// view fails closed; no Store or control-plane lookup occurs on this path.
+func (c *Client) CheckNewUse(kind syncv1.RevocationKind, versionID string) error {
+	if c == nil || c.revocations == nil {
+		return ErrRevocationViewUnavailable
+	}
+	return c.revocations.CheckNewUse(kind, versionID)
+}
+
+// TrackStream pins in-flight work to one immutable version for targeted hard
+// revocation cancellation.
+func (c *Client) TrackStream(
+	parent context.Context,
+	kind syncv1.RevocationKind,
+	versionID string,
+) (streamCtx context.Context, release func()) {
+	if c == nil || c.revocations == nil {
+		return context.WithCancel(parent)
+	}
+	return c.revocations.Track(parent, kind, versionID)
 }
 
 // Prepare validates and warms a full candidate plan without changing request traffic.
@@ -497,6 +648,7 @@ func (c *Client) Close() {
 	c.mu.Lock()
 	c.closed = true
 	c.admitted = false
+	c.pendingRevocation = nil
 	staged := c.staged
 	c.staged = nil
 	c.mu.Unlock()

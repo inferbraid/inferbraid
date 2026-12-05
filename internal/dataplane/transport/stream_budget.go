@@ -41,11 +41,17 @@ func doWithStreamBudget(client *http.Client, req *http.Request, firstResponseTim
 		return resp, err
 	}
 
-	// Only declared SSE gets a fresh body lifetime. Other responses retain the
-	// original total budget, including time spent waiting for the headers.
+	// The whole-request budget also covers SSE bodies. First-content and idle
+	// deadlines are enforced by the proxy; this is the hard outer lifetime.
 	var bodyTimer *time.Timer
-	if !IsEventStream(resp.Header) && totalTimeout > 0 {
-		bodyTimer = time.AfterFunc(totalTimeout-time.Since(start), ctxTimeout)
+	if totalTimeout > 0 {
+		remaining := totalTimeout - time.Since(start)
+		if remaining <= 0 {
+			_ = resp.Body.Close()
+			cancel(nil)
+			return nil, context.DeadlineExceeded
+		}
+		bodyTimer = time.AfterFunc(remaining, ctxTimeout)
 	}
 	resp.Body = &budgetBody{
 		ReadCloser: resp.Body, ctx: ctx,

@@ -42,9 +42,25 @@ export interface EntrySpec {
   observerPlugins?: PluginMount[]
 }
 
+/** AuthMode is declaration-level (alongside EntrySpec fields on PUT). */
+export type EntryAuthMode = 'public' | 'trusted'
+
+export interface EntryWrite extends EntrySpec {
+  authMode?: EntryAuthMode
+}
+
+export interface CallerKeyMetadata {
+  id: string
+  subject: string
+  attrs?: Record<string, string>
+  allowedModels?: string[]
+}
+
 export interface Entry {
   meta: ResourceMeta
   spec: EntrySpec
+  authMode?: EntryAuthMode
+  callerKeys?: CallerKeyMetadata[]
 }
 
 export interface RouteTarget {
@@ -117,6 +133,18 @@ export interface PluginVersion {
   spec: { version: string }
 }
 
+export interface BuiltinPluginInfo {
+  name: string
+  version: string
+  category: string
+  runtime: string
+  key: string
+  stages?: string[]
+  publishable?: boolean
+  state?: string
+  note?: string
+}
+
 export interface CredentialWrite {
   /** Write-only text. AdminClient encodes its UTF-8 bytes for the Admin API. */
   material: string
@@ -132,6 +160,38 @@ export interface CredentialVersion {
 export interface Credential {
   meta: ResourceMeta
   versions: CredentialVersion[]
+}
+
+export interface CallerKeySpec {
+  subject: string
+  attrs?: Record<string, string>
+  allowedModels?: string[]
+  allowedEntries?: string[]
+  keyPrefix?: string
+  enabled: boolean
+  expiresAt?: string
+  description?: string
+}
+
+export interface CallerKey {
+  meta: ResourceMeta
+  spec: CallerKeySpec
+}
+
+export interface CallerKeyWrite {
+  subject?: string
+  attrs?: Record<string, string>
+  allowedModels?: string[]
+  allowedEntries?: string[]
+  enabled?: boolean
+  expiresAt?: string
+  description?: string
+  secret?: string
+  rotate?: boolean
+}
+
+export interface CallerKeyWriteResponse extends CallerKey {
+  secret?: string
 }
 
 export interface Issue {

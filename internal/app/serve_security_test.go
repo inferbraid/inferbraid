@@ -2,17 +2,20 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/internal/control/admin"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
 	"github.com/inferbraid/inferbraid/internal/control/store/sqlite"
+	storeapi "github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
 func TestMergedAdminToken(t *testing.T) {
@@ -55,6 +58,53 @@ func TestMergedAdminToken(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAdminReadyzTracksStoreWithoutDashboard(t *testing.T) {
+	st, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(t.Context()) })
+	probed := &readinessStore{Store: st}
+
+	for _, strict := range []bool{false, true} {
+		t.Run(map[bool]string{false: "default", true: "strict"}[strict], func(t *testing.T) {
+			ConfigureProductionSecurity(strict)
+			t.Cleanup(func() { ConfigureProductionSecurity(false) })
+			server := admin.New(probed, nil)
+			handler := newAdminSurface(server, server.Handler(), "file-token", "")
+
+			assertReady := func(want int) {
+				t.Helper()
+				request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil)
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				if response.Code != want {
+					t.Fatalf("readyz status = %d, want %d: %s", response.Code, want, response.Body.String())
+				}
+			}
+
+			probed.fail.Store(true)
+			assertReady(http.StatusServiceUnavailable)
+			probed.fail.Store(false)
+			assertReady(http.StatusOK)
+			probed.fail.Store(true)
+			assertReady(http.StatusServiceUnavailable)
+		})
+	}
+}
+
+type readinessStore struct {
+	storeapi.Store
+	fail atomic.Bool
+}
+
+func (s *readinessStore) Txn(ctx context.Context, fn func(storeapi.Txn) error) error {
+	if s.fail.Load() {
+		return errors.New("store unavailable")
+	}
+	return s.Store.Txn(ctx, fn)
 }
 
 func TestMergedSQLiteReopensStoredCredential(t *testing.T) {

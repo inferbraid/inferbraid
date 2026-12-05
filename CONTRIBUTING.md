@@ -5,6 +5,8 @@
 - Go 1.26.0
 - `make`
 - golangci-lint 2.13.2
+- Node.js 22 and npm for Dashboard work
+- Docker for building or verifying the Core image
 
 ```bash
 make check
@@ -13,10 +15,8 @@ make build
 
 `make check` and `make ci` are read-only gates. They verify the pinned toolchain,
 formatting, module metadata, `go vet`, lint, tests, and the independent Operator
-gate. The Operator gate prints an explicit skip until O-01 adds its module.
-Neither target runs `go fmt` or `go mod tidy`; use those commands deliberately
-when updating sources or dependencies (`make fmt` and `make tidy` are the
-explicit mutating targets).
+gate. Neither target runs `go fmt` or `go mod tidy`; use the explicit `make fmt`
+and `make tidy` targets when updating sources or dependencies.
 
 ## API and generated artifacts
 
@@ -55,10 +55,13 @@ Build a reproducible Core release artifact, checksum, and build metadata with:
 
 ```bash
 make artifacts-core VERSION=dev
+make artifacts-image VERSION=dev          # requires Docker
+make render-core-deploy VERSION=dev OUTPUT_DIR=dist/core-deploy
 ```
 
-Operator artifacts print an explicit skip until O-01 supplies an Operator
-Makefile.
+`make artifacts` builds Core only. `make artifacts-all` additionally invokes
+the independent Operator artifacts target and **fails** when that target is
+absent; do not replace it with a skip. Operator follows its own release flow.
 
 ## Test entry points and external dependencies
 
@@ -72,21 +75,44 @@ Makefile.
 - `make test-operator` will require the independent Operator module and envtest.
 - `make test-k8s-e2e` will require envtest plus kind or an equivalent isolated
   Kubernetes cluster.
-- `make test-dashboard` will require the Dashboard Node.js toolchain.
-- `make test-upgrade` will require real L7 traffic, HTTP/2, and shared Store
-  services.
+- `make test-dashboard` will require the Dashboard Node.js toolchain. CI also
+  runs `npm run lint`, `npm run build`, and `git diff --check`.
+- `make test-upgrade` runs local drain fixtures. `make test-upgrade-required`
+  fails on any skip.
+- `make test-store-pg` and `make test-integration-pg` require
+  `INFERBRAID_TEST_POSTGRES_DSN`. The latter runs two CPs and two DPs over mTLS
+  with a real PostgreSQL Store and asserts the reported driver.
 - `make test-perf` runs the local Mock baseline under `tests/perf/` and writes
-  `tests/perf/out/PERF_REPORT.md`. Tunables and honesty rules are in
-  `tests/perf/README.md`. Do not promote unmeasured numbers into supported
-  production claims; see `docs/inferbraid-support-matrix.md`.
+  `tests/perf/out/PERF_REPORT.md`. See the [benchmark instructions](tests/perf/README.md)
+  for tunables. Use [the architecture overview](docs/architecture.md) for the
+  scope covered by the public examples.
+- `scripts/verify-production-candidate.sh` implements `production-gate-v1` and
+  requires real model, PostgreSQL, L7, threshold config, and report evidence.
+  Missing dependency, skip, placeholder, or failed threshold is a failure.
 
-Targets whose implementation has not landed print `SKIP` with the expected path.
-Once that path exists, a test failure or missing external dependency is a real
-failure and is not converted into a pass.
+Optional suites print `SKIP` when their implementation is absent. Required
+gates do not: once a path and dependency are declared, missing tools, skipped
+tests, and zero-test runs are failures.
+
+## Compatibility policy
+
+- Wire schemas and generated code are pinned to Buf 1.47.2,
+  protoc-gen-go 1.36.10, and protoc-gen-go-grpc 1.5.1. Breaking changes require
+  a versioned API migration; removed Protobuf fields must be reserved.
+- Public Go SPI lives in `sdk/go`. Keep compatible behavior within a major
+  version and move breaking changes to a new module path or major version.
+- Plan, declaration, credential, and plugin versions referenced by a candidate,
+  live revision, drain, or rollback window cannot be deleted or repointed.
+  Changing content requires a new version.
+- Store schema changes follow expand → migrate → contract. Contract only after
+  the rollback window and after old CP binaries are offline.
+- Consult the [architecture overview](docs/architecture.md) and
+  [plugin guide](docs/plugins.md) for the supported configuration surface.
+  A field that is parsed but not executed is not a supported capability.
 
 ## Scope notes
 
-- Operator is deferred; do not add `client-go` to the core module.
+- The [Operator](operator/) is an independent module; do not add `client-go` to Core.
 - Prefer extending `sdk/go` contracts before inventing internal-only plugin APIs.
 - Keep Store access inside the control plane.
 

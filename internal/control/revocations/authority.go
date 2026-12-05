@@ -13,15 +13,18 @@ import (
 	"sync"
 	"time"
 
+	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
-// Kind identifies an independently revocable immutable object type.
-type Kind string
+// Kind identifies an independently revocable immutable object type. The
+// concrete type lives in the Store-free sync contract so the data plane never
+// imports this control-plane package.
+type Kind = syncv1.RevocationKind
 
 const (
-	KindCredential Kind = "credential"
-	KindPlugin     Kind = "plugin"
+	KindCredential = syncv1.RevocationKindCredential
+	KindPlugin     = syncv1.RevocationKindPlugin
 )
 
 // ErrStaleWatermark prevents rollback, reconnect, or stale refreshes from
@@ -41,23 +44,10 @@ type Request struct {
 }
 
 // Record is an immutable revocation fact.
-type Record struct {
-	RequestID      string    `json:"requestId"`
-	ReleaseGroup   string    `json:"releaseGroup"`
-	Kind           Kind      `json:"kind"`
-	VersionID      string    `json:"versionId"`
-	Watermark      uint64    `json:"watermark"`
-	RevokedAt      time.Time `json:"revokedAt"`
-	CancelInFlight bool      `json:"cancelInFlight,omitempty"`
-	HardDeadline   time.Time `json:"hardDeadline,omitzero"`
-}
+type Record = syncv1.RevocationRecord
 
 // Snapshot is the complete authoritative view for one release group.
-type Snapshot struct {
-	ReleaseGroup string   `json:"releaseGroup"`
-	Watermark    uint64   `json:"watermark"`
-	Records      []Record `json:"records"`
-}
+type Snapshot = syncv1.RevocationSnapshot
 
 type persistedState struct {
 	ReleaseGroup string                  `json:"releaseGroup"`
@@ -74,9 +64,17 @@ type requestEntry struct {
 // Publisher sends an ordinary push after the authoritative transaction commits.
 type Publisher func(Snapshot)
 
-// WatermarkAdvancer is the C-02 integration hook for serializing release
-// commits against newly persisted revocations.
-type WatermarkAdvancer func(context.Context, string, uint64) error
+// WatermarkAdvancer advances the release commit gate inside the same
+// authoritative transaction that persists the revocation fact. Passing a nil
+// Txn means the authority has no Store; implementations should fail closed.
+type WatermarkAdvancer func(context.Context, store.Txn, string, uint64) error
+
+// WatermarkObserver updates in-process release state after commit. It must
+// never lower an already observed watermark.
+type WatermarkObserver func(context.Context, string, uint64) error
+
+// AuditWriter persists one audit fact inside the authoritative transaction.
+type AuditWriter func(context.Context, store.Txn, Record, string) error
 
 // Authority owns durable revocation facts and authoritative refresh reads.
 type Authority struct {
@@ -85,6 +83,8 @@ type Authority struct {
 	mu      sync.RWMutex
 	publish Publisher
 	advance WatermarkAdvancer
+	observe WatermarkObserver
+	audit   AuditWriter
 	now     func() time.Time
 }
 
@@ -100,15 +100,40 @@ func (a *Authority) SetPublisher(publish Publisher) {
 	a.publish = publish
 }
 
-// SetWatermarkAdvancer installs the C-02 coordinator hook.
+// SetWatermarkAdvancer installs the release-commit gate hook called inside the
+// authoritative transaction. Production wiring should pass the release
+// coordinator's AdvanceRevocationWatermarkTx method.
 func (a *Authority) SetWatermarkAdvancer(advance WatermarkAdvancer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.advance = advance
 }
 
+// SetWatermarkObserver installs the post-commit hook that refreshes cached
+// release state. Production wiring should pass the coordinator's
+// ObserveRevocationWatermark method.
+func (a *Authority) SetWatermarkObserver(observe WatermarkObserver) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.observe = observe
+}
+
+// SetAuditor installs the in-transaction audit writer.
+func (a *Authority) SetAuditor(audit AuditWriter) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.audit = audit
+}
+
 // Revoke atomically appends a fact and increments the group watermark.
 func (a *Authority) Revoke(ctx context.Context, request Request) (Record, error) {
+	return a.RevokeWithActor(ctx, request, "")
+}
+
+// RevokeWithActor performs Revoke and attributes the in-transaction audit
+// record to the authenticated actor. The actor is not part of the idempotency
+// fingerprint, so a retry by the same requestId remains idempotent.
+func (a *Authority) RevokeWithActor(ctx context.Context, request Request, actor string) (Record, error) {
 	if err := validateRequest(request); err != nil {
 		return Record{}, err
 	}
@@ -116,9 +141,18 @@ func (a *Authority) Revoke(ctx context.Context, request Request) (Record, error)
 		return Record{}, store.ErrNotSupported
 	}
 	request.HardDeadline = request.HardDeadline.UTC().Round(0)
+	a.mu.RLock()
+	publish := a.publish
+	advance := a.advance
+	observe := a.observe
+	audit := a.audit
+	a.mu.RUnlock()
+
 	var result Record
 	var snapshot Snapshot
+	replay := false
 	err := a.store.Txn(ctx, func(tx store.Txn) error {
+		replay = false
 		key := stateKey(request.ReleaseGroup)
 		object, err := tx.Get(ctx, key)
 		expected := ""
@@ -141,63 +175,73 @@ func (a *Authority) Revoke(ctx context.Context, request Request) (Record, error)
 			}
 			result = existing.Record
 			snapshot = state.snapshot()
-			return nil
-		}
-		state.Watermark++
-		result = Record{
-			RequestID:      request.RequestID,
-			ReleaseGroup:   request.ReleaseGroup,
-			Kind:           request.Kind,
-			VersionID:      request.VersionID,
-			Watermark:      state.Watermark,
-			RevokedAt:      a.now().UTC(),
-			CancelInFlight: request.CancelInFlight,
-			HardDeadline:   request.HardDeadline,
-		}
-		targetKey := targetKey(request.Kind, request.VersionID)
-		if prior, exists := state.Records[targetKey]; exists {
-			// The target stays revoked. A later request may only strengthen
-			// in-flight cancellation, never clear an earlier hard revocation.
-			switch {
-			case prior.CancelInFlight && result.CancelInFlight:
-				result.HardDeadline = earlierHardDeadline(prior.HardDeadline, result.HardDeadline)
-			case prior.CancelInFlight:
-				result.HardDeadline = prior.HardDeadline
+			replay = true
+		} else {
+			state.Watermark++
+			result = Record{
+				RequestID:      request.RequestID,
+				ReleaseGroup:   request.ReleaseGroup,
+				Kind:           request.Kind,
+				VersionID:      request.VersionID,
+				Watermark:      state.Watermark,
+				RevokedAt:      a.now().UTC(),
+				CancelInFlight: request.CancelInFlight,
+				HardDeadline:   request.HardDeadline,
 			}
-			result.CancelInFlight = prior.CancelInFlight || result.CancelInFlight
+			targetKey := targetKey(request.Kind, request.VersionID)
+			if prior, exists := state.Records[targetKey]; exists {
+				// The target stays revoked. A later request may only strengthen
+				// in-flight cancellation, never clear an earlier hard revocation.
+				switch {
+				case prior.CancelInFlight && result.CancelInFlight:
+					result.HardDeadline = earlierHardDeadline(prior.HardDeadline, result.HardDeadline)
+				case prior.CancelInFlight:
+					result.HardDeadline = prior.HardDeadline
+				}
+				result.CancelInFlight = prior.CancelInFlight || result.CancelInFlight
+			}
+			state.Records[targetKey] = result
+			state.Requests[request.RequestID] = requestEntry{
+				Request: request,
+				Record:  result,
+			}
+			payload, err := json.Marshal(state)
+			if err != nil {
+				return fmt.Errorf("revocations: encode state: %w", err)
+			}
+			if err := tx.Put(ctx, store.Object{
+				Key:      key,
+				Revision: strconv.FormatUint(state.Watermark, 10),
+				Payload:  payload,
+			}, expected); err != nil {
+				return err
+			}
+			snapshot = state.snapshot()
 		}
-		state.Records[targetKey] = result
-		state.Requests[request.RequestID] = requestEntry{
-			Request: request,
-			Record:  result,
+		if audit != nil {
+			if err := audit(ctx, tx, result, actor); err != nil {
+				return fmt.Errorf("revocations: write audit: %w", err)
+			}
 		}
-		payload, err := json.Marshal(state)
-		if err != nil {
-			return fmt.Errorf("revocations: encode state: %w", err)
+		// The release commit gate and the revocation fact share this single
+		// transaction. A candidate cannot commit against an older watermark
+		// after the revocation has become durable.
+		if !replay && advance != nil {
+			if err := advance(ctx, tx, request.ReleaseGroup, snapshot.Watermark); err != nil {
+				return fmt.Errorf("revocations: advance release watermark: %w", err)
+			}
 		}
-		if err := tx.Put(ctx, store.Object{
-			Key:      key,
-			Revision: strconv.FormatUint(state.Watermark, 10),
-			Payload:  payload,
-		}, expected); err != nil {
-			return err
-		}
-		snapshot = state.snapshot()
 		return nil
 	})
 	if err != nil {
 		return Record{}, err
 	}
-	a.mu.RLock()
-	publish := a.publish
-	advance := a.advance
-	a.mu.RUnlock()
 	if publish != nil {
 		publish(cloneSnapshot(snapshot))
 	}
-	if advance != nil {
-		if err := advance(ctx, request.ReleaseGroup, snapshot.Watermark); err != nil {
-			return result, fmt.Errorf("revocations: advance release watermark: %w", err)
+	if observe != nil {
+		if err := observe(ctx, request.ReleaseGroup, snapshot.Watermark); err != nil {
+			return result, fmt.Errorf("revocations: observe release watermark: %w", err)
 		}
 	}
 	return result, nil

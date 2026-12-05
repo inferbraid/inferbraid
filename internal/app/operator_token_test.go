@@ -1,0 +1,187 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/internal/testutil"
+)
+
+func TestOperatorTokenOnAdminListeners(t *testing.T) {
+	const adminToken, operatorToken = "fixture-admin-token", "fixture-operator-token"
+	for _, mode := range []string{"merged", "cp"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile := func(name string, value []byte) string {
+				t.Helper()
+				path := filepath.Join(dir, name)
+				if err := os.WriteFile(path, value, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			// Hold both listeners until startup to obtain distinct addresses.
+			var netConfig net.ListenConfig
+			listener, err := netConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, err := netConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
+			if err != nil {
+				_ = listener.Close()
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = listener.Close(); _ = other.Close() })
+			opt := ServeOptions{
+				Mode: mode, ServiceID: mode + "-fixture", Production: true,
+				StoreDSN: "sqlite://" + filepath.Join(dir, "test.db"),
+				Listen:   other.Addr().String(), AdminListen: listener.Addr().String(), ControlListen: other.Addr().String(),
+				AdminTokenFile:    writeFile("admin.token", []byte(adminToken)),
+				OperatorTokenFile: writeFile("operator.token", []byte(" "+operatorToken+"\n")),
+				DisableDashboard:  true,
+			}
+			client := &http.Client{Timeout: time.Second}
+			defer client.CloseIdleConnections()
+			endpoint := "http://" + opt.AdminListen
+			if mode == "cp" {
+				certs := testutil.NewTestCertificates(t)
+				opt.TLSCertFile, opt.TLSKeyFile, opt.TLSCAFile = certs.CertPath, certs.KeyPath, certs.CAPath
+				opt.WrappingKeyFile = writeFile("wrapping.key", bytes.Repeat([]byte{1}, 32))
+				client.Transport = &http.Transport{TLSClientConfig: certs.ClientTLSConfig()}
+				endpoint = "https://" + opt.AdminListen
+			}
+			_ = listener.Close()
+			_ = other.Close()
+
+			ctx, stop := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- Serve(ctx, opt) }()
+			t.Cleanup(func() {
+				stop()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+				ConfigureProductionSecurity(false)
+			})
+
+			send := func(method, path, token, body string, headers map[string]string) (*http.Response, error) {
+				req, err := http.NewRequestWithContext(ctx, method, endpoint+path, strings.NewReader(body))
+				if err != nil {
+					return nil, err
+				}
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				for key, value := range headers {
+					req.Header.Set(key, value)
+				}
+				return client.Do(req)
+			}
+			for deadline := time.Now().Add(5 * time.Second); ; {
+				resp, err := send(http.MethodGet, "/readyz", "", "", nil)
+				if err == nil {
+					_ = resp.Body.Close()
+					if resp.StatusCode == http.StatusOK {
+						break
+					}
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("Admin listener not ready: response=%v error=%v", resp, err)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			check := func(method, path, token, body string, headers map[string]string, status int) ([]byte, []*http.Cookie) {
+				t.Helper()
+				resp, err := send(method, path, token, body, headers)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				data, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if resp.StatusCode != status {
+					t.Errorf("%s %s returned %d, want %d: %s", method, path, resp.StatusCode, status, data)
+				}
+				return data, resp.Cookies()
+			}
+
+			const entry = "/admin/v1/namespaces/default/entries/demo"
+			const spec = `{"authMode":"trusted","listener":"data","host":"chat.example.test","pathPrefix":"/","matchMode":"by_model","protocol":{"active":"openai-chat@builtin"}}`
+			headers := map[string]string{
+				adminv1.HeaderSourceKind:       adminv1.SourceKindCRD,
+				adminv1.HeaderSourceExternalID: "entry-fixture-uid",
+				adminv1.HeaderSourceGeneration: "7",
+			}
+			check(http.MethodPut, entry, adminToken, spec, headers, http.StatusForbidden)
+			check(http.MethodGet, entry, adminToken, "", nil, http.StatusNotFound)
+			check(http.MethodPut, entry, operatorToken, spec, nil, http.StatusBadRequest)
+			data, _ := check(http.MethodPut, entry, operatorToken, spec, headers, http.StatusOK)
+			var mirror adminv1.Entry
+			if err := json.Unmarshal(data, &mirror); err != nil || mirror.Meta.Source != (adminv1.Source{
+				Kind: adminv1.SourceKindCRD, ExternalID: "entry-fixture-uid", Generation: "7",
+			}) || mirror.Meta.UID != "entry-fixture-uid" || mirror.Meta.Revision == "" {
+				t.Fatalf("mirror metadata = %+v, decode error = %v", mirror.Meta, err)
+			}
+			check(http.MethodGet, entry, operatorToken, "", nil, http.StatusOK)
+			headers["If-Match"] = "stale"
+			check(http.MethodPut, entry, operatorToken, spec, headers, http.StatusPreconditionFailed)
+			check(http.MethodDelete, entry, operatorToken, "", map[string]string{"If-Match": mirror.Meta.Revision}, http.StatusNoContent)
+
+			for _, path := range []string{
+				"/admin/v1/status", "/admin/v1/release-groups/default/status",
+				"/admin/v1/namespaces/default/discovery/bindings",
+			} {
+				check(http.MethodGet, path, operatorToken, "", nil, http.StatusOK)
+			}
+			releaseData, _ := check(http.MethodPost, "/admin/v1/releases", operatorToken,
+				`{"requestId":"fixture-publication","releaseGroup":"default"}`, nil, http.StatusAccepted)
+			var published adminv1.Release
+			if err := json.Unmarshal(releaseData, &published); err != nil || published.ID == "" {
+				t.Fatalf("publish did not return a release: %s (%v)", releaseData, err)
+			}
+			check(http.MethodGet, "/admin/v1/releases/"+published.ID, operatorToken, "", nil, http.StatusOK)
+
+			for _, tt := range []struct{ method, path, body string }{
+				{http.MethodGet, "/admin/v1/plugins", ""},
+				{http.MethodGet, "/admin/v1/version", ""},
+				{http.MethodGet, "/admin/v1/diagnostics", ""},
+				{http.MethodGet, "/admin/v1/grpc-status", ""},
+				{http.MethodGet, "/admin/v1/snapshot", ""},
+				{http.MethodGet, "/admin/v1/namespaces/default/caller-keys", ""},
+				{http.MethodPost, "/admin/v1/releases/preview", "{}"},
+				{http.MethodPost, "/admin/v1/revocations", "{}"},
+				{http.MethodPost, "/admin/v1/withdrawals", "{}"},
+			} {
+				check(tt.method, tt.path, operatorToken, tt.body, nil, http.StatusForbidden)
+			}
+			for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+				_, cookies := check(method, adminSessionPath, operatorToken, "", nil, http.StatusUnauthorized)
+				if len(cookies) != 0 {
+					t.Errorf("Operator bearer affected the session cookie: %v", cookies)
+				}
+			}
+			_, cookies := check(http.MethodPost, adminSessionPath, "", `{"token":"`+operatorToken+`"}`, nil, http.StatusUnauthorized)
+			if len(cookies) != 0 {
+				t.Errorf("Operator token in session body issued cookies: %v", cookies)
+			}
+			_, cookies = check(http.MethodPost, adminSessionPath, adminToken, "", nil, http.StatusOK)
+			if len(cookies) != 1 {
+				t.Fatalf("Admin login returned %d cookies, want 1", len(cookies))
+			}
+			check(http.MethodGet, adminSessionPath, operatorToken, "",
+				map[string]string{"Cookie": cookies[0].Name + "=" + cookies[0].Value}, http.StatusUnauthorized)
+		})
+	}
+}

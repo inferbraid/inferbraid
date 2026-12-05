@@ -228,6 +228,108 @@ func (c *Client) DeleteCredential(ctx context.Context, namespace, name, ifMatch 
 	)
 }
 
+// DiscoveryClient is the optional Admin discovery surface. Core deployments
+// that do not serve the discovery routes must not be auto-detected as
+// discovery-capable merely because the base Admin client links this package.
+type DiscoveryClient struct {
+	*Client
+}
+
+// Discovery returns the optional discovery surface for this Admin connection.
+func (c *Client) Discovery() *DiscoveryClient {
+	return &DiscoveryClient{Client: c}
+}
+
+// ListDiscoveryBindings reads authoritative discovery partitions. poolUID and
+// poolName are optional transport filters; Operator resolves neither from
+// Kubernetes state inside Core.
+func (c *DiscoveryClient) ListDiscoveryBindings(
+	ctx context.Context,
+	namespace, poolUID, poolName string,
+) ([]adminv1.DiscoveryBinding, error) {
+	path := resourcePath(namespace, "discovery", "bindings")
+	query := url.Values{}
+	if poolUID != "" {
+		query.Set("poolUid", poolUID)
+	}
+	if poolName != "" {
+		query.Set("poolName", poolName)
+	}
+	if encoded := query.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var response struct {
+		Bindings []adminv1.DiscoveryBinding `json:"bindings"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, "", nil, &response); err != nil {
+		return nil, err
+	}
+	return response.Bindings, nil
+}
+
+// SetDiscoveryWriter advances the trusted writer generation for one binding.
+func (c *DiscoveryClient) SetDiscoveryWriter(
+	ctx context.Context,
+	namespace, bindingID string,
+	in adminv1.SetWriterRequest,
+) (adminv1.DiscoveryBinding, error) {
+	var output adminv1.DiscoveryBinding
+	err := c.doJSON(ctx, http.MethodPut,
+		resourcePath(namespace, "discovery", "bindings", bindingID, "writer"), "", in, &output)
+	return output, err
+}
+
+// ReplaceEndpoints publishes one complete authoritative endpoint inventory.
+func (c *DiscoveryClient) ReplaceEndpoints(
+	ctx context.Context,
+	namespace, bindingID string,
+	in adminv1.ReplaceEndpointsRequest,
+) (adminv1.EndpointInventory, error) {
+	var output adminv1.EndpointInventory
+	err := c.doJSON(ctx, http.MethodPut,
+		resourcePath(namespace, "discovery", "bindings", bindingID, "endpoints"), "", in, &output)
+	return output, err
+}
+
+// ClaimObservation freezes pending DP refresh registrations into one round.
+func (c *DiscoveryClient) ClaimObservation(
+	ctx context.Context,
+	namespace, bindingID string,
+	in adminv1.ClaimObservationRequest,
+) (adminv1.ObservationClaim, error) {
+	var output adminv1.ObservationClaim
+	err := c.doJSON(ctx, http.MethodPost,
+		resourcePath(namespace, "discovery", "bindings", bindingID, "observations"), "", in, &output)
+	return output, err
+}
+
+// ObservationResult mirrors the Admin acknowledgement DTO without importing
+// control-plane internals.
+type ObservationResult struct {
+	RoundID          string             `json:"roundId"`
+	PoolUID          string             `json:"poolUid"`
+	WriterGeneration string             `json:"writerGeneration"`
+	InventoryVersion string             `json:"inventoryVersion"`
+	InventoryDigest  string             `json:"inventoryDigest"`
+	FullInventory    bool               `json:"fullInventory,omitempty"`
+	Endpoints        []adminv1.Endpoint `json:"endpoints,omitempty"`
+}
+
+// AcknowledgeObservation acknowledges an observation round and returns the
+// authoritative inventory for the frozen refresh set.
+func (c *DiscoveryClient) AcknowledgeObservation(
+	ctx context.Context,
+	namespace, bindingID string,
+	in ObservationResult,
+) (adminv1.EndpointInventory, error) {
+	var response struct {
+		Inventory adminv1.EndpointInventory `json:"inventory"`
+	}
+	err := c.doJSON(ctx, http.MethodPost,
+		resourcePath(namespace, "discovery", "bindings", bindingID, "observations", "ack"), "", in, &response)
+	return response.Inventory, err
+}
+
 func (c *Client) CreateRelease(ctx context.Context, input adminv1.ReleaseRequest) (adminv1.Release, error) {
 	var release adminv1.Release
 	err := c.doJSON(ctx, http.MethodPost, "/admin/v1/releases", "", input, &release)
@@ -297,6 +399,26 @@ func (c *Client) GetReleaseGroup(ctx context.Context, group string) (ReleaseGrou
 	return view, nil
 }
 
+type crdSourceContextKey struct{}
+
+// CRDSource is the Kubernetes identity forwarded to Core as sync headers.
+type CRDSource struct {
+	ExternalID string
+	Generation string
+}
+
+// WithCRDSource attaches CRD provenance to an Admin write. Empty UIDs leave the
+// request as a normal Admin write.
+func WithCRDSource(ctx context.Context, externalID, generation string) context.Context {
+	if strings.TrimSpace(externalID) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, crdSourceContextKey{}, CRDSource{
+		ExternalID: externalID,
+		Generation: generation,
+	})
+}
+
 func (c *Client) doJSON(
 	ctx context.Context,
 	method, path, ifMatch string,
@@ -324,6 +446,13 @@ func (c *Client) doJSON(
 	}
 	if ifMatch != "" {
 		request.Header.Set("If-Match", ifMatch)
+	}
+	if source, ok := ctx.Value(crdSourceContextKey{}).(CRDSource); ok && source.ExternalID != "" {
+		request.Header.Set(adminv1.HeaderSourceKind, adminv1.SourceKindCRD)
+		request.Header.Set(adminv1.HeaderSourceExternalID, source.ExternalID)
+		if source.Generation != "" {
+			request.Header.Set(adminv1.HeaderSourceGeneration, source.Generation)
+		}
 	}
 
 	response, err := c.httpClient.Do(request)

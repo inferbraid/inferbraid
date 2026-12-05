@@ -1,10 +1,10 @@
 # InferBraid repository instructions
 
-These rules apply throughout the repository. Use [the architecture design](docs/inferbraid-architecture-design.md), [the development guide](docs/inferbraid-development-guide.md), and the relevant contract as design references. Distinguish target architecture from functionality available in the current build.
+These rules apply throughout the repository. Start with the [public architecture guide](docs/architecture.md) and [contribution guide](CONTRIBUTING.md). Use the public contracts under `api/` and `sdk/go/` for exact behavior. The optional `docs/private/` archive is local-only; public links, builds, tests, and release workflows must work without it.
 
 ## Code and repository conventions
 
-- Write source identifiers, comments, GoDoc, developer-facing logs and errors, CLI help, and API descriptions in English. Preserve user input, localization fixtures, and external protocol fields as required. Follow the language of the surrounding prose when editing documentation.
+- Use English for source identifiers, comments, GoDoc, developer-facing logs and errors, CLI help, API descriptions, and canonical public documentation. Use `.zh-CN.md` for Simplified Chinese editions. Keep commands, documented behavior, and support boundaries aligned between editions. Preserve user input, localization fixtures, and external protocol fields as required.
 - Use idiomatic, `gofmt`-formatted Go and the toolchain declared in `go.mod`. Pass `context.Context` through I/O and request-scoped work. Wrap errors with useful context, preserve causes with `%w`, and use `errors.Is` / `errors.As` when inspecting them.
 - Keep changes focused. Prefer existing interfaces and the standard library when they fit. Keep `cmd/` focused on process wiring, implementation in `internal/`, public wire schemas in `api/`, and public Go SPI in `sdk/go/`. Public packages must not import `internal/`.
 - Never commit real credentials, private service addresses, production payloads, or organization-specific deployment details. Use reserved example domains, fake credentials, and local mock backends.
@@ -14,7 +14,7 @@ These rules apply throughout the repository. Use [the architecture design](docs/
 - The control plane owns declarations, compilation, releases, and the authoritative Store. The data plane runs inference from local execution plans and runtime views; it must not access the configuration Store or Kubernetes, or depend on the control plane for each request. Preserve this boundary in single-process mode.
 - Use `namespace` for resource identity and authorization, and `releaseGroup` for runtime membership and rollout. Keep caller identity in `subject` and trusted `attrs`; do not introduce a core `Tenant` resource. Use `inferbraid.com` for InferBraid-owned Kubernetes API groups and qualified names.
 - L1 selects a service pool; L2 selects an endpoint or execution plan within that pool. External API pools skip L2; local L2 and delegated EPP scheduling are mutually exclusive. Keep vendor-specific encoding and decoding in protocol adapters, not in the kernel or routing algorithms.
-- Keep Kubernetes dependencies, including `client-go`, out of the Core module. Operator and other management clients use the Admin API, not Core internals or direct Store access. Operator implementation is deferred from the current Core scope.
+- Keep Kubernetes dependencies, including `client-go`, out of the Core module. The independent Operator module and other management clients use the Admin API, not Core internals or direct Store access. Operator support and release claims are separate from Core.
 - Core usage reflects only Token counts reported by the upstream. Preserve zero, partial, missing, and not-applicable distinctions; estimates are for scheduling/admission only. Publish redacted, bounded, asynchronous observation events. Pricing, charging, billing, and durable billing delivery belong in plugins or downstream systems.
 
 ## Releases, plugins, and request safety

@@ -29,6 +29,32 @@ func startUDSServer(t *testing.T, versionID string, handlers grpccarrier.TestHan
 	return sock
 }
 
+func TestHandshakeRejectsRemoteMissingDeclaredStage(t *testing.T) {
+	t.Parallel()
+	sock := startUDSServer(t, "scorer@v1", grpccarrier.TestHandlers{
+		Describe: func(context.Context) (grpccarrier.DescribeResponse, error) {
+			return grpccarrier.DescribeResponse{
+				Name: "scorer", Version: "v1", ContractVersion: grpccarrier.CarrierContractVersion,
+				Stages: []string{plugin.StageFilter},
+			}, nil
+		},
+	})
+	cfg, err := grpccarrier.ParseFactoryConfig([]byte(`{
+		"manifest":{"name":"scorer","version":"v1","category":"l2","stages":["Score"]},
+		"endpoint":{"transport":"uds","address":"` + sock + `","versionId":"scorer@v1"}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, err := grpccarrier.NewFactory(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := factory.Create(context.Background(), nil); err == nil {
+		t.Fatal("remote Describe missing declared stage must fail handshake")
+	}
+}
+
 func TestUDSAdmitLeaseIdempotency(t *testing.T) {
 	t.Parallel()
 	const version = "quota@v1"

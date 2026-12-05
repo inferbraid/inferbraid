@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -20,13 +21,17 @@ import (
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
+	dpcallerkeys "github.com/inferbraid/inferbraid/internal/dataplane/callerkeys"
 	dpdiscovery "github.com/inferbraid/inferbraid/internal/dataplane/discovery"
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
 	"github.com/inferbraid/inferbraid/internal/dataplane/pipeline"
 	"github.com/inferbraid/inferbraid/internal/dataplane/proxy"
+	dprev "github.com/inferbraid/inferbraid/internal/dataplane/revocations"
+	dpsignals "github.com/inferbraid/inferbraid/internal/dataplane/signals"
 	dpsync "github.com/inferbraid/inferbraid/internal/dataplane/sync"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin"
+	observerprom "github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/prometheus"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
 )
@@ -37,28 +42,43 @@ type planAssembly struct {
 	parts  map[int][]byte
 }
 
-type splitDataPlane struct {
-	options ServeOptions
-	urls    []string
-	client  *dpsync.Client
-	session *dpsync.Session
-	engine  *mergedRuntime
-	view    *dpdiscovery.View
+// dataPlaneRuntime owns only the request engine and local runtime services.
+// Both deployment modes supply credential delivery through the sync boundary.
+type dataPlaneRuntime struct {
+	host        *pluginruntime.Host
+	runner      *pipeline.Runner
+	signalStore *dpsignals.Store
+	useGuard    httpserver.UseGuard
+}
 
-	mu             sync.RWMutex
-	connectionID   string
-	activeURL      string
-	nextURL        int
-	sessionGen     string
-	lastErr        error
-	assemblies     map[string]*planAssembly
-	plans          map[string]planv1.Plan
-	pending        []syncv1.ControlMessage
-	partitionMarks map[string]string
+type splitDataPlane struct {
+	options         ServeOptions
+	urls            []string
+	client          *dpsync.Client
+	session         *dpsync.Session
+	engine          *dataPlaneRuntime
+	view            *dpdiscovery.View
+	discoveryBridge *dpdiscovery.Bridge
+	callerKeys      *dpcallerkeys.View
+	metrics         *observerprom.Registry
+	signals         *dpsignals.Store
+
+	mu              sync.RWMutex
+	connectionID    string
+	activeURL       string
+	nextURL         int
+	sessionGen      string
+	lastErr         error
+	assemblies      map[string]*planAssembly
+	plans           map[string]planv1.Plan
+	pending         []syncv1.ControlMessage
+	partitionMarks  map[string]string
+	activeDiscovery map[string]syncv1.StreamScope
 }
 
 func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 	setSplitDefaults(&opt)
+	applyRequestBudgetDefaults(&opt)
 	if err := validateSplitOptions(opt, false); err != nil {
 		return err
 	}
@@ -87,14 +107,27 @@ func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 	}()
 
 	client := transport.NewHTTPClientWithOptions(transport.Options{
-		RequestTimeout: opt.WriteTimeout,
+		RequestTimeout: opt.RequestTimeout,
 		AllowLoopback:  opt.AllowLoopback,
 	})
 	dataServer := httpserver.NewWithOptions(runtime.engine.runner, httpserver.Options{
 		Pin:          runtime.client.PinHTTP,
 		PlanRequired: opt.Upstream == "",
 		Listener:     "data", Upstream: opt.Upstream,
-		Client: client,
+		Client:               client,
+		MaxBodyBytes:         opt.MaxBodyBytes,
+		MaxReplayBufferBytes: opt.MaxReplayBufferBytes,
+		ConnectTimeout:       opt.ConnectTimeout,
+		FirstContentTimeout:  opt.FirstContentTimeout,
+		StreamIdleTimeout:    opt.StreamIdleTimeout,
+		RequestTimeout:       opt.RequestTimeout,
+		MaxConcurrent:        opt.MaxConcurrent,
+		QueueSlots:           opt.QueueSlots,
+		MaxQueueWait:         opt.MaxQueueWait,
+		PoolHealthOptions:    opt.PoolHealth,
+		UseGuard:             runtime.engine.useGuard,
+		UseGuardRequired:     true,
+		AccessLog:            os.Stdout,
 	})
 	dataHTTP := &http.Server{
 		Addr:        opt.Listen,
@@ -102,15 +135,27 @@ func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 		ReadTimeout: opt.ReadTimeout,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() { errCh <- listenAndServe(dataHTTP) }()
-	select {
-	case <-ctx.Done():
+	if strings.TrimSpace(opt.MetricsAddr) != "" {
+		go func() {
+			errCh <- serveMetrics(ctx, opt.MetricsAddr, opt.AdminToken,
+				runtime.metrics.HandlerWithHostDrops(dataServer.DroppedObserverDeliveries))
+		}()
+	}
+	shutdown := func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = dataHTTP.Shutdown(shutdownCtx)
+		if dataHTTP.Shutdown(shutdownCtx) == nil {
+			_ = dataServer.WaitObservers(shutdownCtx)
+		}
+	}
+	select {
+	case <-ctx.Done():
+		shutdown()
 		return nil
 	case err := <-errCh:
+		shutdown()
 		return err
 	}
 }
@@ -119,31 +164,49 @@ func newSplitDataPlane(
 	opt ServeOptions,
 	urls []string,
 ) (*splitDataPlane, error) {
+	metricsRegistry := observerprom.NewRegistry()
+	signalStore := dpsignals.NewStore(nil)
+	callerKeyView := dpcallerkeys.NewView()
 	reg := registry.New()
 	if err := builtin.RegisterAllWithHost(reg, builtin.HostInterfaces{
-		HTTPTransport: unavailableExecutorTransport{},
+		HTTPTransport:   unavailableExecutorTransport{},
+		AccessLog:       os.Stdout,
+		CallerKeys:      callerKeyView,
+		SignalStore:     signalStore,
+		MetricsRegistry: metricsRegistry,
 	}); err != nil {
 		return nil, err
 	}
+	if err := registerExternalPlugins(reg, opt.PluginCatalogFile); err != nil {
+		return nil, err
+	}
 	host := pluginruntime.NewHost(reg)
+	bridge := dpdiscovery.NewBridge(nil, defaultDiscoveryValidityCap, defaultDiscoveryRefreshAhead)
 	runner := pipeline.New()
+	runner.Endpoints = dpdiscovery.ViewResolver{View: bridge.View, Mode: dpdiscovery.Strict}
 	runner.Transport = transport.NewHTTPClientWithOptions(transport.Options{
-		RequestTimeout: opt.WriteTimeout,
+		RequestTimeout: opt.RequestTimeout,
 		AllowLoopback:  opt.AllowLoopback,
 	})
-	engine := &mergedRuntime{host: host, runner: runner}
+	engine := &dataPlaneRuntime{host: host, runner: runner, signalStore: signalStore}
 	runtime := &splitDataPlane{
 		options: opt, urls: append([]string(nil), urls...), engine: engine,
-		view:           dpdiscovery.NewView(nil, 30*time.Second),
-		assemblies:     make(map[string]*planAssembly),
-		plans:          make(map[string]planv1.Plan),
-		partitionMarks: make(map[string]string),
+		view:            bridge.View,
+		discoveryBridge: bridge,
+		callerKeys:      callerKeyView,
+		metrics:         metricsRegistry,
+		signals:         signalStore,
+		assemblies:      make(map[string]*planAssembly),
+		plans:           make(map[string]planv1.Plan),
+		partitionMarks:  make(map[string]string),
+		activeDiscovery: make(map[string]syncv1.StreamScope),
 	}
 	dpClient, err := dpsync.NewClient(dpsync.Config{
 		InstanceID:   opt.ServiceID,
 		SyncVersions: []string{"sync/v1"},
 		PlanVersions: []string{planv1.SchemaVersion},
-		Capabilities: []string{"chat.v1@1", "plugin.auth@1", "static-endpoints@1"},
+		Capabilities: []string{"chat.v1@1", "plugin.auth@1", "static-endpoints@1", "dynamic-discovery@1"},
+		Revocations:  dprev.NewView(opt.ReleaseGroup, nil, 2*time.Minute),
 		PrepareRuntime: func(ctx context.Context, plan planv1.Plan) (dpsync.PreparedRuntime, error) {
 			return engine.prepareRuntime(ctx, plan, runtime.warmCredentials)
 		},
@@ -152,6 +215,7 @@ func newSplitDataPlane(
 		return nil, err
 	}
 	runtime.client = dpClient
+	engine.useGuard = revocationUseGuard{client: dpClient}
 	return runtime, nil
 }
 
@@ -192,6 +256,9 @@ func (d *splitDataPlane) runSession(ctx context.Context) error {
 			return err
 		}
 		outbound = nil
+		if response.CallerKeys != nil {
+			d.callerKeys.Replace(*response.CallerKeys)
+		}
 		if err := d.acceptShards(response.PlanShards); err != nil {
 			return err
 		}
@@ -206,6 +273,17 @@ func (d *splitDataPlane) runSession(ctx context.Context) error {
 		outbound = append(outbound, d.client.DrainReports()...)
 		if pending := d.processPending(ctx); len(pending) != 0 {
 			outbound = append(outbound, pending...)
+		}
+		refresh, refreshErr := d.session.BeginRevocationRefreshIfNeeded(30 * time.Second)
+		if refreshErr != nil {
+			return refreshErr
+		}
+		outbound = append(outbound, refresh...)
+		if d.discoveryBridge != nil {
+			for _, due := range d.discoveryBridge.DueRefreshes() {
+				r := due
+				outbound = append(outbound, syncv1.ControlMessage{Refresh: &r})
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -223,8 +301,9 @@ func (d *splitDataPlane) exchange(
 	connectionID := d.connectionID
 	d.mu.RUnlock()
 	payload, err := json.Marshal(controlExchangeRequest{
-		ConnectionID: connectionID,
-		Messages:     messages,
+		ConnectionID:     connectionID,
+		Messages:         messages,
+		CallerKeyVersion: d.callerKeys.Version(),
 	})
 	if err != nil {
 		return controlExchangeResponse{}, err
@@ -306,11 +385,16 @@ func (d *splitDataPlane) process(
 			if err := d.session.AcceptHello(*message.HelloAck); err != nil {
 				return nil, err
 			}
-			d.view.BeginSession(message.HelloAck.SessionGeneration)
+			if d.discoveryBridge != nil {
+				d.discoveryBridge.BeginSession(message.HelloAck.SessionGeneration)
+			} else {
+				d.view.BeginSession(message.HelloAck.SessionGeneration)
+			}
 			d.mu.Lock()
 			d.sessionGen = message.HelloAck.SessionGeneration
 			d.lastErr = nil
 			d.mu.Unlock()
+			replies = append(replies, d.session.RevocationMessages()...)
 			if current, ok := d.client.CurrentPlan(); ok && d.client.NeedsAdmission() {
 				replies = append(replies, syncv1.ControlMessage{
 					RequestAdmission: &syncv1.RequestAdmission{
@@ -327,6 +411,7 @@ func (d *splitDataPlane) process(
 				d.deferMessage(message)
 				continue
 			}
+			d.trackWarmupDiscovery(plan)
 			replies = append(replies, d.session.Prepare(ctx, *message.Prepare, plan))
 		case message.Activate != nil:
 			next, err := d.activate(ctx, *message.Activate)
@@ -336,6 +421,9 @@ func (d *splitDataPlane) process(
 			}
 			if err != nil {
 				return nil, err
+			}
+			if plan, ok := d.planFor(message.Activate.ReleaseID); ok {
+				d.trackActiveDiscovery(plan)
 			}
 			replies = append(replies, next...)
 		case message.AdmissionGranted != nil:
@@ -350,11 +438,49 @@ func (d *splitDataPlane) process(
 			d.mu.Unlock()
 		case message.Drain != nil:
 			replies = append(replies, d.session.Drain(*message.Drain)...)
+		case message.Snapshot != nil && message.Snapshot.Scope.Kind == syncv1.StreamRevocations,
+			message.RefreshResult != nil && message.RefreshResult.Scope.Kind == syncv1.StreamRevocations,
+			message.Delta != nil && message.Delta.Scope.Kind == syncv1.StreamRevocations:
+			next, err := d.session.HandleRevocationMessage(message)
+			if err != nil {
+				return nil, fmt.Errorf("split revocation update: %w", err)
+			}
+			replies = append(replies, next...)
+		case message.RefreshResult != nil && message.RefreshResult.Scope.Kind == syncv1.StreamEndpoints:
+			if message.RefreshResult.Scope.ReleaseGroup != d.options.ReleaseGroup {
+				return nil, fmt.Errorf("endpoint refresh release group mismatch")
+			}
+			if d.discoveryBridge != nil {
+				if err := d.discoveryBridge.ApplyRefresh(*message.RefreshResult); err == nil {
+					d.recordPartition(message.RefreshResult.Scope, message.RefreshResult.Version)
+				}
+			}
+		case message.Delta != nil && message.Delta.Scope.Kind == syncv1.StreamEndpoints:
+			if message.Delta.Scope.ReleaseGroup != d.options.ReleaseGroup {
+				return nil, fmt.Errorf("endpoint delta release group mismatch")
+			}
+			if d.discoveryBridge != nil {
+				resync, err := d.discoveryBridge.Delta(*message.Delta)
+				if resync != nil {
+					replies = append(replies, syncv1.ControlMessage{Resync: resync})
+				}
+				if err == nil {
+					d.recordPartition(message.Delta.Scope, message.Delta.Version)
+				}
+			}
 		case message.Snapshot != nil:
 			if message.Snapshot.Scope.ReleaseGroup != d.options.ReleaseGroup {
 				return nil, fmt.Errorf("snapshot release group mismatch")
 			}
-			resync, err := d.view.ApplySnapshot(*message.Snapshot)
+			var (
+				resync *syncv1.Resync
+				err    error
+			)
+			if d.discoveryBridge != nil {
+				resync, err = d.discoveryBridge.Snapshot(*message.Snapshot)
+			} else {
+				resync, err = d.view.ApplySnapshot(*message.Snapshot)
+			}
 			if resync != nil {
 				replies = append(replies, syncv1.ControlMessage{Resync: resync})
 			}
@@ -363,6 +489,16 @@ func (d *splitDataPlane) process(
 			}
 			d.recordPartition(message.Snapshot.Scope, message.Snapshot.Version)
 		case message.Nack != nil:
+			if message.Nack.Stage == "discovery" {
+				if d.discoveryBridge != nil {
+					if message.Nack.Reason == "writer_handoff" {
+						d.discoveryBridge.Planner.SessionRotated()
+					} else if message.Nack.ReleaseID != "" {
+						d.discoveryBridge.Planner.Failed(message.Nack.ReleaseID)
+					}
+				}
+				continue
+			}
 			if message.Nack.Stage == "admission" &&
 				(message.Nack.Reason == "withdrawal_pending" || !d.client.NeedsAdmission()) {
 				continue
@@ -550,6 +686,35 @@ func (d *splitDataPlane) recordPartition(scope syncv1.StreamScope, version strin
 	d.mu.Unlock()
 }
 
+func (d *splitDataPlane) trackWarmupDiscovery(plan planv1.Plan) {
+	if d.discoveryBridge == nil {
+		return
+	}
+	for _, pool := range plan.Pools {
+		if pool.DiscoveryBindingID == "" || pool.UID == "" {
+			continue
+		}
+		d.discoveryBridge.Need(syncv1.StreamScope{
+			Kind:         syncv1.StreamEndpoints,
+			ReleaseGroup: plan.ReleaseGroup,
+			PoolUID:      pool.UID,
+			BindingID:    pool.DiscoveryBindingID,
+		}, dpdiscovery.NeedWarmup, true)
+	}
+}
+
+func (d *splitDataPlane) trackActiveDiscovery(plan planv1.Plan) {
+	if d.discoveryBridge == nil {
+		return
+	}
+	d.mu.Lock()
+	d.activeDiscovery = syncPlanDiscoveryNeeds(d.discoveryBridge, d.activeDiscovery, plan)
+	for _, scope := range d.activeDiscovery {
+		d.discoveryBridge.Need(scope, dpdiscovery.NeedWarmup, false)
+	}
+	d.mu.Unlock()
+}
+
 func (d *splitDataPlane) setError(err error) {
 	d.mu.Lock()
 	d.lastErr = err
@@ -567,7 +732,7 @@ func (d *splitDataPlane) status() map[string]any {
 	d.mu.RUnlock()
 	status := map[string]any{
 		"live":                 true,
-		"ready":                d.client.IsAdmitted() && lastErr == nil,
+		"ready":                applied && d.client.IsAdmitted() && lastErr == nil,
 		"serviceIdentity":      d.options.ServiceID,
 		"releaseGroup":         d.options.ReleaseGroup,
 		"connected":            connectionID != "",
@@ -592,12 +757,25 @@ func splitDataHandler(base http.Handler, runtime *splitDataPlane) http.Handler {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/readyz":
 			status := runtime.status()
+			ready, _ := status["ready"].(bool)
+			if strictAdminSecurity.Load() {
+				if !ready {
+					writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
+					return
+				}
+				writeAppJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+				return
+			}
 			code := http.StatusOK
-			if ready, _ := status["ready"].(bool); !ready {
+			if !ready {
 				code = http.StatusServiceUnavailable
 			}
 			writeAppJSON(w, code, status)
 		case r.Method == http.MethodGet && r.URL.Path == "/statusz":
+			if strictAdminSecurity.Load() {
+				http.NotFound(w, r)
+				return
+			}
 			writeAppJSON(w, http.StatusOK, runtime.status())
 		default:
 			base.ServeHTTP(w, r)

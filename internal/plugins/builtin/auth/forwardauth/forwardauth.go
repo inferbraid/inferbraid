@@ -34,7 +34,8 @@ func (Factory) Manifest() plugin.Manifest {
 		Version:  "builtin",
 		Category: plugin.CategoryAuth,
 		Runtime:  plugin.RuntimeBuiltin,
-		Stages:   []string{plugin.StageAuthenticate, plugin.StageVerify, plugin.StageEnrich},
+		// Auth Verify/Enrich carriers are closed by the stage contract.
+		Stages: []string{plugin.StageAuthenticate},
 		ConfigSchema: `{
 			"type":"object",
 			"properties":{
@@ -128,6 +129,36 @@ func (f Factory) Create(_ context.Context, raw []byte) (plugin.Instance, error) 
 
 func (i *instance) Close(context.Context) error { return nil }
 
+// CallerAuthFields lists inbound fields forwarded to the authentication
+// service. They are treated as caller credential carriers on model egress.
+func CallerAuthFields(raw []byte) []string {
+	var cfg struct {
+		ForwardHeaders []string `json:"forwardHeaders"`
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	return credentialHeaders(cfg.ForwardHeaders)
+}
+
+func credentialHeaders(forwarded []string) []string {
+	seen := make(map[string]struct{}, len(forwarded)+1)
+	fields := make([]string, 0, len(forwarded)+1)
+	for _, field := range append(slices.Clone(forwarded), "Cookie") {
+		field = strings.TrimSpace(field)
+		key := strings.ToLower(field)
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		fields = append(fields, field)
+	}
+	return fields
+}
+
 // Authenticate calls the external auth service and applies the trusted mapping only.
 func (i *instance) Authenticate(ctx context.Context, in plugin.AuthInput) (plugin.AuthResult, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(i.cfg.TimeoutMs)*time.Millisecond)
@@ -193,9 +224,10 @@ func (i *instance) Authenticate(ctx context.Context, in plugin.AuthInput) (plugi
 	}
 
 	return plugin.AuthResult{
-		Subject:       meta.Subject{ID: subjectID, AuthDomain: i.cfg.Domain},
-		Attrs:         attrs,
-		AllowedModels: models,
+		Subject:           meta.Subject{ID: subjectID, AuthDomain: i.cfg.Domain},
+		Attrs:             attrs,
+		AllowedModels:     models,
+		CredentialHeaders: credentialHeaders(i.cfg.ForwardHeaders),
 	}, nil
 }
 

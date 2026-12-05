@@ -1,29 +1,16 @@
-# External L1 Admit (gRPC/UDS)
+# Legacy L1 Admit carrier fixture (JSON over gRPC/UDS)
 
-Third-party pool admission plugin used by InferBraid P-02 / I-03.
+This fixture uses Core's internal JSON codec to exercise pool admission and
+lease contracts. It is not a public `api/plugin/v1` Protobuf service and is
+not loadable through `--plugin-catalog-file`. For the runnable third-party
+Protobuf walkthrough, see [`l2-score-grpc`](../l2-score-grpc/).
 
-## Run
+## Start the fixture
 
 ```bash
-go run ./examples/plugins/l1-admit-grpc -socket /tmp/inferbraid-l1-admit.sock
+dir="$(mktemp -d)"
+go run ./examples/plugins/l1-admit-grpc -socket "${dir}/fixture.sock"
 ```
 
-Register with the gRPC carrier using version-pinned addressing:
-
-```json
-{
-  "manifest": {
-    "name": "context-quota",
-    "version": "v1",
-    "category": "l1",
-    "stages": ["Admit", "RenewLease", "ReleaseLease", "OnFinish"]
-  },
-  "endpoint": {
-    "transport": "uds",
-    "address": "/tmp/inferbraid-l1-admit.sock",
-    "versionId": "context-quota@v1"
-  }
-}
-```
-
-Does not require Core source changes; the host dials the pinned `versionId`.
+This starts the fixture server only; it does not register or publish a plugin
+in Core. Remove the temporary directory after stopping the server.

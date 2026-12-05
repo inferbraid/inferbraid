@@ -96,13 +96,13 @@ func (f *Factory) Create(ctx context.Context, cfg []byte) (plugin.Instance, erro
 	moduleBytes := f.cfg.ModuleBytes
 	if len(moduleBytes) == 0 {
 		var err error
-		moduleBytes, err = f.cfg.Artifact.load()
+		moduleBytes, err = f.cfg.Artifact.load(ctx)
 		if err != nil {
 			return nil, err
 		}
 	} else if f.cfg.Artifact.Digest != "" {
-		if DigestOf(moduleBytes) != f.cfg.Artifact.Digest {
-			return nil, fmt.Errorf("wasmcarrier: embedded module digest mismatch")
+		if err := f.cfg.Artifact.verify(ctx, moduleBytes); err != nil {
+			return nil, err
 		}
 	}
 

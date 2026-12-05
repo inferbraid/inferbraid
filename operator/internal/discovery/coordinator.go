@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 )
@@ -107,7 +109,7 @@ func (c *Coordinator) SyncInventory(
 	key BindingKey,
 	endpoints []ObservedEndpoint,
 ) (adminv1.EndpointInventory, error) {
-	if err := c.ensureWriter(ctx, key); err != nil {
+	if err := c.ensureWriter(ctx, key, false); err != nil {
 		return adminv1.EndpointInventory{}, err
 	}
 
@@ -117,7 +119,7 @@ func (c *Coordinator) SyncInventory(
 	currentVersion := state.inventoryVersion
 	version := nextInventoryVersion(currentVersion)
 	digest := inventoryDigest(endpoints)
-	unchanged := digest == state.inventoryDigest && len(endpoints) == len(state.endpoints)
+	unchanged := currentVersion != "" && digest == state.inventoryDigest && len(endpoints) == len(state.endpoints)
 	cachedEndpoints := append([]ObservedEndpoint(nil), state.endpoints...)
 	c.mu.Unlock()
 	if unchanged {
@@ -129,12 +131,7 @@ func (c *Coordinator) SyncInventory(
 		}, nil
 	}
 
-	inventory, err := c.Admin.ReplaceEndpoints(ctx, key.Namespace, key.BindingID, adminv1.ReplaceEndpointsRequest{
-		PoolUID:          key.PoolUID,
-		WriterGeneration: generation,
-		InventoryVersion: version,
-		Endpoints:        ToAdminEndpoints(endpoints),
-	})
+	inventory, err := c.replaceEndpointsWithRecovery(ctx, key, generation, version, endpoints, "")
 	if err != nil {
 		return adminv1.EndpointInventory{}, err
 	}
@@ -142,10 +139,7 @@ func (c *Coordinator) SyncInventory(
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	state = c.bindings[key]
-	state.inventoryVersion = inventory.InventoryVersion
-	if state.inventoryVersion == "" {
-		state.inventoryVersion = version
-	}
+	state.inventoryVersion = firstNonEmpty(inventory.InventoryVersion, version)
 	state.inventoryDigest = digest
 	state.endpoints = append([]ObservedEndpoint(nil), endpoints...)
 	state.authoritativeAfter = true
@@ -162,7 +156,7 @@ func (c *Coordinator) ClaimAndObserve(
 	requestID string,
 	observe func(claim adminv1.ObservationClaim) ([]ObservedEndpoint, error),
 ) (adminv1.EndpointInventory, error) {
-	if err := c.ensureWriter(ctx, key); err != nil {
+	if err := c.ensureWriter(ctx, key, false); err != nil {
 		return adminv1.EndpointInventory{}, err
 	}
 
@@ -181,7 +175,37 @@ func (c *Coordinator) ClaimAndObserve(
 		RequestID:        requestID,
 	})
 	if err != nil {
-		return adminv1.EndpointInventory{}, err
+		if isNoPendingRefresh(err) {
+			return adminv1.EndpointInventory{
+				BindingID:        key.BindingID,
+				WriterGeneration: generation,
+				InventoryVersion: cachedVersion,
+				Endpoints:        ToAdminEndpoints(cachedEndpoints),
+			}, nil
+		}
+		if isPreconditionMismatch(err) {
+			if handoffErr := c.ensureWriter(ctx, key, true); handoffErr == nil {
+				c.mu.Lock()
+				generation = c.bindings[key].writerGeneration
+				c.mu.Unlock()
+				claim, err = c.Admin.ClaimObservation(ctx, key.Namespace, key.BindingID, adminv1.ClaimObservationRequest{
+					PoolUID:          key.PoolUID,
+					WriterGeneration: generation,
+					RequestID:        requestID,
+				})
+				if isNoPendingRefresh(err) {
+					return adminv1.EndpointInventory{
+						BindingID:        key.BindingID,
+						WriterGeneration: generation,
+						InventoryVersion: cachedVersion,
+						Endpoints:        ToAdminEndpoints(cachedEndpoints),
+					}, nil
+				}
+			}
+		}
+		if err != nil {
+			return adminv1.EndpointInventory{}, err
+		}
 	}
 	if claim.RoundID == "" {
 		return adminv1.EndpointInventory{
@@ -195,10 +219,11 @@ func (c *Coordinator) ClaimAndObserve(
 	// Cached progress may satisfy the claim only when it is authoritative for
 	// the claimed current version. Old keepalive cache never extends.
 	if authoritative && claim.CurrentVersion != "" && claim.CurrentVersion == cachedVersion && cachedDigest != "" {
+		nextVer := nextInventoryVersion(maxInventoryVersion(cachedVersion, claim.CurrentVersion))
 		inventory, err := c.Admin.ReplaceEndpoints(ctx, key.Namespace, key.BindingID, adminv1.ReplaceEndpointsRequest{
 			PoolUID:            key.PoolUID,
 			WriterGeneration:   generation,
-			InventoryVersion:   cachedVersion,
+			InventoryVersion:   nextVer,
 			Endpoints:          ToAdminEndpoints(cachedEndpoints),
 			ObservationRoundID: claim.RoundID,
 		})
@@ -207,8 +232,10 @@ func (c *Coordinator) ClaimAndObserve(
 		}
 		c.mu.Lock()
 		state = c.bindings[key]
+		state.inventoryVersion = firstNonEmpty(inventory.InventoryVersion, nextVer)
 		state.lastClaimRoundID = claim.RoundID
-		state.lastClaimVersion = cachedVersion
+		state.lastClaimVersion = state.inventoryVersion
+		state.writerGeneration = firstNonEmpty(inventory.WriterGeneration, generation)
 		c.mu.Unlock()
 		return inventory, nil
 	}
@@ -220,7 +247,7 @@ func (c *Coordinator) ClaimAndObserve(
 	if err != nil {
 		return adminv1.EndpointInventory{}, err
 	}
-	version := nextInventoryVersion(cachedVersion)
+	version := nextInventoryVersion(maxInventoryVersion(cachedVersion, claim.CurrentVersion))
 	inventory, err := c.Admin.ReplaceEndpoints(ctx, key.Namespace, key.BindingID, adminv1.ReplaceEndpointsRequest{
 		PoolUID:            key.PoolUID,
 		WriterGeneration:   generation,
@@ -254,15 +281,75 @@ func (c *Coordinator) MarkKeepaliveOnly(key BindingKey) {
 	}
 }
 
-func (c *Coordinator) ensureWriter(ctx context.Context, key BindingKey) error {
+func (c *Coordinator) replaceEndpointsWithRecovery(
+	ctx context.Context,
+	key BindingKey,
+	generation, version string,
+	endpoints []ObservedEndpoint,
+	roundID string,
+) (adminv1.EndpointInventory, error) {
+	adminEndpoints := ToAdminEndpoints(endpoints)
+	inventory, err := c.Admin.ReplaceEndpoints(ctx, key.Namespace, key.BindingID, adminv1.ReplaceEndpointsRequest{
+		PoolUID:            key.PoolUID,
+		WriterGeneration:   generation,
+		InventoryVersion:   version,
+		Endpoints:          adminEndpoints,
+		ObservationRoundID: roundID,
+	})
+	if err == nil || !isPreconditionMismatch(err) {
+		return inventory, err
+	}
+	if isStaleInventory(err) {
+		fallbackVersion := strconv.FormatInt(time.Now().UTC().UnixMicro(), 10)
+		return c.Admin.ReplaceEndpoints(ctx, key.Namespace, key.BindingID, adminv1.ReplaceEndpointsRequest{
+			PoolUID:            key.PoolUID,
+			WriterGeneration:   generation,
+			InventoryVersion:   fallbackVersion,
+			Endpoints:          adminEndpoints,
+			ObservationRoundID: roundID,
+		})
+	}
+	// Stale writer generation: re-read authoritative generation and hand off once.
+	if handoffErr := c.ensureWriter(ctx, key, true); handoffErr != nil {
+		return adminv1.EndpointInventory{}, err
+	}
+	c.mu.Lock()
+	generation = c.bindings[key].writerGeneration
+	c.mu.Unlock()
+	return c.Admin.ReplaceEndpoints(ctx, key.Namespace, key.BindingID, adminv1.ReplaceEndpointsRequest{
+		PoolUID:            key.PoolUID,
+		WriterGeneration:   generation,
+		InventoryVersion:   version,
+		Endpoints:          adminEndpoints,
+		ObservationRoundID: roundID,
+	})
+}
+
+func (c *Coordinator) ensureWriter(ctx context.Context, key BindingKey, forceHandoff bool) error {
 	c.mu.Lock()
 	state, ok := c.bindings[key]
 	if !ok {
 		c.mu.Unlock()
 		return fmt.Errorf("discovery binding %s/%s is not registered", key.PoolUID, key.BindingID)
 	}
+	if !forceHandoff && state.writerGeneration != "" {
+		c.mu.Unlock()
+		return nil
+	}
 	expected := state.writerGeneration
 	c.mu.Unlock()
+
+	if bindings, err := c.Admin.ListDiscoveryBindings(ctx, key.Namespace, key.PoolUID, ""); err == nil {
+		for _, binding := range bindings {
+			if binding.BindingID == key.BindingID && binding.WriterGeneration != "" {
+				expected = binding.WriterGeneration
+				break
+			}
+		}
+	}
+	if expected == "" {
+		expected = "0"
+	}
 
 	binding, err := c.Admin.SetDiscoveryWriter(ctx, key.Namespace, key.BindingID, adminv1.SetWriterRequest{
 		PoolUID:            key.PoolUID,
@@ -279,12 +366,44 @@ func (c *Coordinator) ensureWriter(ctx context.Context, key BindingKey) error {
 	return nil
 }
 
+func isNoPendingRefresh(err error) bool {
+	if err == nil {
+		return false
+	}
+	return adminv1.IsCode(err, adminv1.ErrorDependencyUnsatisfied) &&
+		strings.Contains(strings.ToLower(err.Error()), "no pending refresh")
+}
+
+func isPreconditionMismatch(err error) bool {
+	return adminv1.IsCode(err, adminv1.ErrorPreconditionMismatch)
+}
+
+func isStaleInventory(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "stale inventory")
+}
+
+func maxInventoryVersion(left, right string) string {
+	lv, lerr := strconv.ParseUint(left, 10, 64)
+	rv, rerr := strconv.ParseUint(right, 10, 64)
+	if lerr == nil && rerr == nil {
+		if rv > lv {
+			return right
+		}
+		return left
+	}
+	if right != "" {
+		return right
+	}
+	return left
+}
+
 func sameSource(left, right Source) bool {
 	if left.Kind != right.Kind ||
 		left.Namespace != right.Namespace ||
 		left.ServiceName != right.ServiceName ||
 		left.PortName != right.PortName ||
 		left.PortNumber != right.PortNumber ||
+		left.Scheme != right.Scheme ||
 		left.AddressMode != right.AddressMode ||
 		left.PDGroupKey != right.PDGroupKey ||
 		left.DefinitionRevision != right.DefinitionRevision {

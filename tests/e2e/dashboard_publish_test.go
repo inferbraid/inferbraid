@@ -28,7 +28,13 @@ func TestDashboardPublishContract(t *testing.T) {
 
 	revisions := putConfiguredDeclarations(t, client, process.adminURL, mockURL, mockURL, mockURL)
 	foreignEntry := putDeclaration(t, client, process.adminURL+"/admin/v1/namespaces/other/entries/chat", "",
-		adminv1.EntrySpec{ReleaseGroup: "other-group", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"}})
+		struct {
+			adminv1.EntrySpec
+			AuthMode string `json:"authMode"`
+		}{
+			EntrySpec: adminv1.EntrySpec{ReleaseGroup: "other-group", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"}},
+			AuthMode:  "trusted",
+		})
 	// Use Dashboard wire kinds and names; a ModelRoute uses meta.name, not entryId/name.
 	selected := []adminv1.ResourceSelection{
 		{Namespace: "default", Kind: "entry", Name: "chat", Revision: revisions.entry},
@@ -64,6 +70,59 @@ func TestDashboardPublishContract(t *testing.T) {
 	if mock.ChatRequests.Load() != 0 {
 		t.Fatal("Admin preview reached an upstream")
 	}
+
+	// Dashboard-facing negative cases share the same Admin preview validation.
+	// Keep the positive-weight pool-a and the route target names unchanged;
+	// only the zero-weight pool-b revision below carries the endpoint defect.
+	externalHTTP := putDeclaration(t, client, process.adminURL+"/admin/v1/namespaces/default/pools/pool-b", revisions.poolB,
+		adminv1.BackendPoolSpec{
+			Kind: "external", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+			UpstreamModel: "mock-b", UpstreamAuth: "none",
+			Capabilities: map[string]string{"operation": "openai.chat", "streaming": "true"},
+			StaticEndpoints: []adminv1.Endpoint{{
+				ID: "external-1", Generation: "1", Address: "http://models.example.test", Selectable: true,
+			}},
+		})
+	httpPreview := preview
+	httpPreview.Selections = replaceSelectionRevision(preview.Selections, "pool-b", externalHTTP)
+	assertPreviewIssue(t, client, process.adminURL, httpPreview, "spec.staticEndpoints[0].address", "invalid_endpoint")
+
+	duplicateID := putDeclaration(t, client, process.adminURL+"/admin/v1/namespaces/default/pools/pool-b", externalHTTP,
+		adminv1.BackendPoolSpec{
+			Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+			UpstreamModel: "mock-b", UpstreamAuth: "none",
+			Capabilities: map[string]string{"operation": "openai.chat", "streaming": "true"},
+			StaticEndpoints: []adminv1.Endpoint{
+				{ID: "same", Generation: "1", Address: mockURL, Selectable: true},
+				{ID: "same", Generation: "2", Address: mockURL, Selectable: true},
+			},
+		})
+	duplicatePreview := preview
+	duplicatePreview.Selections = replaceSelectionRevision(preview.Selections, "pool-b", duplicateID)
+	assertPreviewIssue(t, client, process.adminURL, duplicatePreview, "spec.staticEndpoints[1].id", "duplicate_endpoint")
+
+	jwtEntry := putDeclaration(t, client, process.adminURL+"/admin/v1/namespaces/default/entries/chat-jwt", "",
+		struct {
+			adminv1.EntrySpec
+			AuthMode string `json:"authMode"`
+		}{
+			EntrySpec: adminv1.EntrySpec{
+				ReleaseGroup: "configured-e2e", Listener: "data", Host: "jwt.example.test",
+				PathPrefix: "/", MatchMode: "by_model",
+				Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+				PrimaryAuth: &adminv1.PluginMount{
+					Active: "jwt@builtin",
+					Config: json.RawMessage(`{"issuer":"https://issuer.example.test","audience":"inferbraid","algorithm":"HS256","hmacSecret":"dashboard-jwt-secret"}`),
+				},
+			},
+			AuthMode: "public",
+		})
+	assertPreviewIssue(t, client, process.adminURL, adminv1.PreviewRequest{
+		ReleaseGroup: preview.ReleaseGroup, BaseRevision: preview.BaseRevision,
+		Selections: []adminv1.ResourceSelection{{
+			Namespace: "default", Kind: "entry", Name: "chat-jwt", Revision: jwtEntry,
+		}},
+	}, "spec.primaryAuth", "unpublishable_capability")
 
 	request := adminv1.ReleaseRequest{
 		RequestID: "dashboard-request", ReleaseGroup: got.ReleaseGroup,
@@ -128,6 +187,37 @@ func readDashboardGroup(t *testing.T, client *http.Client, adminURL string) admi
 		t.Fatalf("inconsistent status revisions: %+v", status)
 	}
 	return status.ReleaseGroups[0]
+}
+
+func replaceSelectionRevision(
+	selections []adminv1.ResourceSelection, name, revision string,
+) []adminv1.ResourceSelection {
+	out := append([]adminv1.ResourceSelection(nil), selections...)
+	for i := range out {
+		if out[i].Name == name {
+			out[i].Revision = revision
+		}
+	}
+	return out
+}
+
+func assertPreviewIssue(
+	t *testing.T,
+	client *http.Client,
+	adminURL string,
+	request adminv1.PreviewRequest,
+	field, code string,
+) {
+	t.Helper()
+	var rejected adminv1.APIError
+	jsonDashboardAdmin(t, client, adminURL+"/admin/v1/releases/preview", request,
+		http.StatusUnprocessableEntity, &rejected)
+	for _, issue := range rejected.Issues {
+		if issue.FieldPath == field && issue.Code == code {
+			return
+		}
+	}
+	t.Fatalf("preview issues = %#v, want %s at %s", rejected.Issues, code, field)
 }
 
 func jsonDashboardAdmin(t *testing.T, client *http.Client, target string, request any, wantStatus int, output any) {

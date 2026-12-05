@@ -16,12 +16,14 @@ PROTOC_GEN_GO_GRPC_VERSION ?= 1.5.1
 GOTESTFLAGS               ?= -count=1
 COVERPROFILE              ?= coverage.out
 
-.PHONY: all help build build-mock artifacts artifacts-core artifacts-operator \
-	test test-e2e test-contract test-store \
-	test-integration test-compat test-operator test-k8s-e2e test-dashboard \
-	test-upgrade test-perf race vet lint fmt fmt-check deps-check tidy generate \
-	check-generated check-api proto-lint check-toolchain check-core \
-	check-operator clean check ci version
+.PHONY: all help build build-mock artifacts artifacts-core artifacts-image \
+	artifacts-all artifacts-operator render-core-deploy \
+	test test-e2e test-contract test-store test-store-pg \
+	test-integration test-integration-pg test-compat test-operator \
+	test-k8s-e2e test-dashboard dashboard-build test-upgrade \
+	test-upgrade-required test-perf race vet lint fmt fmt-check deps-check \
+	tidy generate check-generated check-api proto-lint check-toolchain \
+	check-core check-operator clean check ci version
 
 all: check
 
@@ -36,17 +38,26 @@ build-mock: ## Build mock OpenAI backend
 	@mkdir -p $(BIN_DIR)
 	$(GO) build -trimpath -o $(BIN_DIR)/mockopenai ./cmd/mockopenai
 
-artifacts: artifacts-core artifacts-operator ## Build reproducible release artifacts
+artifacts: artifacts-core ## Build reproducible Core release artifacts
+
+artifacts-all: artifacts-core artifacts-operator ## Build Core and Operator artifacts when both targets exist
 
 artifacts-core: ## Build the Core binary and checksum in dist/
 	@GO="$(GO)" ./scripts/build-core-artifacts.sh
 
-artifacts-operator: ## Build Operator artifacts when O-01 is implemented
-	@if [ -f operator/Makefile ]; then \
+artifacts-image: ## Build a versioned Core container image from dist/
+	@GO="$(GO)" ./scripts/build-core-image.sh
+
+artifacts-operator: ## Write the Operator image and manifest artifact descriptor
+	@if [ -f operator/Makefile ] && $(MAKE) -C operator -n artifacts >/dev/null 2>&1; then \
 		$(MAKE) -C operator artifacts; \
 	else \
-		echo "SKIP: artifacts-operator is not implemented; operator/Makefile does not exist (planned for O-01)."; \
+		echo "ERROR: operator/Makefile has no artifacts target; use the independent Operator release flow." >&2; \
+		exit 1; \
 	fi
+
+render-core-deploy: ## Render deploy/core with a traceable image tag or digest
+	@./scripts/render-core-deploy.sh
 
 test: ## Run unit tests (includes tests/e2e)
 	$(GO) test $(GOTESTFLAGS) ./...
@@ -66,8 +77,16 @@ test-store: ## Run Store suites (SQLite always; PostgreSQL/MySQL when configured
 	fi
 	$(GO) test $(GOTESTFLAGS) -v ./tests/store/...
 
+test-store-pg: ## Required real PostgreSQL Store gate; missing DSN or skip fails
+	@REQUIRE_ENV=INFERBRAID_TEST_POSTGRES_DSN GO="$(GO)" ./scripts/run-required-go-test.sh \
+		postgres-store ./tests/store -run '^TestPostgresStoreConsistency$$'
+
 test-integration: ## Run cross-process integration suites when implemented
 	@./scripts/run-future-suite.sh test-integration tests/integration "$(GO) test $(GOTESTFLAGS) ./tests/integration/..."
+
+test-integration-pg: ## Required split mTLS + PostgreSQL gate; missing DSN or skip fails
+	@REQUIRE_ENV=INFERBRAID_TEST_POSTGRES_DSN GO="$(GO)" ./scripts/run-required-go-test.sh \
+		postgres-split-integration ./tests/integration -run '^TestSplitDeploymentMTLSFailoverAndGatePostgres$$'
 
 test-compat: ## Run compatibility suites when implemented
 	@./scripts/run-future-suite.sh test-compat tests/compat "$(GO) test $(GOTESTFLAGS) ./tests/compat/..."
@@ -79,14 +98,23 @@ test-operator: ## Run the independent Operator module gate when implemented
 		echo "SKIP: test-operator is not registered; operator/Makefile does not exist (planned for O-01)."; \
 	fi
 
-test-k8s-e2e: ## Run Kubernetes end-to-end suites when implemented
-	@./scripts/run-future-suite.sh test-k8s-e2e tests/k8s-e2e "KUBEBUILDER_ASSETS=$${KUBEBUILDER_ASSETS:-} $(GO) test $(GOTESTFLAGS) ./tests/k8s-e2e/..."
+test-k8s-e2e: ## Required native Kubernetes CRD→Admin→DP gate; missing cluster, skip, or zero tests fail
+	@REQUIRE_ENV=INFERBRAID_TEST_KUBECONFIG,INFERBRAID_TEST_CORE_BINARY \
+		INFERBRAID_REQUIRE_K8S_E2E=1 GO="$(GO)" ./scripts/run-required-go-test.sh \
+		k8s-native-crd-admin-dataplane ./tests/k8s-e2e -run '^TestNativeCRDAdminDataPlaneRealCluster$$'
 
 test-dashboard: ## Run Dashboard suites when implemented
 	@./scripts/run-future-suite.sh test-dashboard dashboard "cd dashboard && npm test"
 
+dashboard-build: ## Build static Dashboard assets into dashboard/dist
+	@cd dashboard && npm run build
+
 test-upgrade: ## Run upgrade suites when implemented
 	@./scripts/run-future-suite.sh test-upgrade tests/upgrade "$(GO) test $(GOTESTFLAGS) ./tests/upgrade/..."
+
+test-upgrade-required: ## Required upgrade/drain + PostgreSQL recovery gate; skips fail
+	@REQUIRE_ENV=INFERBRAID_TEST_POSTGRES_DSN GO="$(GO)" ./scripts/run-required-go-test.sh \
+		upgrade-recovery ./tests/upgrade
 
 test-perf: ## Run repeatable performance suites when implemented
 	@./scripts/run-future-suite.sh test-perf tests/perf "$(GO) test $(GOTESTFLAGS) ./tests/perf/..."
@@ -117,6 +145,7 @@ generate: ## Generate Protobuf artifacts with pinned local plugins
 	@./scripts/check-tool-version.sh protoc-gen-go "$(PROTOC_GEN_GO)" "$(PROTOC_GEN_GO_VERSION)"
 	@./scripts/check-tool-version.sh protoc-gen-go-grpc "$(PROTOC_GEN_GO_GRPC)" "$(PROTOC_GEN_GO_GRPC_VERSION)"
 	cd api && $(BUF) generate --template buf.gen.yaml
+	cp api/gen/go/plugin/v1/plugin.pb.go api/gen/go/plugin/v1/plugin_grpc.pb.go api/plugin/v1/
 
 check-generated: ## Verify Protobuf generation is deterministic
 	@BUF="$(BUF)" BUF_VERSION="$(BUF_VERSION)" \

@@ -21,6 +21,7 @@ import (
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/operator/adminclient"
 	"github.com/inferbraid/inferbraid/operator/internal/controller"
+	"github.com/inferbraid/inferbraid/operator/internal/discovery"
 	"github.com/inferbraid/inferbraid/operator/internal/kubeclient"
 	"github.com/inferbraid/inferbraid/operator/internal/status"
 )
@@ -33,18 +34,30 @@ type Manager struct {
 	resync           time.Duration
 	kinds            []string
 	dirty            chan struct{}
+	discoveryDirty   chan struct{}
+	podsWake         chan struct{}
 	watches          atomic.Int32
 	change           atomic.Uint64
 	watchEpoch       atomic.Uint64
 	repairedEpoch    atomic.Uint64
+
+	poolsMu      sync.RWMutex
+	dynamicPools []controller.DeclarationSnapshot
 }
 
 func New(namespace, group string, kube *kubeclient.Client, admin *adminclient.Client, resync time.Duration) *Manager {
 	rec := controller.NewReconciler(admin, controller.Config{ReleaseGroup: group})
 	rec.Secrets = kubeclient.SecretReader{Client: kube, Namespace: namespace}
+	if admin != nil {
+		rec.Discovery = discovery.NewCoordinator(admin.Discovery(), "inferbraid-operator")
+	}
+	if kube != nil {
+		rec.Observer = kubeclient.PodObserver{Client: kube, Namespace: namespace}
+	}
 	return &Manager{
 		namespace: namespace, group: group, kube: kube, admin: admin, rec: rec, resync: resync,
 		kinds: kubeclient.DeclarationKinds(), dirty: make(chan struct{}, 1),
+		discoveryDirty: make(chan struct{}, 1), podsWake: make(chan struct{}, 1),
 	}
 }
 
@@ -64,6 +77,8 @@ func (m *Manager) Run(ctx context.Context) {
 	for _, kind := range m.kinds {
 		watchers.Go(func() { m.watch(ctx, kind) })
 	}
+	watchers.Go(func() { m.watchPods(ctx) })
+	watchers.Go(func() { m.runDiscoveryLoop(ctx) })
 	ticker := time.NewTicker(m.resync)
 	defer ticker.Stop()
 	for {
@@ -159,6 +174,111 @@ func (m *Manager) invalidate() {
 	}
 }
 
+func (m *Manager) invalidateDiscovery() {
+	select {
+	case m.discoveryDirty <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) hasDynamicPools() bool {
+	m.poolsMu.RLock()
+	defer m.poolsMu.RUnlock()
+	return len(m.dynamicPools) > 0
+}
+
+func (m *Manager) watchPods(ctx context.Context) {
+	if m.kube == nil {
+		return
+	}
+	waitInterval := min(time.Second, max(50*time.Millisecond, m.resync))
+	for ctx.Err() == nil {
+		if !m.hasDynamicPools() {
+			timer := time.NewTimer(waitInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-m.podsWake:
+				timer.Stop()
+			case <-timer.C:
+			}
+			continue
+		}
+		stream, err := m.kube.WatchPods(ctx, m.namespace)
+		if err == nil {
+			m.invalidateDiscovery()
+			m.receivePods(ctx, stream)
+			stream.Stop()
+		}
+		timer := time.NewTimer(waitInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (m *Manager) receivePods(ctx context.Context, stream watch.Interface) {
+	seen := map[string]string{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case event, open := <-stream.ResultChan():
+			if !open || event.Type == watch.Error {
+				return
+			}
+			uid, fingerprint, ok := kubeclient.PodEndpointFingerprint(event.Object)
+			if !ok {
+				continue
+			}
+			switch event.Type {
+			case watch.Added, watch.Modified:
+				if prev, exists := seen[uid]; !exists || prev != fingerprint {
+					seen[uid] = fingerprint
+					m.invalidateDiscovery()
+				}
+			case watch.Deleted:
+				delete(seen, uid)
+				m.invalidateDiscovery()
+			}
+		}
+	}
+}
+
+func (m *Manager) runDiscoveryLoop(ctx context.Context) {
+	interval := min(time.Second, max(50*time.Millisecond, m.resync))
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-m.discoveryDirty:
+		}
+		m.syncDynamicPools(ctx)
+	}
+}
+
+func (m *Manager) syncDynamicPools(ctx context.Context) {
+	m.poolsMu.RLock()
+	pools := append([]controller.DeclarationSnapshot(nil), m.dynamicPools...)
+	m.poolsMu.RUnlock()
+	for _, snapshot := range pools {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := m.rec.SyncPoolDiscovery(ctx, snapshot); err != nil && ctx.Err() == nil {
+			slog.Warn("operator dynamic pool discovery sync incomplete",
+				"namespace", m.namespace, "pool", snapshot.Ref.Name, "error", err)
+		}
+	}
+}
+
 var errSnapshotChanged = errors.New("declarations changed during reconciliation")
 
 func (m *Manager) repair(ctx context.Context, before uint64) error {
@@ -167,8 +287,15 @@ func (m *Manager) repair(ctx context.Context, before uint64) error {
 		return err
 	}
 	refs := make([]controller.ObjectRef, len(snapshots))
+	for i, snapshot := range snapshots {
+		refs[i] = snapshot.Ref
+	}
 	evaluations := make([]status.Evaluation, len(snapshots))
 	var reconcileErr error
+	if err := m.rec.DeleteAbsent(ctx, refs); err != nil {
+		reconcileErr = errors.Join(reconcileErr, fmt.Errorf("delete absent declarations: %w", err))
+	}
+	var dynamicPools []controller.DeclarationSnapshot
 	view, adminErr := m.admin.GetReleaseGroup(ctx, m.group)
 	for i, snapshot := range snapshots {
 		refs[i] = snapshot.Ref
@@ -192,11 +319,23 @@ func (m *Manager) repair(ctx context.Context, before uint64) error {
 		evaluations[i] = evaluation
 		if err != nil {
 			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("%s %s: %w", snapshot.Ref.Kind, snapshot.Ref.Name, err))
+		} else if snapshot.BackendPool != nil && controller.UsesDynamicDiscovery(snapshot.BackendPool) {
+			dynamicPools = append(dynamicPools, snapshot)
 		}
 	}
-	// No hard delete of Admin drafts: the running REST API authenticates
-	// only the Admin subject and cannot prove that a missing CRD owned it.
+	// Absent CRDs are deleted above only when Core recorded their UID.
+	// KeepLiveDeclarations drops local receipts after that attempt.
 	m.rec.KeepLiveDeclarations(refs)
+	m.poolsMu.Lock()
+	m.dynamicPools = dynamicPools
+	m.poolsMu.Unlock()
+	if len(dynamicPools) > 0 {
+		select {
+		case m.podsWake <- struct{}{}:
+		default:
+		}
+		m.invalidateDiscovery()
+	}
 
 	var release adminv1.Release
 	releaseErr := adminErr

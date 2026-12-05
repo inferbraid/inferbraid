@@ -21,6 +21,9 @@ const (
 	PermissionCredentialWrite    = "credentials.write"
 	PermissionCredentialRead     = "credentials.read"
 	PermissionCredentialDelete   = "credentials.delete"
+	PermissionCallerKeyWrite     = "callerKeys.write"
+	PermissionCallerKeyRead      = "callerKeys.read"
+	PermissionCallerKeyDelete    = "callerKeys.delete"
 	PermissionPluginWrite        = "plugins.write"
 	PermissionPluginRead         = "plugins.read"
 	PermissionPluginDelete       = "plugins.delete"
@@ -58,6 +61,22 @@ type ResourceMeta struct {
 }
 
 // Source is server-authenticated declaration provenance.
+const (
+	// SourceKindAdmin is recorded for a direct Admin write. ExternalID is the
+	// authenticated token subject.
+	SourceKindAdmin = "admin"
+	// SourceKindCRD is recorded only when the authenticated caller supplies the
+	// CRD sync headers below. The request body cannot set source.
+	SourceKindCRD = "crd"
+
+	// HeaderSourceKind is X-InferBraid-Source-Kind. The only accepted value is crd.
+	HeaderSourceKind = "X-InferBraid-Source-Kind"
+	// HeaderSourceExternalID is the Kubernetes object UID for a CRD-sourced write.
+	HeaderSourceExternalID = "X-InferBraid-Source-External-Id"
+	// HeaderSourceGeneration is the Kubernetes object generation for a CRD-sourced write.
+	HeaderSourceGeneration = "X-InferBraid-Source-Generation"
+)
+
 type Source struct {
 	Kind       string `json:"kind"`
 	ExternalID string `json:"externalId,omitempty"`
@@ -77,8 +96,9 @@ type PluginMount struct {
 
 // Entry is an Admin declaration.
 type Entry struct {
-	Meta ResourceMeta `json:"meta"`
-	Spec EntrySpec    `json:"spec"`
+	Meta     ResourceMeta `json:"meta"`
+	Spec     EntrySpec    `json:"spec"`
+	AuthMode string       `json:"authMode,omitempty"`
 }
 
 type EntrySpec struct {
@@ -155,9 +175,16 @@ type Endpoint struct {
 }
 
 type DiscoverySpec struct {
-	BindingID          string `json:"bindingId,omitempty"`
-	DefinitionRevision string `json:"definitionRevision"`
-	MaxStalenessMillis int64  `json:"maxStalenessMillis,omitempty"`
+	BindingID          string            `json:"bindingId,omitempty"`
+	DefinitionRevision string            `json:"definitionRevision,omitempty"`
+	MaxStalenessMillis int64             `json:"maxStalenessMillis,omitempty"`
+	Source             string            `json:"source,omitempty"`
+	Selector           map[string]string `json:"selector,omitempty"`
+	ServiceName        string            `json:"serviceName,omitempty"`
+	Port               int32             `json:"port,omitempty"`
+	PortName           string            `json:"portName,omitempty"`
+	Scheme             string            `json:"scheme,omitempty"`
+	AddressMode        string            `json:"addressMode,omitempty"`
 }
 
 type PluginVersion struct {
@@ -195,6 +222,48 @@ type CredentialVersion struct {
 	Version string            `json:"version"`
 	Status  string            `json:"status"`
 	Masked  map[string]string `json:"maskedMetadata,omitempty"`
+}
+
+// CallerKey is a namespace-scoped caller API key managed independently from
+// individual Entry declarations. Changes hot-sync to data planes without
+// requiring a configuration release.
+type CallerKey struct {
+	Meta ResourceMeta  `json:"meta"`
+	Spec CallerKeySpec `json:"spec"`
+}
+
+// CallerKeySpec holds non-secret caller key metadata and authorization scope.
+type CallerKeySpec struct {
+	Subject        string            `json:"subject"`
+	Attrs          map[string]string `json:"attrs,omitempty"`
+	AllowedModels  *[]string         `json:"allowedModels,omitempty"`
+	AllowedEntries []string          `json:"allowedEntries,omitempty"`
+	KeyPrefix      string            `json:"keyPrefix,omitempty"`
+	Enabled        bool              `json:"enabled"`
+	ExpiresAt      string            `json:"expiresAt,omitempty"`
+	Description    string            `json:"description,omitempty"`
+}
+
+// CallerKeyWrite creates, updates, or rotates a CallerKey. Secret is optional:
+// when empty on creation (or when Rotate is true), the control plane generates
+// a cryptographically random key and returns it once in CallerKeyWriteResponse.
+type CallerKeyWrite struct {
+	Subject        string            `json:"subject"`
+	Attrs          map[string]string `json:"attrs,omitempty"`
+	AllowedModels  *[]string         `json:"allowedModels,omitempty"`
+	AllowedEntries []string          `json:"allowedEntries,omitempty"`
+	Enabled        *bool             `json:"enabled,omitempty"`
+	ExpiresAt      string            `json:"expiresAt,omitempty"`
+	Description    string            `json:"description,omitempty"`
+	Secret         string            `json:"secret,omitempty"`
+	Rotate         bool              `json:"rotate,omitempty"`
+}
+
+// CallerKeyWriteResponse is returned on PUT /caller-keys/{name}. Secret is only
+// populated when a new secret was generated or supplied during this request.
+type CallerKeyWriteResponse struct {
+	CallerKey
+	Secret string `json:"secret,omitempty"`
 }
 
 type PreviewRequest struct {

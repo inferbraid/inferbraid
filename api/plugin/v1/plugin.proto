@@ -122,6 +122,7 @@ message L1DecisionRequest {
   CallContext call = 5;
   RequestMeta meta = 6;
   map<string, string> attrs = 7;
+  bytes config = 8; // Mount configuration; validated during preparation.
 }
 
 message Candidate {
@@ -186,6 +187,7 @@ message L2DecisionRequest {
   string pool_id = 2;
   RequestMeta meta = 3;
   repeated Candidate candidates = 4;
+  bytes config = 5; // Mount configuration; validated during preparation.
 }
 
 message ScoreResponse {

@@ -1,11 +1,16 @@
 package wasmcarrier
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
 // SigningPolicy declares how artifact authenticity is checked.
@@ -14,7 +19,8 @@ type SigningPolicy string
 const (
 	// SigningPolicyNone accepts a digest match only. Fixtures may use this.
 	SigningPolicyNone SigningPolicy = "none"
-	// SigningPolicyRequired rejects artifacts without a verified signature envelope.
+	// SigningPolicyRequired rejects artifacts without a cryptographically
+	// verified signature envelope.
 	SigningPolicyRequired SigningPolicy = "required"
 )
 
@@ -26,11 +32,19 @@ type Artifact struct {
 	Digest string `json:"digest"`
 	// SigningPolicy must match the release declaration.
 	SigningPolicy SigningPolicy `json:"signingPolicy"`
-	// Signature is a placeholder envelope; required when SigningPolicyRequired.
+	// Name and Version bind the signature to one immutable name@version.
+	Name    string `json:"name,omitempty"`
+	Version string `json:"version,omitempty"`
+	// ImplementationID is the immutable implementation identity from the manifest.
+	ImplementationID string `json:"implementationId,omitempty"`
+	// Signature is the JSON encoding of plugin.SignatureEnvelope.
 	Signature string `json:"signature,omitempty"`
+	// Verifier is supplied by trusted host startup configuration; it is never
+	// read from the plugin declaration.
+	Verifier plugin.SignatureVerifier `json:"-"`
 }
 
-func (a Artifact) load() ([]byte, error) {
+func (a Artifact) load(ctx context.Context) ([]byte, error) {
 	if a.SourceURI == "" {
 		return nil, fmt.Errorf("wasmcarrier: artifact sourceUri is required")
 	}
@@ -38,35 +52,46 @@ func (a Artifact) load() ([]byte, error) {
 		strings.HasPrefix(a.SourceURI, "ftp://") {
 		return nil, fmt.Errorf("wasmcarrier: network artifact sources are not authorized")
 	}
-	path := strings.TrimPrefix(a.SourceURI, "file://")
+	path := filepath.Clean(strings.TrimPrefix(a.SourceURI, "file://"))
+	if !filepath.IsAbs(path) || strings.Contains(path, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("wasmcarrier: artifact source must be a clean absolute path")
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("wasmcarrier: read artifact: %w", err)
 	}
-	sum := sha256.Sum256(data)
-	got := "sha256:" + hex.EncodeToString(sum[:])
-	if a.Digest == "" {
-		return nil, fmt.Errorf("wasmcarrier: artifact digest is required")
+	if err := a.verify(ctx, data); err != nil {
+		return nil, err
 	}
-	if !strings.EqualFold(got, a.Digest) {
-		return nil, fmt.Errorf("wasmcarrier: digest mismatch: got %s want %s", got, a.Digest)
+	return data, nil
+}
+
+// verify binds digest and, for production policy, a cryptographic signature to
+// the exact module bytes and immutable version identity.
+func (a Artifact) verify(ctx context.Context, data []byte) error {
+	if !plugin.ValidDigest(a.Digest) {
+		return fmt.Errorf("wasmcarrier: invalid artifact digest %q", a.Digest)
+	}
+	if got := DigestOf(data); !strings.EqualFold(got, a.Digest) {
+		return fmt.Errorf("wasmcarrier: digest mismatch: got %s want %s", got, a.Digest)
 	}
 	switch a.SigningPolicy {
 	case "", SigningPolicyNone:
-		// digest-only fixture mode
+		return nil
 	case SigningPolicyRequired:
-		if a.Signature == "" {
-			return nil, fmt.Errorf("wasmcarrier: signing policy requires signature")
+		if strings.TrimSpace(a.Signature) == "" {
+			return fmt.Errorf("wasmcarrier: signing policy requires signature")
 		}
-		// Signature verification hooks land with the release signing service.
-		// For now require a non-empty envelope that matches the digest claim.
-		if !strings.Contains(a.Signature, a.Digest) {
-			return nil, fmt.Errorf("wasmcarrier: signature does not cover declared digest")
+		var envelope plugin.SignatureEnvelope
+		if err := json.Unmarshal([]byte(a.Signature), &envelope); err != nil {
+			return fmt.Errorf("wasmcarrier: decode signature envelope: %w", err)
 		}
+		return plugin.VerifySignedArtifact(ctx, a.Verifier, envelope, plugin.SignedArtifactClaims{
+			Name: a.Name, Version: a.Version, Implementation: a.ImplementationID, Digest: a.Digest,
+		})
 	default:
-		return nil, fmt.Errorf("wasmcarrier: unknown signing policy %q", a.SigningPolicy)
+		return fmt.Errorf("wasmcarrier: unknown signing policy %q", a.SigningPolicy)
 	}
-	return data, nil
 }
 
 // DigestOf returns the canonical sha256:<hex> digest for raw module bytes.

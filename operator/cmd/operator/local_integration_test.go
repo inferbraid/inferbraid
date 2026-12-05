@@ -139,16 +139,27 @@ func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
 	}
 
 	adminAddr, dataAddr := reserveLoopback(t), reserveLoopback(t)
+	dir := t.TempDir()
+	const operatorToken = "fixture-local-operator-token"
+	tokenPath := filepath.Join(dir, "operator.token")
+	if err := os.WriteFile(tokenPath, []byte(operatorToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// #nosec G702 -- The integration test explicitly opts in to a locally built Core executable.
 	core := exec.CommandContext(ctx, binary, "serve", "--admin-listen="+adminAddr, "--listen="+dataAddr,
-		"--store=sqlite://"+filepath.Join(t.TempDir(), "local.db"), "--release-group="+namespace, "--allow-loopback")
+		"--store=sqlite://"+filepath.Join(dir, "local.db"), "--release-group="+namespace,
+		"--operator-token-file="+tokenPath, "--allow-loopback")
 	core.Stderr = os.Stderr
 	if err := core.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { cancel(); _ = core.Wait() }()
+	token, err := readToken(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	admin, err := adminclient.New(adminclient.Config{
-		Endpoint: "http://" + adminAddr, BearerToken: "test-token", HTTPClient: &http.Client{Timeout: time.Second},
+		Endpoint: "http://" + adminAddr, BearerToken: token, HTTPClient: &http.Client{Timeout: time.Second},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +177,7 @@ func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
 		view, viewErr := admin.GetReleaseGroup(ctx, namespace)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+adminAddr+"/admin/v1/release-groups/"+namespace+"/status", nil)
 		if err == nil {
+			req.Header.Set("Authorization", "Bearer "+token)
 			groupResponse, err := http.DefaultClient.Do(req)
 			if err == nil {
 				defer groupResponse.Body.Close()

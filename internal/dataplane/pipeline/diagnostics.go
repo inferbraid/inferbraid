@@ -40,7 +40,7 @@ func (r *Runner) Explain(ctx context.Context, in DecisionRequest) (ExplainResult
 		Selected:    map[string]string{},
 	}
 
-	candidates := eligiblePools(in.Plan, in.Route)
+	candidates := eligiblePools(in, nil)
 	if len(candidates) == 0 {
 		result.Trace = append(result.Trace, TraceEvent{
 			Stage: plugin.StageSelect, Status: "no_eligible_target",
@@ -102,7 +102,7 @@ func (r *Runner) Explain(ctx context.Context, in DecisionRequest) (ExplainResult
 		})
 	}
 
-	endpoints := selectableEndpoints(pool.StaticEndpoints)
+	endpoints := r.poolEndpoints(in.Plan.ReleaseGroup, pool)
 	if len(endpoints) == 0 {
 		result.Trace = append(result.Trace, TraceEvent{Stage: plugin.StagePick, Status: "no_eligible_target"})
 		return result, nil
@@ -261,15 +261,10 @@ func (r *Runner) explainL2(
 			return nil, events, err
 		}
 		before := candidateIDs(endpointCandidates)
-		filtered := make([]plugin.Candidate, 0, len(result.CandidateIDs))
-		for _, id := range result.CandidateIDs {
-			candidate, found := pluginCandidateByID(endpointCandidates, id)
-			if !found {
-				return nil, events, illegalCandidate(id)
-			}
-			filtered = append(filtered, candidate)
+		endpointCandidates, err = applyFilter(endpointCandidates, result.CandidateIDs)
+		if err != nil {
+			return nil, events, err
 		}
-		endpointCandidates = filtered
 		events = append(events, TraceEvent{
 			Stage: plugin.StageFilter, MountID: stage.MountID, Status: "evaluated",
 			Detail: map[string]any{

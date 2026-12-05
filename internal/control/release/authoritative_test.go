@@ -527,6 +527,63 @@ func TestOldPlanDrainsOnlyAfterLastReference(t *testing.T) {
 	}
 }
 
+func TestExpireWarmingAllRejectsLateAcknowledgement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "expiry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(ctx) })
+	c, err := release.OpenCoordinator(ctx, "default", st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := bootstrapMember(t, ctx, c)
+	deadline := time.Now().UTC().Add(time.Minute).Round(0)
+	record, err := c.BeginRelease(ctx, release.ReleaseRequest{
+		ReleaseID:         "rel-expire",
+		RequestID:         "retry-key",
+		InputFingerprint:  "sha256:input",
+		BaseRevision:      "rev-1",
+		CandidateRevision: "rev-2",
+		PlanDigest:        "sha256:two",
+		Plan:              []byte(`{"revision":"rev-2"}`),
+		WarmDeadline:      deadline,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Status != release.StatusWarming {
+		t.Fatalf("status before expiry = %q", record.Status)
+	}
+	if err := c.ExpireWarmingAll(ctx, deadline.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := c.Snapshot()
+	expired := snapshot.Releases["rel-expire"]
+	if expired.Status != release.StatusFailed || expired.FailureReason != "warm_deadline_exceeded" {
+		t.Fatalf("expired release = %+v", expired)
+	}
+	if !expired.WarmDeadline.Equal(deadline) || snapshot.CommittedRevision != "rev-1" {
+		t.Fatalf("deadline or desired pointer changed: %+v", snapshot)
+	}
+	if member := snapshot.Members["dp-1"]; member.State != release.MemberUnknown {
+		t.Fatalf("member after expiry = %+v", member)
+	}
+	nack, err := c.HandlePrepared(ctx, "dp-1", syncv1.Prepared{
+		ReleaseID: "rel-expire", CandidateRevision: "rev-2", PlanDigest: "sha256:two",
+		AdmissionGeneration: snapshot.Members["dp-1"].AdmissionGeneration,
+		SessionGeneration:   session,
+	})
+	if err != nil || nack == nil {
+		t.Fatalf("late ACK nack=%+v err=%v", nack, err)
+	}
+	if got := c.Snapshot().Releases["rel-expire"].Status; got != release.StatusFailed {
+		t.Fatalf("late ACK changed status to %q", got)
+	}
+}
+
 func bootstrapMember(t *testing.T, ctx context.Context, c *release.Coordinator) string { //nolint:revive // Test helpers conventionally take testing.T first.
 	t.Helper()
 	const instanceID = "dp-1"

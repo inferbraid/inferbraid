@@ -56,7 +56,7 @@ func (h *Holder) Store(p planv1.Plan) {
 }
 
 // StoreRuntime publishes an immutable plan and its runtime as one snapshot.
-// reclaim runs after the snapshot is replaced and all request references are gone.
+// reclaim runs after the snapshot is replaced and all runtime references are gone.
 func (h *Holder) StoreRuntime(p planv1.Plan, runtime any, reclaim func()) {
 	if h == nil {
 		return
@@ -110,7 +110,7 @@ func (h *Holder) loadSnapshot() *snapshot {
 }
 
 // AddReclaimHook registers a callback invoked once after a retired plan loses
-// its last request reference. Hooks must return promptly.
+// its last reference. Hooks must return promptly.
 func (h *Holder) AddReclaimHook(hook func(Identity)) {
 	if h == nil || hook == nil {
 		return
@@ -158,9 +158,10 @@ func (h *Holder) PinForRequest() (*PinnedPlan, bool) {
 
 // PinnedPlan is a request-scoped immutable plan reference.
 type PinnedPlan struct {
-	snap *snapshot
-	view planv1.Plan
-	once sync.Once
+	snap     *snapshot
+	view     planv1.Plan
+	mu       sync.Mutex
+	released bool
 }
 
 // Plan returns an isolated copy of the pinned execution plan.
@@ -204,19 +205,46 @@ func (p *PinnedPlan) PluginVersions() []planv1.PinnedPluginVersion {
 	return append([]planv1.PinnedPluginVersion(nil), p.view.PluginVersions...)
 }
 
+// RetainRuntime keeps the same snapshot alive for background work without
+// counting it as an active request. It returns an idempotent release function,
+// or nil if the request pin was already released.
+func (p *PinnedPlan) RetainRuntime() func() {
+	if p == nil || p.snap == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.released {
+		return nil
+	}
+	snap := p.snap
+	snap.refs.Add(1)
+	return sync.OnceFunc(snap.release)
+}
+
 // Release drops this request's reference. It is safe to call more than once.
 func (p *PinnedPlan) Release() {
 	if p == nil || p.snap == nil {
 		return
 	}
-	p.once.Do(func() {
-		snap := p.snap
-		snap.refs.Add(-1)
-		snap.tryReclaim()
-		if snap.owner.activePins.Add(-1) == 0 {
-			snap.owner.fireIdle()
-		}
-	})
+	p.mu.Lock()
+	if p.released {
+		p.mu.Unlock()
+		return
+	}
+	p.released = true
+	p.mu.Unlock()
+
+	snap := p.snap
+	snap.release()
+	if snap.owner.activePins.Add(-1) == 0 {
+		snap.owner.fireIdle()
+	}
+}
+
+func (s *snapshot) release() {
+	s.refs.Add(-1)
+	s.tryReclaim()
 }
 
 func (s *snapshot) retire() {

@@ -113,9 +113,16 @@ func TestRBACCannotManageModelWorkloads(t *testing.T) {
 			rule := rawRule.(map[string]any)
 			apiGroups, _, _ := unstructured.NestedStringSlice(rule, "apiGroups")
 			resources, _, _ := unstructured.NestedStringSlice(rule, "resources")
-			if contains(apiGroups, "apps") || contains(resources, "pods") ||
-				contains(resources, "deployments") {
+			verbs, _, _ := unstructured.NestedStringSlice(rule, "verbs")
+			if contains(apiGroups, "apps") || contains(resources, "deployments") {
 				t.Fatalf("Operator RBAC grants workload access: %#v", rule)
+			}
+			if contains(resources, "pods") {
+				for _, verb := range verbs {
+					if verb != "get" && verb != "list" && verb != "watch" {
+						t.Fatalf("Operator RBAC grants non-read pod verb %q: %#v", verb, rule)
+					}
+				}
 			}
 		}
 	}

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -17,14 +19,19 @@ import (
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
+	ctrldiscovery "github.com/inferbraid/inferbraid/internal/control/discovery"
 	"github.com/inferbraid/inferbraid/internal/control/release"
 	ctrlsync "github.com/inferbraid/inferbraid/internal/control/sync"
 	"github.com/inferbraid/inferbraid/internal/control/withdrawal"
+	dpdiscovery "github.com/inferbraid/inferbraid/internal/dataplane/discovery"
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
 	"github.com/inferbraid/inferbraid/internal/dataplane/pipeline"
 	planholder "github.com/inferbraid/inferbraid/internal/dataplane/plan"
+	dprev "github.com/inferbraid/inferbraid/internal/dataplane/revocations"
+	dpsignals "github.com/inferbraid/inferbraid/internal/dataplane/signals"
 	dpsync "github.com/inferbraid/inferbraid/internal/dataplane/sync"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
@@ -139,9 +146,6 @@ func (s *releaseSubmitter) Submit(
 		return adminv1.Release{}, fmt.Errorf("encode release plan: %w", err)
 	}
 	releaseID := request.RequestID
-	s.mu.Lock()
-	s.plans[releaseID] = plan
-	s.mu.Unlock()
 	record, err := s.coordinator.BeginRelease(ctx, release.ReleaseRequest{
 		ReleaseID:         releaseID,
 		BaseRevision:      request.BaseRevision,
@@ -153,6 +157,11 @@ func (s *releaseSubmitter) Submit(
 	if err != nil {
 		return adminv1.Release{}, releaseAPIError(err)
 	}
+	// Cache only after BeginRelease accepts the candidate so failed submits
+	// cannot leave an orphan plan that a later GetRelease would apply.
+	s.mu.Lock()
+	s.plans[releaseID] = plan
+	s.mu.Unlock()
 	return s.adminRelease(record), nil
 }
 
@@ -248,18 +257,21 @@ func releaseAPIError(err error) error {
 }
 
 type mergedRuntime struct {
-	hub         *ctrlsync.Hub
-	coordinator *release.Coordinator
-	control     *ctrlsync.Session
-	dp          *dpsync.Client
-	dpSession   *dpsync.Session
-	submitter   *releaseSubmitter
-	host        *pluginruntime.Host
-	runner      *pipeline.Runner
-	servingPlan *planholder.Holder
-	bindings    *credentials.MemoryBindings
-	delivery    *credentials.DeliveryService
-	withdrawals *withdrawal.Service
+	hub                *ctrlsync.Hub
+	coordinator        *release.Coordinator
+	control            *ctrlsync.Session
+	dp                 *dpsync.Client
+	dpSession          *dpsync.Session
+	submitter          *releaseSubmitter
+	engine             *dataPlaneRuntime
+	servingPlan        *planholder.Holder
+	bindings           *credentials.MemoryBindings
+	delivery           *credentials.DeliveryService
+	withdrawals        *withdrawal.Service
+	discoveryAuthority *ctrldiscovery.Authority
+	discoveryBridge    *dpdiscovery.Bridge
+	discoveryTracker   *discoverySessionTracker
+	activeDiscovery    map[string]syncv1.StreamScope
 
 	statusMu sync.RWMutex
 	lastErr  error
@@ -274,18 +286,33 @@ func newMergedRuntime(
 	runner *pipeline.Runner,
 	bindings *credentials.MemoryBindings,
 	delivery *credentials.DeliveryService,
+	signalStore *dpsignals.Store,
 ) (*mergedRuntime, error) {
 	coordinator := hub.Coordinator(group)
 	submitter, err := newReleaseSubmitter(coordinator, hub.Store, group)
 	if err != nil {
 		return nil, err
 	}
+	bridge := dpdiscovery.NewBridge(nil, defaultDiscoveryValidityCap, defaultDiscoveryRefreshAhead)
+	if runner != nil && runner.Endpoints == nil {
+		runner.Endpoints = dpdiscovery.ViewResolver{View: bridge.View, Mode: dpdiscovery.Strict}
+	}
+	var discoveryAuthority *ctrldiscovery.Authority
+	if hub.Store != nil {
+		discoveryAuthority = ctrldiscovery.NewAuthority(hub.Store, ctrldiscovery.Options{})
+	}
 	runtime := &mergedRuntime{
 		hub: hub, coordinator: coordinator, submitter: submitter,
-		host: host, runner: runner, servingPlan: &planholder.Holder{},
-		bindings: bindings, delivery: delivery,
-		withdrawals: newWithdrawalService(hub.Store, coordinator),
+		engine:      &dataPlaneRuntime{host: host, runner: runner, signalStore: signalStore},
+		servingPlan: &planholder.Holder{},
+		bindings:    bindings, delivery: delivery,
+		withdrawals:        newWithdrawalService(hub.Store, coordinator),
+		discoveryAuthority: discoveryAuthority,
+		discoveryBridge:    bridge,
+		discoveryTracker:   newDiscoverySessionTracker(),
+		activeDiscovery:    make(map[string]syncv1.StreamScope),
 	}
+	revocationView := dprev.NewView(group, nil, 2*time.Minute)
 	dp, err := dpsync.NewClient(dpsync.Config{
 		InstanceID:   mergedInstanceID,
 		SyncVersions: []string{"sync/v1"},
@@ -294,16 +321,19 @@ func newMergedRuntime(
 			"chat.v1@1",
 			"plugin.auth@1",
 			"static-endpoints@1",
+			"dynamic-discovery@1",
 		},
-		Holder: runtime.servingPlan,
+		Holder:      runtime.servingPlan,
+		Revocations: revocationView,
 		PrepareRuntime: func(ctx context.Context, plan planv1.Plan) (dpsync.PreparedRuntime, error) {
-			return runtime.prepareRuntime(ctx, plan, runtime.warmCredentials)
+			return runtime.engine.prepareRuntime(ctx, plan, runtime.warmCredentials)
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
 	runtime.dp = dp
+	runtime.engine.useGuard = revocationUseGuard{client: dp}
 	dpSession := dp.BeginSession()
 	control := hub.Connect(group, mergedInstanceID)
 	runtime.dpSession = dpSession
@@ -353,8 +383,44 @@ func (m *mergedRuntime) syncTick(ctx context.Context) error {
 	if drain != nil {
 		messages = append(messages, syncv1.ControlMessage{Drain: drain})
 	}
+	refresh, err := m.dpSession.BeginRevocationRefreshIfNeeded(30 * time.Second)
+	if err != nil {
+		return fmt.Errorf("merged revocation refresh: %w", err)
+	}
+	for _, message := range refresh {
+		next, handleErr := m.hub.Handle(ctx, m.control, message)
+		if handleErr != nil {
+			return fmt.Errorf("send merged revocation refresh: %w", handleErr)
+		}
+		messages = append(messages, next...)
+	}
 	if err := m.process(ctx, messages); err != nil {
 		return err
+	}
+	if m.discoveryBridge != nil && m.discoveryAuthority != nil && m.control != nil && m.control.Generation != "" {
+		snapshot := m.coordinator.Snapshot()
+		for _, due := range m.discoveryBridge.DueRefreshes() {
+			r := due
+			replies, _ := handleInboundDiscoveryMessage(
+				ctx, m.discoveryAuthority, snapshot,
+				m.control.InstanceID, m.control.Generation, m.discoveryTracker,
+				syncv1.ControlMessage{Refresh: &r},
+			)
+			for _, reply := range replies {
+				if reply.Nack != nil && reply.Nack.Stage == "discovery" && reply.Nack.ReleaseID != "" {
+					m.discoveryBridge.Planner.Failed(reply.Nack.ReleaseID)
+				}
+			}
+		}
+		discoveryMsgs := pendingDiscoveryMessages(
+			ctx, m.discoveryAuthority, m.control.ReleaseGroup, snapshot,
+			m.control.InstanceID, m.control.Generation, m.discoveryTracker,
+		)
+		if len(discoveryMsgs) != 0 {
+			if err := m.process(ctx, discoveryMsgs); err != nil {
+				return err
+			}
+		}
 	}
 	return m.reportDrain(ctx, m.dp.DrainReports())
 }
@@ -363,7 +429,7 @@ func (m *mergedRuntime) close(ctx context.Context) error {
 	m.dp.Close()
 	return errors.Join(
 		m.hub.Disconnect(ctx, m.control),
-		m.host.Close(ctx),
+		m.engine.host.Close(ctx),
 	)
 }
 
@@ -377,6 +443,19 @@ func (m *mergedRuntime) process(ctx context.Context, messages []syncv1.ControlMe
 			if err := m.dpSession.AcceptHello(*message.HelloAck); err != nil {
 				return fmt.Errorf("accept merged hello: %w", err)
 			}
+			if m.discoveryBridge != nil {
+				m.discoveryBridge.BeginSession(message.HelloAck.SessionGeneration)
+			}
+			if m.discoveryTracker != nil {
+				m.discoveryTracker.reset()
+			}
+			for _, refresh := range m.dpSession.RevocationMessages() {
+				next, err := m.hub.Handle(ctx, m.control, refresh)
+				if err != nil {
+					return fmt.Errorf("send merged revocation refresh: %w", err)
+				}
+				queue = append(queue, next...)
+			}
 			if err := m.bindings.BindSession(credentials.DeliveryIdentity{
 				InstanceID: mergedInstanceID, ReleaseGroup: message.HelloAck.ReleaseGroup,
 			}, message.HelloAck.SessionGeneration); err != nil {
@@ -386,6 +465,18 @@ func (m *mergedRuntime) process(ctx context.Context, messages []syncv1.ControlMe
 			plan, ok := m.submitter.planForRelease(message.Prepare.ReleaseID)
 			if !ok {
 				return fmt.Errorf("candidate plan for release %q is unavailable", message.Prepare.ReleaseID)
+			}
+			if m.discoveryBridge != nil {
+				for _, pool := range plan.Pools {
+					if pool.DiscoveryBindingID != "" && pool.UID != "" {
+						m.discoveryBridge.Need(syncv1.StreamScope{
+							Kind:         syncv1.StreamEndpoints,
+							ReleaseGroup: plan.ReleaseGroup,
+							PoolUID:      pool.UID,
+							BindingID:    pool.DiscoveryBindingID,
+						}, dpdiscovery.NeedWarmup, true)
+					}
+				}
 			}
 			reply := m.dpSession.Prepare(ctx, *message.Prepare, plan)
 			next, err := m.hub.Handle(ctx, m.control, reply)
@@ -397,6 +488,14 @@ func (m *mergedRuntime) process(ctx context.Context, messages []syncv1.ControlMe
 			next, err := m.activate(ctx, *message.Activate)
 			if err != nil {
 				return err
+			}
+			if m.discoveryBridge != nil {
+				if plan, ok := m.submitter.planForRelease(message.Activate.ReleaseID); ok {
+					m.activeDiscovery = syncPlanDiscoveryNeeds(m.discoveryBridge, m.activeDiscovery, plan)
+					for _, scope := range m.activeDiscovery {
+						m.discoveryBridge.Need(scope, dpdiscovery.NeedWarmup, false)
+					}
+				}
 			}
 			queue = append(queue, next...)
 		case message.AdmissionGranted != nil:
@@ -432,7 +531,57 @@ func (m *mergedRuntime) process(ctx context.Context, messages []syncv1.ControlMe
 			if err := m.reportDrain(ctx, reports); err != nil {
 				return err
 			}
+		case message.RefreshResult != nil && message.RefreshResult.Scope.Kind == syncv1.StreamEndpoints:
+			if m.discoveryBridge != nil {
+				if err := m.discoveryBridge.ApplyRefresh(*message.RefreshResult); err != nil {
+					part, known := m.discoveryBridge.View.Partition(message.RefreshResult.Scope)
+					slog.Warn("merged discovery refresh apply failed",
+						"error", err,
+						"binding", message.RefreshResult.Scope.BindingID,
+						"resultVersion", message.RefreshResult.Version,
+						"resultDigest", message.RefreshResult.Digest,
+						"known", known,
+						"partVersion", part.Version,
+						"partDigest", part.Digest,
+					)
+				}
+			}
+		case message.Snapshot != nil && message.Snapshot.Scope.Kind == syncv1.StreamEndpoints:
+			if m.discoveryBridge != nil {
+				if _, err := m.discoveryBridge.Snapshot(*message.Snapshot); err != nil {
+					slog.Warn("merged discovery snapshot apply failed", "error", err, "binding", message.Snapshot.Scope.BindingID)
+				}
+			}
+		case message.Delta != nil && message.Delta.Scope.Kind == syncv1.StreamEndpoints:
+			if m.discoveryBridge != nil {
+				resync, _ := m.discoveryBridge.Delta(*message.Delta)
+				if resync != nil && m.discoveryTracker != nil {
+					m.discoveryTracker.invalidateSnapshot(resync.Scope.PoolUID, resync.Scope.BindingID)
+				}
+			}
+		case message.Snapshot != nil, message.RefreshResult != nil, message.Delta != nil:
+			next, err := m.dpSession.HandleRevocationMessage(message)
+			if err != nil {
+				return fmt.Errorf("merged revocation update: %w", err)
+			}
+			queue = append(queue, next...)
+		case message.Resync != nil:
+			next, err := m.dpSession.HandleRevocationMessage(message)
+			if err != nil {
+				return fmt.Errorf("merged revocation resync: %w", err)
+			}
+			queue = append(queue, next...)
 		case message.Nack != nil:
+			if message.Nack.Stage == "discovery" {
+				if m.discoveryBridge != nil {
+					if message.Nack.Reason == "writer_handoff" {
+						m.discoveryBridge.Planner.SessionRotated()
+					} else if message.Nack.ReleaseID != "" {
+						m.discoveryBridge.Planner.Failed(message.Nack.ReleaseID)
+					}
+				}
+				continue
+			}
 			return fmt.Errorf("merged control %s rejected: %s", message.Nack.Stage, message.Nack.Reason)
 		}
 	}
@@ -503,10 +652,14 @@ func needsCommittedPlan(replies []syncv1.ControlMessage) bool {
 }
 
 type preparedRuntime struct {
-	host     *pluginruntime.Host
-	snapshot *pluginruntime.Snapshot
-	mounts   map[string]*runtimeMount
-	value    *httpserver.Runtime
+	host             *pluginruntime.Host
+	snapshot         *pluginruntime.Snapshot
+	mounts           map[string]*runtimeMount
+	value            *httpserver.Runtime
+	schedulers       []*dpsignals.Scheduler
+	cancelSchedulers context.CancelFunc
+	schedulerDone    sync.WaitGroup
+	releaseOnce      sync.Once
 }
 
 func (p *preparedRuntime) Activate() (value any, reclaim func(), err error) {
@@ -521,52 +674,184 @@ func (p *preparedRuntime) Activate() (value any, reclaim func(), err error) {
 		}
 		mount.ref = ref
 	}
+	if len(p.schedulers) != 0 {
+		schedulerCtx, cancel := context.WithCancel(context.Background())
+		p.cancelSchedulers = cancel
+		for _, scheduler := range p.schedulers {
+			p.schedulerDone.Add(1)
+			go func(current *dpsignals.Scheduler) {
+				defer p.schedulerDone.Done()
+				_ = current.Run(schedulerCtx)
+			}(scheduler)
+		}
+	}
 	return p.value, p.release, nil
 }
 
 func (p *preparedRuntime) Discard() { p.snapshot.Discard() }
 
 func (p *preparedRuntime) release() {
-	for _, mount := range p.mounts {
-		mount.ref.Release()
-	}
+	p.releaseOnce.Do(func() {
+		if p.cancelSchedulers != nil {
+			p.cancelSchedulers()
+			p.schedulerDone.Wait()
+		}
+		for _, mount := range p.mounts {
+			if mount.ref != nil {
+				mount.ref.Release()
+			}
+		}
+	})
 }
 
-func (m *mergedRuntime) prepareRuntime(
+func (d *dataPlaneRuntime) prepareRuntime(
 	ctx context.Context,
 	plan planv1.Plan,
 	loadCredentials func(context.Context, planv1.Plan) (map[string]transport.Credential, error),
 ) (dpsync.PreparedRuntime, error) {
 	mounts := make([]pluginruntime.MountSpec, 0, len(plan.Stages))
 	pins := make(map[string]*runtimeMount, len(plan.Stages))
-	runner := newPlanRunner(m.runner)
-	for _, stage := range plan.Stages {
-		key := stage.PluginName + "@" + stage.PluginVersion
-		if stage.Carrier == string(plugin.RuntimeBuiltin) {
-			key = stage.PluginName + "@builtin"
+	collectors := make(map[string]dpsignals.Collector)
+	observers := make(map[string]plugin.Observer)
+	runner := newPlanRunner(d.runner)
+	implementations := make(map[[3]string]string, len(plan.PluginVersions))
+	for _, pin := range plan.PluginVersions {
+		ns := pin.Namespace
+		if ns == "" {
+			ns = adminv1.DefaultNamespace
 		}
-		mounts = append(mounts, pluginruntime.MountSpec{
-			ID: stage.MountID, PluginKey: key, Category: plugin.Category(stage.Category),
-			Stage: stage.Stage, Config: append([]byte(nil), stage.Config...), Required: true,
-		})
+		implementations[[3]string{ns, pin.Name, pin.Version}] = pin.ImplementationID
+	}
+	for _, stage := range plan.Stages {
+		spec := runtimeMountSpec(stage)
+		if spec.Carrier != "" && spec.Carrier != plugin.RuntimeBuiltin {
+			if !capabilities.ExternalStage(spec.Carrier, spec.Category, spec.Stage) {
+				return nil, fmt.Errorf("mount %q is not wired for %s/%s/%s", spec.ID, spec.Carrier, spec.Category, spec.Stage)
+			}
+			spec.ImplementationID = implementations[[3]string{stage.StageNamespace(), stage.PluginName, stage.PluginVersion}]
+			if spec.ImplementationID == "" {
+				return nil, fmt.Errorf("external mount %q lacks a pinned implementation", spec.ID)
+			}
+		}
+		mounts = append(mounts, spec)
 		mount := &runtimeMount{}
 		pins[stage.MountID] = mount
+		if stage.Category == string(plugin.CategoryObserver) && stage.Stage == plugin.StageConsumeEvents {
+			observers[stage.MountID] = mount
+		}
+		if stage.Category == string(plugin.CategoryMetricsCollector) && stage.Stage == plugin.StageCollectSignals {
+			collectors[stage.MountID] = mount
+		}
 		if err := registerMount(runner, stage, mount); err != nil {
 			return nil, err
 		}
+	}
+	schedulers, err := newPlanSignalSchedulers(plan, d.signalStore, collectors)
+	if err != nil {
+		return nil, err
 	}
 	outbound, err := loadCredentials(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := m.host.Prepare(ctx, pluginruntime.Plan{Revision: plan.Revision, Mounts: mounts})
+	snapshot, err := d.host.Prepare(ctx, pluginruntime.Plan{Revision: plan.Revision, Mounts: mounts})
 	if err != nil {
 		return nil, err
 	}
 	return &preparedRuntime{
-		host: m.host, snapshot: snapshot, mounts: pins,
-		value: &httpserver.Runtime{Runner: runner, Credentials: outbound},
+		host: d.host, snapshot: snapshot, mounts: pins,
+		schedulers: schedulers,
+		value: &httpserver.Runtime{
+			Runner: runner, Credentials: outbound,
+			Observers: observers, UseGuard: d.useGuard,
+		},
 	}, nil
+}
+
+func runtimeMountSpec(stage planv1.Stage) pluginruntime.MountSpec {
+	key := stage.PluginName + "@" + stage.PluginVersion
+	if stage.Carrier == string(plugin.RuntimeBuiltin) {
+		key = stage.PluginName + "@builtin"
+	}
+	spec := pluginruntime.MountSpec{
+		ID: stage.MountID, PluginKey: key, Category: plugin.Category(stage.Category),
+		Carrier: plugin.Runtime(stage.Carrier),
+		Stage:   stage.Stage, Config: append([]byte(nil), stage.Config...),
+		Required: !stage.Optional,
+		Governance: plugin.MountGovernance{
+			FailurePolicy: plugin.FailurePolicy(stage.FailurePolicy),
+			TimeoutMillis: stage.TimeoutMillis,
+		},
+	}
+	if spec.Governance.FailurePolicy == plugin.FailurePolicySkip {
+		spec.Fallback = pluginruntime.FallbackSkip
+	}
+	return spec
+}
+
+func newPlanSignalSchedulers(
+	plan planv1.Plan,
+	signalStore *dpsignals.Store,
+	collectors map[string]dpsignals.Collector,
+) ([]*dpsignals.Scheduler, error) {
+	var schedulers []*dpsignals.Scheduler
+	for _, stage := range plan.Stages {
+		if stage.Category != string(plugin.CategoryMetricsCollector) ||
+			stage.Stage != plugin.StageCollectSignals {
+			continue
+		}
+		collector := collectors[stage.MountID]
+		if collector == nil {
+			return nil, fmt.Errorf("signal collector mount %q is not wired", stage.MountID)
+		}
+		poolID := strings.TrimPrefix(stage.Scope, "pool/")
+		if stage.Namespace != "" && stage.Namespace != "default" {
+			poolID = strings.TrimPrefix(stage.Scope, stage.Namespace+"/pool/")
+		}
+		var endpoints []plugin.Candidate
+		found := false
+		for _, pool := range plan.Pools {
+			poolNamespace := pool.Namespace
+			if poolNamespace == "" {
+				poolNamespace = "default"
+			}
+			if pool.ID != poolID || poolNamespace != stage.StageNamespace() {
+				continue
+			}
+			found = true
+			for _, endpoint := range pool.StaticEndpoints {
+				if !endpoint.Selectable {
+					continue
+				}
+				endpoints = append(endpoints, plugin.Candidate{
+					ID: endpoint.ID, Generation: endpoint.Generation,
+					Attrs: maps.Clone(endpoint.Capabilities),
+				})
+			}
+			break
+		}
+		if !found {
+			return nil, fmt.Errorf("signal collector mount %q references unknown pool %q", stage.MountID, poolID)
+		}
+		endpointSnapshot := append([]plugin.Candidate(nil), endpoints...)
+		scheduler, err := dpsignals.NewScheduler(signalStore, collector, dpsignals.SchedulerConfig{
+			MountID: stage.MountID,
+			PoolID:  poolID,
+			Endpoints: func() []plugin.Candidate {
+				out := make([]plugin.Candidate, len(endpointSnapshot))
+				for index, endpoint := range endpointSnapshot {
+					out[index] = endpoint
+					out[index].Attrs = maps.Clone(endpoint.Attrs)
+				}
+				return out
+			},
+		})
+		if err != nil {
+			return nil, err
+		}
+		schedulers = append(schedulers, scheduler)
+	}
+	return schedulers, nil
 }
 
 func (m *mergedRuntime) warmCredentials(ctx context.Context, plan planv1.Plan) (map[string]transport.Credential, error) {
@@ -637,6 +922,7 @@ func newPlanRunner(base *pipeline.Runner) *pipeline.Runner {
 	runner.L1Filterers = make(map[string]plugin.L1Filterer)
 	runner.L1Selectors = make(map[string]plugin.L1Selector)
 	runner.L1Admittors = make(map[string]plugin.L1Admittor)
+	runner.L1Failovers = make(map[string]plugin.L1FailOverer)
 	runner.L2Filterers = make(map[string]plugin.L2Filterer)
 	runner.L2Scorers = make(map[string]plugin.L2Scorer)
 	runner.L2Pickers = make(map[string]plugin.L2Picker)
@@ -659,8 +945,7 @@ func registerMount(runner *pipeline.Runner, stage planv1.Stage, mount *runtimeMo
 	case stage.Category == string(plugin.CategoryL1) && stage.Stage == plugin.StageRequestAdmit:
 		runner.RequestAdmittors[stage.MountID] = runtimeRequestAdmittor{runtimeLeaseOwner{mount}}
 	case stage.Category == string(plugin.CategoryL1) && stage.Stage == plugin.StageFailover:
-		// Failover is consulted by attempt lifecycle hooks; mount warmup still pins it.
-		return nil
+		runner.L1Failovers[stage.MountID] = runtimeL1Failover{runtimeMount: mount}
 	case stage.Category == string(plugin.CategoryL2) && stage.Stage == plugin.StageFilter:
 		runner.L2Filterers[stage.MountID] = runtimeL2Filterer{runtimeMount: mount}
 	case stage.Category == string(plugin.CategoryL2) && stage.Stage == plugin.StageScore:
@@ -715,8 +1000,37 @@ func (m *mergedRuntime) status() map[string]any {
 	return status
 }
 
+type revocationUseGuard struct {
+	client *dpsync.Client
+}
+
+func (g revocationUseGuard) CheckUse(_ context.Context, check httpserver.UseCheck) error {
+	if g.client == nil || check.CredentialVersionID == "" {
+		return nil
+	}
+	return g.client.CheckNewUse(syncv1.RevocationKindCredential, check.CredentialVersionID)
+}
+
 type runtimeMount struct {
 	ref *pluginruntime.Ref
+}
+
+func (m *runtimeMount) CollectSignals(
+	ctx context.Context,
+	call plugin.CallContext,
+	input plugin.CollectSignalsInput,
+) (plugin.SignalBatch, error) {
+	if m == nil || m.ref == nil {
+		return plugin.SignalBatch{}, fmt.Errorf("signal collector mount is not active")
+	}
+	return m.ref.CollectSignals(ctx, call, input)
+}
+
+func (m *runtimeMount) ConsumeEvents(ctx context.Context, batch plugin.EventBatch) (plugin.EventAck, error) {
+	if m == nil || m.ref == nil {
+		return plugin.EventAck{}, fmt.Errorf("observer mount is not active")
+	}
+	return m.ref.ConsumeEvents(ctx, runtimeCall(ctx), batch)
 }
 
 func (*runtimeMount) Close(context.Context) error { return nil }
@@ -736,6 +1050,12 @@ type runtimeL1Selector struct{ *runtimeMount }
 
 func (s runtimeL1Selector) Select(ctx context.Context, input plugin.L1DecisionInput) (plugin.SelectResult, error) {
 	return s.ref.Select(ctx, runtimeCall(ctx), input)
+}
+
+type runtimeL1Failover struct{ *runtimeMount }
+
+func (s runtimeL1Failover) Failover(ctx context.Context, input plugin.FailoverInput) (plugin.FailoverResult, error) {
+	return s.ref.Failover(ctx, runtimeCall(ctx), input)
 }
 
 type runtimeL1Filterer struct{ *runtimeMount }
@@ -792,6 +1112,10 @@ type runtimeL2Picker struct{ *runtimeMount }
 
 func (p runtimeL2Picker) Pick(ctx context.Context, input plugin.L2DecisionInput) (plugin.PickResult, error) {
 	return p.ref.Pick(ctx, runtimeCall(ctx), input)
+}
+
+func (p runtimeL2Picker) ReleaseInflight(candidateID string) {
+	p.ref.ReleaseInflight(candidateID)
 }
 
 type runtimeL2PostScheduler struct{ runtimeLeaseOwner }

@@ -454,6 +454,57 @@ func (s *Service) Expire(ctx context.Context, id string, now time.Time) (Operati
 	return out, err
 }
 
+// ExpireAll advances every overdue operation from authoritative Store state.
+// It does not infer isolation or drain from expiration and writes at most one
+// terminal transition per operation.
+func (s *Service) ExpireAll(ctx context.Context, now time.Time) ([]Operation, error) {
+	lister, ok := s.backend.(store.Lister)
+	if !ok {
+		return nil, store.ErrNotSupported
+	}
+	objects, err := lister.List(ctx, store.ListFilter{Namespace: storeNamespace, Kind: storeKind})
+	if err != nil {
+		return nil, err
+	}
+	expired := make([]Operation, 0)
+	for _, object := range objects {
+		var op Operation
+		if err := json.Unmarshal(object.Payload, &op); err != nil {
+			return nil, fmt.Errorf("withdrawal: decode %q: %w", object.Key.Name, err)
+		}
+		if op.ExpiresAt.IsZero() || !now.After(op.ExpiresAt) ||
+			op.InstanceDrained || op.TerminationConfirmed || op.State == StateExpired || op.State == StateTerminated {
+			continue
+		}
+		updated, err := s.Expire(ctx, op.ID, now)
+		if err != nil {
+			return nil, err
+		}
+		expired = append(expired, updated)
+	}
+	return expired, nil
+}
+
+// RunExpiryLoop drives withdrawal expiration in merged and split control
+// planes without depending on ingress or data-plane confirmation traffic.
+func (s *Service) RunExpiryLoop(ctx context.Context, interval time.Duration) error {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case now := <-ticker.C:
+			if _, err := s.ExpireAll(ctx, now.UTC()); err != nil && ctx.Err() == nil {
+				return err
+			}
+		}
+	}
+}
+
 // MayReplace reports whether replacement may continue for this operation.
 func (s *Service) MayReplace(op Operation) error {
 	switch op.State {

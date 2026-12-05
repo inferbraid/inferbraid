@@ -1,0 +1,82 @@
+# 开发第三方路由插件
+
+[English](plugins.md) | 简体中文
+
+第三方可以实现公开的 gRPC 服务，通过本地 Unix socket 接入 InferBraid，无需修改或重编网关。当前公开入口用于选池和选副本；是否可发布，以部署实例的 `GET /admin/v1/plugins` 和发布预览为准。
+
+| 阶段 | 挂载位置 | 插件可以做什么 |
+| --- | --- | --- |
+| `L1.Match` | `ModelRoute.l1Pipeline.match` | 在现有服务池中表达偏好 |
+| `L1.Filter` | `ModelRoute.l1Pipeline.filter` | 返回允许继续参与选池的候选 ID |
+| `L2.Filter` | `BackendPool.l2Pipeline.filter` | 在 `self_hosted` 池内筛选候选副本 |
+| `L2.Score` | `BackendPool.l2Pipeline.score` | 给候选副本返回 `[0, 1]` 的有限数值评分，由宿主合成并选点 |
+
+认证、租约、变换和观测等外置阶段，以及 TCP、WASM、CEL，未接入这条正式发布路径。Protobuf 文件里存在某个 RPC，不表示 Core 可以发布它；`Explain` 和 Shadow 不调用本指南中的外置服务。
+
+## 1. 运行第一个插件
+
+在 Linux 上安装 `go.mod` 指定的 Go、Bash、Python 3 和 curl，从仓库根目录执行：
+
+```bash
+bash ./examples/plugins/l2-score-grpc/run.sh
+```
+
+示例会启动网关、插件和两个 Mock 模型，用 Admin API 写草稿、预览并发布，然后发送真实 HTTP 推理请求。成功时输出 `Selected endpoint: preferred`，并清理临时进程和文件。服务注册和计算逻辑见[评分器源码](../examples/plugins/l2-score-grpc/main.go)，完整流程见[示例目录](../examples/plugins/l2-score-grpc/)。
+
+## 2. 实现服务
+
+使用 [`plugin.proto`](../api/plugin/v1/plugin.proto) 生成所用语言的绑定，或在 Go 中直接导入 `github.com/inferbraid/inferbraid/api/plugin/v1`。
+
+实现 `PluginInfo.Describe` 和 `PluginInfo.ValidateConfig`，再实现 `L1` 或 `L2` 服务中声明的 RPC。以 `demo-score@v1` 的 `L2.Score` 为例：
+
+1. `Describe` 返回 `name=demo-score`、`version=v1`、`category=l2`、`runtime=grpc`、`stages=["Score"]`、`implementation_id=example/l2-score-grpc/1` 和 `contract_version=inferbraid.plugin.v1`。不要要求额外宿主能力或权限。
+2. `ValidateConfig` 校验挂载的 JSON；示例要求 `{"preferredId":"preferred"}`。从每次请求的 `config` 读取当前挂载配置，不要在 `ValidateConfig` 里把它存成服务全局状态：同一版本可在多个池上以不同配置运行。
+3. `Score` 根据 `candidates` 返回 `candidate_id` 与 `score`。只返回传入的 ID，不重复打分。未评分与评分为零含义不同；必需评分阶段不能用空结果表示成功。按 RPC 的 deadline 和取消信号停止工作。
+
+网关传入决策需要的元数据、候选、配置和调用上下文，不发送请求正文、调用方令牌、上游凭证或调用方身份。不要把秘密填进挂载配置。返回值仍须经网关校验，插件不能新增目标或替网关发送推理请求。
+
+## 3. 安装并发布
+
+部署方启动插件，使其监听版本专用的绝对 socket 路径，再写入受控目录文件，例如 `plugins.json`：
+
+```json
+[
+  {
+    "name": "demo-score",
+    "version": "v1",
+    "implementationId": "example/l2-score-grpc/1",
+    "category": "l2",
+    "stages": ["Score"],
+    "socket": "/run/inferbraid/plugins/demo-score/v1/score.sock"
+  }
+]
+```
+
+启动 Core 时传入 `--plugin-catalog-file /path/to/plugins.json`。拆分部署时，控制面和目标发布组中的每个数据面都要配置目录；每个数据面要能访问对应 socket。容器运行时，把目录文件和 socket 所在目录挂入容器，目录中写容器内的绝对 socket 路径。限制谁能写目录和替换 socket，只给网关进程连接权限。
+
+通过 [Admin REST API](../api/admin/v1/openapi.yaml) 的 `PUT /admin/v1/namespaces/{ns}/plugins/demo-score/versions/v1` 创建 `PluginVersion` 草稿：
+
+```json
+{
+  "category": "l2",
+  "carrier": "grpc",
+  "implementationId": "example/l2-score-grpc/1",
+  "stages": ["Score"]
+}
+```
+
+Admin 声明不能提供或覆盖 socket 地址。在 `self_hosted` 池中加入以下配置片段，保留原来的端点、上游模型、协议和其他阶段：
+
+```json
+{
+  "l2Pipeline": {
+    "score": [
+      {"active": "demo-score@v1", "config": {"preferredId": "preferred"}}
+    ]
+  }
+}
+```
+
+预览并发布，选择插件版本、入口、路由、池和用到的凭证版本。数据面预热时连接插件，核对 `Describe` 并运行 `ValidateConfig`；版本、阶段或实现不匹配时，候选不通过预热。等计划应用及数据面入流后，再发送请求验证选点结果。
+
+修改实现时发布新的 `name@version`，不要就地替换已有版本。旧计划或在途请求仍引用旧版本时，保留其服务和 socket。调试时先用 `GET /admin/v1/plugins` 查能力，再用发布预览、版本状态和插件日志区分“未安装”“未挂载”和“预热失败”。

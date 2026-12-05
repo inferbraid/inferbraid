@@ -132,6 +132,58 @@ func (a *Authority) CreateBinding(ctx context.Context, key BindingKey, definitio
 	})
 }
 
+// AcknowledgedForSession returns all observation acknowledgements in this
+// partition that include refresh registrations belonging to the given data-plane
+// instance and control session generation.
+func (a *Authority) AcknowledgedForSession(
+	ctx context.Context,
+	key BindingKey,
+	instanceID, sessionGeneration string,
+) ([]ObservationAck, error) {
+	if err := validateBindingKey(key); err != nil {
+		return nil, err
+	}
+	if a.store == nil {
+		return nil, store.ErrNotSupported
+	}
+	object, err := a.store.Snapshot(ctx, stateKey(key))
+	if err != nil {
+		return nil, err
+	}
+	state, err := decodeState(key, object.Payload)
+	if err != nil {
+		return nil, err
+	}
+	var acks []ObservationAck
+	for _, record := range state.Rounds {
+		if record == nil || record.Invalidated || record.Acknowledged == nil {
+			continue
+		}
+		var matched []RefreshRegistration
+		for _, reg := range record.Acknowledged.Refreshes {
+			if reg.InstanceID == instanceID && reg.SessionGeneration == sessionGeneration {
+				matched = append(matched, reg)
+			}
+		}
+		if len(matched) == 0 {
+			continue
+		}
+		ack := cloneAck(*record.Acknowledged)
+		ack.Refreshes = matched
+		acks = append(acks, ack)
+	}
+	slices.SortFunc(acks, func(left, right ObservationAck) int {
+		if left.Inventory.Version != right.Inventory.Version {
+			if left.Inventory.Version < right.Inventory.Version {
+				return -1
+			}
+			return 1
+		}
+		return compareString(left.RoundID, right.RoundID)
+	})
+	return acks, nil
+}
+
 // Snapshot performs an authoritative read of one binding partition.
 func (a *Authority) Snapshot(ctx context.Context, key BindingKey) (Snapshot, error) {
 	if err := validateBindingKey(key); err != nil {

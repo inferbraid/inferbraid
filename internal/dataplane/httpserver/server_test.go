@@ -70,21 +70,27 @@ func TestConfiguredChatModelErrors(t *testing.T) {
 	}
 }
 
-func TestConfiguredChatStripsCallerAuthorizationAndRewritesPath(t *testing.T) {
+func TestConfiguredChatIsolatesCallerCredentialsAndRewritesPath(t *testing.T) {
 	t.Parallel()
-	var gotPath, gotAuth string
+	var gotPath string
+	var gotHeaders http.Header
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
-		gotAuth = r.Header.Get("Authorization")
+		gotHeaders = r.Header.Clone()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	t.Cleanup(upstream.Close)
 
-	server := configuredServer(t, upstream.URL, allowingAuth{})
+	server := configuredServer(t, upstream.URL, allowingAuth{credentialHeaders: []string{"openai-beta"}})
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "http://chat.example.test/gateway/v1/chat/completions",
 		strings.NewReader(`{"model":"model-a"}`))
 	req.Header.Set("Authorization", "Bearer caller")
+	req.Header.Set("X-Api-Key", "caller-secret")
+	req.Header.Set("Cookie", "session=caller-secret")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("OpenAI-Beta", "caller-auth-secret")
+	req.Header.Set("X-Request-ID", "caller-request-id")
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, req)
 
@@ -94,8 +100,19 @@ func TestConfiguredChatStripsCallerAuthorizationAndRewritesPath(t *testing.T) {
 	if gotPath != "/vendor/chat/completions" {
 		t.Fatalf("path = %q", gotPath)
 	}
-	if gotAuth != "Bearer upstream" {
-		t.Fatalf("authorization = %q", gotAuth)
+	if gotHeaders.Get("Authorization") != "Bearer upstream" {
+		t.Fatalf("authorization = %q", gotHeaders.Get("Authorization"))
+	}
+	if gotHeaders.Get("Content-Type") != "application/json" {
+		t.Fatalf("content type = %q", gotHeaders.Get("Content-Type"))
+	}
+	if requestID := gotHeaders.Get("X-Request-ID"); requestID == "" || requestID == "caller-request-id" {
+		t.Fatalf("x-request-id was not host-generated: %q", requestID)
+	}
+	for _, name := range []string{"X-Api-Key", "Cookie", "OpenAI-Beta"} {
+		if value := gotHeaders.Get(name); value != "" {
+			t.Errorf("%s leaked upstream: %q", name, value)
+		}
 	}
 }
 
@@ -163,7 +180,7 @@ func configuredServer(t *testing.T, upstream string, auth plugin.Authenticator) 
 	holder.Store(planv1.Plan{
 		EntryMatches: []planv1.EntryMatch{{
 			EntryID: "chat", Listener: "data", Host: "chat.example.test",
-			PathPrefix: "/gateway", MatchMode: "by_model", AuthMountID: "auth",
+			PathPrefix: "/gateway", MatchMode: "by_model", AuthMode: "public", AuthMountID: "auth",
 		}},
 		AuthorizedRoutes: []planv1.AuthorizedRoute{{
 			EntryID: "chat", RouteKey: "model-a", OperationID: "openai.chat",
@@ -176,6 +193,10 @@ func configuredServer(t *testing.T, upstream string, auth plugin.Authenticator) 
 			StaticEndpoints: []planv1.StaticEndpoint{{
 				ID: "endpoint-a", Generation: "generation-a", Address: upstream, Selectable: true,
 			}},
+		}},
+		Stages: []planv1.Stage{{
+			MountID: "auth", Category: "auth", Stage: plugin.StageAuthenticate,
+			PluginName: "test-auth-extension",
 		}},
 	})
 	runner := pipeline.New()
@@ -192,11 +213,13 @@ func configuredServer(t *testing.T, upstream string, auth plugin.Authenticator) 
 	})
 }
 
-type allowingAuth struct{}
+type allowingAuth struct{ credentialHeaders []string }
 
 func (allowingAuth) Close(context.Context) error { return nil }
-func (allowingAuth) Authenticate(context.Context, plugin.AuthInput) (plugin.AuthResult, error) {
-	return plugin.AuthResult{Subject: meta.Subject{ID: "caller", AuthDomain: "test"}}, nil
+func (a allowingAuth) Authenticate(context.Context, plugin.AuthInput) (plugin.AuthResult, error) {
+	return plugin.AuthResult{
+		Subject: meta.Subject{ID: "caller", AuthDomain: "test"}, CredentialHeaders: a.credentialHeaders,
+	}, nil
 }
 
 type rejectingAuth struct{}

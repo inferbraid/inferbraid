@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,12 +49,26 @@ func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, fmt.Errorf("sqlite: empty path")
 	}
-	if dir := filepath.Dir(path); dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+	location := url.URL{Scheme: "file", Opaque: ":memory:"}
+	if path != ":memory:" {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("sqlite: resolve path: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(absolute), 0o755); err != nil {
 			return nil, fmt.Errorf("sqlite: mkdir: %w", err)
 		}
+		location.Opaque = ""
+		location.Path = filepath.ToSlash(absolute)
 	}
-	db, err := sql.Open("sqlite", path)
+	// Acquire the write reservation before a transaction reads its CAS base.
+	// With deferred transactions SQLite can reject a read-to-write upgrade
+	// immediately, even when a busy timeout is set.
+	location.RawQuery = url.Values{
+		"_txlock": {"immediate"},
+		"_pragma": {"busy_timeout(1000)"},
+	}.Encode()
+	db, err := sql.Open("sqlite", location.String())
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: open: %w", err)
 	}
