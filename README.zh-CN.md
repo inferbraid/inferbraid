@@ -4,7 +4,7 @@
 
 <h1 align="center">InferBraid</h1>
 
-<p align="center"><strong>一个推理入口，两级路由，面向全插件化设计。</strong></p>
+<p align="center"><strong>可插拔的 AI 推理网关，内置两级路由。</strong></p>
 
 <p align="center">
   <a href="#概览">概览</a> ·
@@ -55,7 +55,7 @@ bash ./examples/standalone/run.sh
 
 Core 的发布二进制和 Docker 镜像内置管理 Dashboard，无需单独部署前端。通过 Admin 监听地址打开（[快速部署示例](docs/quickstart.zh-CN.md)为 `http://127.0.0.1:9090/`），即可管理调用方密钥，配置入口、模型路由和后端池，并预览和发布配置。
 
-![InferBraid Dashboard 插件目录，展示插件阶段和可发布状态](assets/dashboard/plugin-catalog.png)
+![InferBraid Dashboard 插件目录，展示插件阶段和可发布状态](assets/dashboard/plugin-catalog.jpg)
 
 插件目录区分可发布的版本与仅注册、尚不可发布的实现。
 
@@ -64,15 +64,15 @@ Core 的发布二进制和 Docker 镜像内置管理 Dashboard，无需单独部
 
 **调用方 API Key**：管理调用凭证，查看密钥允许访问的入口和模型。
 
-![调用方 API Key 及其授权范围，密钥前缀已遮挡](assets/dashboard/caller-api-keys.png)
+![调用方 API Key 及其授权范围](assets/dashboard/caller-api-keys.jpg)
 
 **入口**：查看和配置网关接收推理请求的入口。
 
-![Dashboard 中的 Chat 入口列表](assets/dashboard/entries.png)
+![Dashboard 中的 Chat 入口列表](assets/dashboard/entries.jpg)
 
 **后端池**：配置上游，并为自托管池选择过滤、评分和最终选点阶段。
 
-![创建自托管后端池时的 L2 调度链配置表单](assets/dashboard/backend-pool.png)
+![创建自托管后端池时的 L2 调度链配置表单](assets/dashboard/backend-pool.jpg)
 
 </details>
 

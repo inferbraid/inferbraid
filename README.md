@@ -4,7 +4,7 @@
 
 <h1 align="center">InferBraid</h1>
 
-<p align="center"><strong>One inference endpoint. Two levels of routing. Built to extend.</strong></p>
+<p align="center"><strong>A pluggable AI inference gateway with two-level routing.</strong></p>
 
 <p align="center">
   <a href="#overview">Overview</a> ·
@@ -55,7 +55,7 @@ bash ./examples/standalone/run.sh
 
 The Core binary and Docker image ship with an embedded Admin Dashboard. Open it on the Admin listener (`http://127.0.0.1:9090/` in the [quickstart](docs/quickstart.md)); there is no separate frontend to deploy. Use it to manage caller keys, configure entries, model routes and backend pools, and preview and publish configuration changes.
 
-![InferBraid Dashboard plugin catalog showing stages and publishability](assets/dashboard/plugin-catalog.png)
+![InferBraid Dashboard plugin catalog showing stages and publishability](assets/dashboard/plugin-catalog.jpg)
 
 The plugin catalog distinguishes versions available for publishing from registered-only implementations.
 
@@ -64,15 +64,15 @@ The plugin catalog distinguishes versions available for publishing from register
 
 **Caller API keys:** manage inbound credentials and review entry and model scopes.
 
-![Caller API keys and their scopes, with the key prefix redacted](assets/dashboard/caller-api-keys.png)
+![Caller API keys and their scopes](assets/dashboard/caller-api-keys.jpg)
 
 **Entries:** configure the gateway's request entry points.
 
-![Dashboard Entries page showing a configured Chat entry](assets/dashboard/entries.png)
+![Dashboard Entries page showing a configured Chat entry](assets/dashboard/entries.jpg)
 
 **Backend pools:** configure the upstream and choose filter, score, and pick stages for a self-hosted pool.
 
-![New self-hosted backend pool form showing the L2 pipeline editor](assets/dashboard/backend-pool.png)
+![New self-hosted backend pool form showing the L2 pipeline editor](assets/dashboard/backend-pool.jpg)
 
 </details>
 
