@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "InferBraid plan/v1 execution plan",
+  "description": "JSON emitted for a compiled plan and its canonical digest input. This describes structure, not release authorization or canonical byte encoding.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "releaseGroup", "revision", "digest", "selectedDeclarations",
+    "entryMatches", "authorizedRoutes", "pools", "discoveryBindings", "stages",
+    "pluginVersions", "credentialVersions", "requiredCapabilities"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "plan/v1" },
+    "pluginContractVersion": { "type": "string" },
+    "releaseGroup": { "type": "string" },
+    "revision": { "type": "string" },
+    "digest": {
+      "description": "Empty only in the canonical digest input; a compiled plan carries its SHA-256 identity.",
+      "type": "string",
+      "pattern": "^(sha256:[0-9a-f]{64})?$"
+    },
+    "selectedDeclarations": { "type": "array", "items": { "$ref": "#/$defs/resourceVersion" } },
+    "entryMatches": { "type": "array", "items": { "$ref": "#/$defs/entryMatch" } },
+    "authorizedRoutes": { "type": "array", "items": { "$ref": "#/$defs/authorizedRoute" } },
+    "pools": { "type": "array", "items": { "$ref": "#/$defs/backendPool" } },
+    "discoveryBindings": { "type": "array", "items": { "$ref": "#/$defs/discoveryBinding" } },
+    "stages": { "type": "array", "items": { "$ref": "#/$defs/stage" } },
+    "pluginVersions": { "type": "array", "items": { "$ref": "#/$defs/pluginVersion" } },
+    "credentialVersions": { "type": "array", "items": { "$ref": "#/$defs/credentialVersion" } },
+    "requiredCapabilities": { "type": "array", "items": { "$ref": "#/$defs/capabilityRequirement" } },
+    "capabilities": { "$ref": "#/$defs/strings", "deprecated": true },
+    "bindings": { "$ref": "#/$defs/stringMap", "deprecated": true }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "stringMap": { "type": "object", "additionalProperties": { "type": "string" } },
+    "resourceVersion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "kind", "name", "revision"],
+      "properties": {
+        "namespace": { "type": "string" },
+        "kind": { "type": "string" },
+        "name": { "type": "string" },
+        "revision": { "type": "string" }
+      }
+    },
+    "entryMatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entryId", "namespace", "listener", "host", "pathPrefix", "matchMode", "protocolMountId"],
+      "properties": {
+        "entryId": { "type": "string" },
+        "namespace": { "type": "string" },
+        "listener": { "type": "string" },
+        "host": { "type": "string" },
+        "pathPrefix": { "type": "string" },
+        "matchMode": { "type": "string" },
+        "protocolMountId": { "type": "string" },
+        "authMode": { "enum": ["public", "trusted"] },
+        "authMountId": { "type": "string" }
+      }
+    },
+    "authorizedRoute": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entryId", "routeKey", "operationId", "poolTargets", "requiredCapabilities"],
+      "properties": {
+        "namespace": { "type": "string" },
+        "entryId": { "type": "string" },
+        "routeKey": { "type": "string" },
+        "operationId": { "type": "string" },
+        "poolTargets": { "type": "array", "items": { "$ref": "#/$defs/poolTarget" } },
+        "requiredCapabilities": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "poolTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["poolId", "weight"],
+      "properties": {
+        "namespace": { "type": "string" },
+        "poolId": { "type": "string" },
+        "weight": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 }
+      }
+    },
+    "backendPool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "namespace", "uid", "kind", "protocolMountId", "staticEndpoints", "capabilities"],
+      "properties": {
+        "id": { "type": "string" },
+        "namespace": { "type": "string" },
+        "uid": { "type": "string" },
+        "kind": { "type": "string" },
+        "protocolMountId": { "type": "string" },
+        "upstreamModel": { "type": "string" },
+        "staticEndpoints": { "type": "array", "items": { "$ref": "#/$defs/staticEndpoint" } },
+        "discoveryBindingId": { "type": "string" },
+        "credentialVersionId": { "type": "string" },
+        "upstreamAuth": { "type": "string" },
+        "capabilities": { "$ref": "#/$defs/stringMap" }
+      }
+    },
+    "staticEndpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "generation", "address", "selectable", "capabilities"],
+      "properties": {
+        "id": { "type": "string" },
+        "generation": { "type": "string" },
+        "address": { "type": "string" },
+        "selectable": { "type": "boolean" },
+        "exclusionCode": { "type": "string" },
+        "capabilities": { "$ref": "#/$defs/stringMap" }
+      }
+    },
+    "discoveryBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["poolUid", "bindingId"],
+      "properties": {
+        "poolUid": { "type": "string" },
+        "bindingId": { "type": "string" }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mountId", "scope", "category", "stage", "pluginName", "pluginVersion", "carrier"],
+      "properties": {
+        "mountId": { "type": "string" },
+        "scope": { "type": "string" },
+        "namespace": { "type": "string" },
+        "category": { "type": "string" },
+        "stage": { "type": "string" },
+        "pluginName": { "type": "string" },
+        "pluginVersion": { "type": "string" },
+        "carrier": { "type": "string" },
+        "pluginContractVersion": { "type": "string" },
+        "failurePolicy": { "type": "string" },
+        "timeoutMillis": { "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807 },
+        "scoreWeight": { "type": "number" },
+        "optional": { "type": "boolean" },
+        "allowedPools": { "$ref": "#/$defs/strings" },
+        "config": { "description": "Inline JSON value; the plugin owns its configuration schema." },
+        "name": { "type": "string", "deprecated": true },
+        "pluginKey": { "type": "string", "deprecated": true },
+        "configJson": { "type": "string", "contentEncoding": "base64", "deprecated": true }
+      }
+    },
+    "pluginVersion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "name", "version", "implementationId"],
+      "properties": {
+        "namespace": { "type": "string" },
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "implementationId": { "type": "string" }
+      }
+    },
+    "credentialVersion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "name", "version"],
+      "properties": {
+        "namespace": { "type": "string" },
+        "name": { "type": "string" },
+        "version": { "type": "string" }
+      }
+    },
+    "capabilityRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" }
+      }
+    }
+  }
+}

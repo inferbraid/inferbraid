@@ -315,6 +315,7 @@ function CallerKeyDialog({
   const [description, setDescription] = useState(existing?.spec.description ?? '')
   const [selectedEntries, setSelectedEntries] = useState<string[]>(existing?.spec.allowedEntries ?? [])
   const [modelsText, setModelsText] = useState(existing?.spec.allowedModels?.join(', ') ?? '')
+  const [denyAllModels, setDenyAllModels] = useState(existing?.spec.allowedModels?.length === 0)
   const [expiresAt, setExpiresAt] = useState(existing?.spec.expiresAt ?? '')
   const [enabled, setEnabled] = useState(existing?.spec.enabled ?? true)
   const [customSecret, setCustomSecret] = useState('')
@@ -348,6 +349,7 @@ function CallerKeyDialog({
   function addModelSuggestion(model: string) {
     const current = parseCsv(modelsText)
     if (current.includes(model)) return
+    setDenyAllModels(false)
     setModelsText([...current, model].join(', '))
   }
 
@@ -374,11 +376,11 @@ function CallerKeyDialog({
     const models = parseCsv(modelsText)
     const write: CallerKeyWrite = {
       subject: trimmedSubject,
-      description: description.trim() || undefined,
-      allowedEntries: selectedEntries.length > 0 ? selectedEntries : undefined,
-      allowedModels: models.length > 0 ? models : undefined,
+      description: revision ? description.trim() : description.trim() || undefined,
+      allowedEntries: revision || selectedEntries.length > 0 ? selectedEntries : undefined,
+      allowedModels: models.length > 0 ? models : denyAllModels ? [] : revision ? null : undefined,
       enabled,
-      expiresAt: expiresAt.trim() || undefined,
+      expiresAt: revision ? expiresAt.trim() : expiresAt.trim() || undefined,
       ...(customSecret.trim() ? { secret: customSecret.trim() } : {}),
       ...(rotate ? { rotate: true } : {}),
     }
@@ -494,12 +496,17 @@ function CallerKeyDialog({
               <label>
                 Allowed models (optional, comma-separated)
                 <input
-                  placeholder="Leave empty to allow all routed models"
+                  placeholder={denyAllModels ? 'No model access' : 'Leave empty to allow all routed models'}
                   value={modelsText}
-                  onChange={(ev) => setModelsText(ev.target.value)}
+                  onChange={(ev) => { setDenyAllModels(false); setModelsText(ev.target.value) }}
                   data-testid="field-ck-models"
                 />
               </label>
+              {denyAllModels ? (
+                <button type="button" className="resource-link self-start" onClick={() => setDenyAllModels(false)}>
+                  Allow all routed models
+                </button>
+              ) : null}
               {knownModels.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="muted text-xs">Quick add:</span>

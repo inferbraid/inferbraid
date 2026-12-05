@@ -16,6 +16,7 @@ trap 'rm -rf "$tmp"' EXIT
 for run in first second; do
   mkdir -p "$tmp/$run"
   cp -R "$root/api" "$tmp/$run/api"
+  rm -rf "$tmp/$run/api/gen"
   (
     cd "$tmp/$run/api"
     "$buf" generate --template buf.gen.yaml
@@ -27,6 +28,11 @@ if ! diff -ru "$tmp/first/api/gen" "$tmp/second/api/gen"; then
   exit 1
 fi
 
+if ! diff -ru "$root/api/gen" "$tmp/first/api/gen"; then
+  echo "ERROR: checked-in Protobuf output under api/gen is stale; run make generate." >&2
+  exit 1
+fi
+
 for binding in plugin.pb.go plugin_grpc.pb.go; do
   if ! diff -u "$tmp/first/api/gen/go/plugin/v1/$binding" "$root/api/plugin/v1/$binding"; then
     echo "ERROR: public plugin bindings differ from generated output." >&2
@@ -34,4 +40,4 @@ for binding in plugin.pb.go plugin_grpc.pb.go; do
   fi
 done
 
-echo "Protobuf generation is reproducible."
+echo "Protobuf generation is reproducible and matches the checked-in bindings."

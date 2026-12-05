@@ -18,6 +18,21 @@ import (
 	storeapi "github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
+func TestProductionRejectsDemoProxy(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := Serve(ctx, ServeOptions{
+		Production: true,
+		AdminToken: "fixture-admin",
+		StoreDSN:   "sqlite://:memory:",
+		Listen:     "127.0.0.1:0",
+		Upstream:   "https://model.example.test",
+	})
+	if err == nil || err.Error() != "--upstream is only supported in merged development mode" {
+		t.Fatalf("production demo proxy: %v", err)
+	}
+}
+
 func TestMergedAdminToken(t *testing.T) {
 	t.Parallel()
 	st, err := sqlite.Open(":memory:")
@@ -46,7 +61,7 @@ func TestMergedAdminToken(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			server := admin.New(st, nil)
-			handler := mergedAdminAuthorization(server, server.Handler(), tt.configured)
+			handler := mergedAdminAuthorization(server, server.Handler(), tt.configured, false)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.path, nil)
 			if tt.token != "" {
 				req.Header.Set("Authorization", "Bearer "+tt.token)
@@ -70,10 +85,8 @@ func TestAdminReadyzTracksStoreWithoutDashboard(t *testing.T) {
 
 	for _, strict := range []bool{false, true} {
 		t.Run(map[bool]string{false: "default", true: "strict"}[strict], func(t *testing.T) {
-			ConfigureProductionSecurity(strict)
-			t.Cleanup(func() { ConfigureProductionSecurity(false) })
 			server := admin.New(probed, nil)
-			handler := newAdminSurface(server, server.Handler(), "file-token", "")
+			handler := newAdminSurfaceWithOptions(server, server.Handler(), "file-token", "", false, strict)
 
 			assertReady := func(want int) {
 				t.Helper()

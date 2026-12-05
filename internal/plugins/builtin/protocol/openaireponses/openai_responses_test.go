@@ -21,6 +21,12 @@ func TestResponsesStateHooks(t *testing.T) {
 		PrepareOutputDelivery(context.Context, string, string, string, protocol.AuthScope, time.Time) protocol.StateDecision
 	}
 	adapter := inst.(stateAPI)
+	unwired := adapter.PrepareOutputDelivery(t.Context(), "resp_unwired", "pool-a", "g1", protocol.AuthScope{
+		Namespace: "default", Domain: "responses",
+	}, time.Now().Add(time.Hour))
+	if unwired.OK || unwired.Deliver || unwired.UpstreamIntent || unwired.Reason != "state_store_unavailable" {
+		t.Fatalf("unwired adapter must not register state: %+v", unwired)
+	}
 	store := protocol.NewMemoryStateStore()
 	adapter.WithStateStore(store)
 

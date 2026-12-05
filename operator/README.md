@@ -14,7 +14,7 @@ O-01 provides:
 - namespaced RBAC, an image, and deployment scaffolding.
 
 The binary watches all five CRDs in `--watch-namespace` and periodically
-re-lists them. It projects static pools and same-namespace Secret keys through
+re-lists them. It projects pools and same-namespace Secret keys through
 Admin. After all declarations in a complete snapshot have been accepted, it
 submits an explicit revision-pinned batch for `--release-group`. A batch
 replaces the group's desired plan: dedicate the group to this namespace and
@@ -24,6 +24,14 @@ For an `Entry`, use Core's route-key modes `by_model`, `by_path`, or
 `passthrough`. The CRD still accepts legacy `prefix` and `exact` values for
 existing objects, but Core will not publish those entries.
 
+Set `spec.authMode` to `public` or `trusted` when publishing to production
+Core. A `public` entry must have an active `spec.primaryAuth` plugin. Use
+`trusted` only for an entry reached through a trusted boundary; if it omits
+`spec.primaryAuth`, it must also omit authentication pipeline mounts.
+`spec.authMode` is optional in Kubernetes for compatibility with existing
+objects. The Operator sends no default, and production Core rejects an
+omitted mode.
+
 `/healthz` reports process liveness. `/readyz` requires that the watches are
 open and a complete reconcile has succeeded. CRD `Accepted` (draft accepted)
 and `Programmed` (the committed plan is applied and admitted) are distinct.
@@ -31,19 +39,20 @@ The Operator never accesses the Core Store or writes workload resources.
 
 Current Core limits:
 
-- The REST declaration handlers record the Admin subject, not the CRD UID or
-  generation. The Operator updates an existing draft only with a matching
+- Authenticated CRD writes record the Operator subject and Kubernetes source
+  identity. The Operator updates an existing draft only with a matching
   write receipt from this CRD's status or from the current process. It will
   not adopt an unrelated draft, delete an Admin draft on a CRD deletion,
   or assume ownership after an unacknowledged draft write. A complete
   nonempty snapshot can omit deleted declarations from its next plan
   when dependency validation succeeds. An empty namespace does not
   automatically replace an existing plan with an empty plan.
-- Core registers Admin discovery DTOs in its schemas but does not serve the
-  discovery binding, writer, inventory or observation HTTP handlers.
-  Pools requiring discovery report `DiscoveryNotReady` and block publication.
-  Static endpoints are part of the `BackendPool` draft and need no inventory
-  endpoint. Gateway API Inference Extension and EPP are not provided.
+- Dynamic pools can observe Pods by selector or EndpointSlices by Service.
+  The Operator writes inventory through Admin with a bound writer generation;
+  Core never queries Kubernetes. Pools that cannot initialize discovery report
+  `DiscoveryNotReady`. Static endpoints are part of the `BackendPool` draft
+  and need no inventory endpoint. Gateway API Inference Extension and EPP are
+  not provided.
 - Secret rotation is detected by periodic reads of referenced Secret keys.
   Within one process, unchanged writes are deduplicated without retaining
   plaintext. On restart, Admin's redacted API cannot prove material equality,
@@ -71,8 +80,10 @@ To exercise the real API server and local Core together, point
 go test ./cmd/operator -run '^TestControllerWithLocalAPIServerAndCore$' -count=1 -v
 ```
 
-The test installs the five CRDs into the disposable API server and starts a
-local Core and mock upstream. It is skipped when either variable is unset.
+The test installs the five CRDs into the disposable API server and starts
+merged Core with `--production` and a mock upstream. It verifies that a
+`public` entry reaches the mock only for authenticated requests. It is
+skipped when either variable is unset.
 
 ## Deploy scaffolding
 
@@ -96,4 +107,6 @@ the same dedicated token via the Operator's `--identity-token-file`. The token
 must not equal the Admin token or `test-token`. It can mirror declarations,
 publish and inspect releases, read status, and maintain discovery, but cannot
 log in to the Dashboard. Ordinary Admin credentials cannot assert CRD source
-headers. Use the Operator token only for the trusted synchronization service.
+headers. In production split mode, issue the Operator a client certificate
+with the sole URI SAN `spiffe://inferbraid.com/operator`; see the
+[Core deployment notes](../deploy/core/README.md).

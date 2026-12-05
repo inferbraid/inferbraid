@@ -15,21 +15,26 @@ if [[ -z "$version" || ! "$version" =~ ^[A-Za-z0-9._-]+$ ]]; then
   exit 1
 fi
 
+admin_tls=()
+if [[ "$admin_url" == https://* ]]; then
+  admin_tls=(--cacert "${ADMIN_CA_FILE:?ADMIN_CA_FILE is required for HTTPS Admin}"
+    --cert "${ADMIN_CERT_FILE:?ADMIN_CERT_FILE is required for HTTPS Admin}"
+    --key "${ADMIN_KEY_FILE:?ADMIN_KEY_FILE is required for HTTPS Admin}")
+fi
+
 admin_request() {
-  curl --fail --silent --show-error \
-    --header "Authorization: Bearer ${token}" \
-    --header "Content-Type: application/json" \
-    --data "${2:-{\}}" "${admin_url}${1}"
+  curl --fail --silent --show-error "${admin_tls[@]}" \
+    --header "Authorization: Bearer ${token}" "${admin_url}${1}"
 }
 
-ready="$(curl --fail --silent --show-error "${admin_url}/readyz")"
+ready="$(curl --fail --silent --show-error "${admin_tls[@]}" "${admin_url}/readyz")"
 if [[ "$ready" != *'"status":"ready"'* ]]; then
   echo "ERROR: control plane readiness = $ready" >&2
   exit 1
 fi
 
 data_ready="$(curl --fail --silent --show-error "${data_url}/readyz")"
-if [[ "$data_ready" != *'"ready":true'* ]]; then
+if [[ "$data_ready" != *'"status":"ready"'* && "$data_ready" != *'"ready":true'* ]]; then
   echo "ERROR: data plane readiness = $data_ready" >&2
   exit 1
 fi
@@ -40,9 +45,9 @@ if [[ "$reported" != *"\"version\":\"${version}\""* ]]; then
   exit 1
 fi
 
-status="$(admin_request /admin/v1/status '')"
-if [[ "$status" != *'"admitted":true'* ]]; then
-  echo "ERROR: release group is not admitted: $status" >&2
+status="$(admin_request /admin/v1/status)"
+if [[ "$status" != *'"converged":true'* && "$status" != *'"admitted":true'* ]]; then
+  echo "ERROR: release group is not converged or admitted: $status" >&2
   exit 1
 fi
 

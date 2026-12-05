@@ -43,6 +43,7 @@ type BreakerLimits struct {
 type MountSpec struct {
 	ID               string
 	PluginKey        string
+	VersionID        string
 	Category         plugin.Category
 	Carrier          plugin.Runtime
 	ImplementationID string
@@ -51,6 +52,8 @@ type MountSpec struct {
 	Required         bool
 	Fallback         Fallback
 	Limits           Limits
+	// Revoked retains a denied mount without starting its factory during restore.
+	Revoked bool
 
 	// Governance is projected verbatim from planv1.Stage. A zero value keeps
 	// the fail-closed default used by plans compiled before schema governance.
@@ -65,6 +68,10 @@ type Plan struct {
 	Revision         string
 	Mounts           []MountSpec
 	HostCapabilities plugin.CapabilitySet
+	PluginUse        PluginUseGuard
+	// CarrierCapabilities overrides the default host set for a carrier. A
+	// present nil set explicitly denies all capability claims.
+	CarrierCapabilities map[plugin.Runtime]plugin.CapabilitySet
 }
 
 // Host prepares plugin snapshots and atomically switches the snapshot used by
@@ -83,6 +90,14 @@ func NewHost(r *registry.Registry) *Host {
 	return &Host{registry: r}
 }
 
+// RegisteredManifests lists the immutable factory manifests for host wiring.
+func (h *Host) RegisteredManifests() []plugin.Manifest {
+	if h == nil || h.registry == nil {
+		return nil
+	}
+	return h.registry.List()
+}
+
 // Prepare validates and warms every mount. Any failure closes all instances
 // already created for this candidate and leaves the active snapshot unchanged.
 func (h *Host) Prepare(ctx context.Context, plan Plan) (*Snapshot, error) {
@@ -94,24 +109,24 @@ func (h *Host) Prepare(ctx context.Context, plan Plan) (*Snapshot, error) {
 	}
 
 	snapshot := &Snapshot{
-		host:         h,
-		revision:     plan.Revision,
-		mounts:       make(map[string]*mount, len(plan.Mounts)),
-		capabilities: cloneCapabilities(plan.HostCapabilities),
+		host:      h,
+		revision:  plan.Revision,
+		mounts:    make(map[string]*mount, len(plan.Mounts)),
+		pluginUse: plan.PluginUse,
 	}
 	h.mu.RLock()
 	active := h.active
 	h.mu.RUnlock()
 	for _, spec := range plan.Mounts {
-		if active != nil {
-			if old, ok := active.mounts[spec.ID]; ok && old.spec.PluginKey != spec.PluginKey {
+		if active != nil && !spec.Revoked {
+			if old, ok := active.mounts[spec.ID]; ok && !old.spec.Revoked && old.spec.PluginKey != spec.PluginKey {
 				if err := h.registry.ValidateStateCompatibility(old.spec.PluginKey, spec.PluginKey); err != nil {
 					_ = snapshot.closeInstances(ctx)
 					return nil, fmt.Errorf("plugin runtime: mount %s: %w", spec.ID, err)
 				}
 			}
 		}
-		if err := snapshot.prepareMount(ctx, h.registry, spec); err != nil {
+		if err := snapshot.prepareMount(ctx, h.registry, spec, plan); err != nil {
 			_ = snapshot.closeInstances(ctx)
 			return nil, err
 		}
@@ -183,10 +198,10 @@ func (h *Host) Close(ctx context.Context) error {
 
 // Snapshot is a fully warmed immutable plugin revision.
 type Snapshot struct {
-	host         *Host
-	revision     string
-	mounts       map[string]*mount
-	capabilities plugin.CapabilitySet
+	host      *Host
+	revision  string
+	mounts    map[string]*mount
+	pluginUse PluginUseGuard
 
 	mu        sync.Mutex
 	refs      int
@@ -209,12 +224,16 @@ func (s *Snapshot) Discard() {
 	s.finishClose(context.Background())
 }
 
-func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec MountSpec) error {
+func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec MountSpec, plan Plan) error {
 	if spec.ID == "" || spec.PluginKey == "" || spec.Stage == "" {
 		return fmt.Errorf("plugin runtime: mount id, plugin key, and stage are required")
 	}
 	if _, exists := s.mounts[spec.ID]; exists {
 		return fmt.Errorf("plugin runtime: duplicate mount %q", spec.ID)
+	}
+	if spec.Revoked {
+		s.mounts[spec.ID] = &mount{spec: spec}
+		return nil
 	}
 	factory, ok := r.Get(spec.PluginKey)
 	if !ok {
@@ -230,7 +249,11 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	if spec.Category != "" && spec.Category != manifest.Category {
 		return fmt.Errorf("plugin runtime: mount %s category %q does not match %q", spec.ID, spec.Category, manifest.Category)
 	}
-	projection, err := plugin.ProjectStage(manifest, spec.Stage, planCapabilities(s), spec.RequiredPermissions)
+	host, ok := plan.CarrierCapabilities[manifest.Runtime]
+	if !ok {
+		host = plan.HostCapabilities
+	}
+	projection, err := plugin.ProjectStage(manifest, spec.Stage, host, spec.RequiredPermissions)
 	if err != nil {
 		return fmt.Errorf("plugin runtime: mount %s: %w", spec.ID, err)
 	}
@@ -258,12 +281,28 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	if err := r.ValidateConfig(spec.PluginKey, spec.Config); err != nil {
 		return fmt.Errorf("plugin runtime: mount %s: %w", spec.ID, err)
 	}
-	instance, err := factory.Create(ctx, spec.Config)
+	warmCtx := ctx
+	if s.pluginUse != nil && spec.VersionID != "" {
+		if err := s.pluginUse.CheckPlugin(spec.VersionID); err != nil {
+			return fmt.Errorf("plugin runtime: warm mount %s: %w", spec.ID, err)
+		}
+		var release func()
+		warmCtx, release = trackPlugin(ctx, s.pluginUse, spec.VersionID)
+		defer release()
+	}
+	if err := warmCtx.Err(); err != nil {
+		return fmt.Errorf("plugin runtime: warm mount %s: %w", spec.ID, err)
+	}
+	instance, err := factory.Create(warmCtx, spec.Config)
 	if err != nil {
 		return fmt.Errorf("plugin runtime: warm mount %s: %w", spec.ID, err)
 	}
 	if instance == nil {
 		return fmt.Errorf("plugin runtime: warm mount %s: factory returned nil instance", spec.ID)
+	}
+	if err := warmCtx.Err(); err != nil {
+		_ = instance.Close(ctx)
+		return fmt.Errorf("plugin runtime: warm mount %s: %w", spec.ID, err)
 	}
 	if !supportsStage(instance, manifest.Category, spec.Stage) {
 		_ = instance.Close(ctx)
@@ -346,6 +385,9 @@ func (s *Snapshot) finishClose(ctx context.Context) {
 func (s *Snapshot) closeInstances(ctx context.Context) error {
 	var joined error
 	for _, m := range s.mounts {
+		if m.instance == nil {
+			continue
+		}
 		if err := m.instance.Close(ctx); err != nil {
 			joined = errors.Join(joined, fmt.Errorf("close mount %s: %w", m.spec.ID, err))
 		}
@@ -384,13 +426,6 @@ func (s *Snapshot) waitClosed(ctx context.Context) error {
 
 func (s MountSpec) TimeoutMillis() time.Duration {
 	return s.Governance.StageTimeout()
-}
-
-func planCapabilities(s *Snapshot) plugin.CapabilitySet {
-	if s == nil {
-		return nil
-	}
-	return s.capabilities
 }
 
 func cloneCapabilities(in plugin.CapabilitySet) plugin.CapabilitySet {
@@ -728,29 +763,57 @@ func (r *Ref) invoke(
 	if !authorizedStage(r.mount.spec.Stage, stage) {
 		return nil, plugin.NewError(plugin.KindInvalidOutput, "wrong_stage", "plugin mount is not authorized for this stage")
 	}
+	// Lifecycle calls for already granted leases are not admission. Keep
+	// renew/finish/release available on the pinned instance until cleanup.
+	newUse := !leaseLifecycleStage(stage)
+	if newUse || r.mount.spec.Revoked {
+		if err := r.checkUse(ctx); err != nil {
+			return r.callFailure(err)
+		}
+	}
 	call.MountID = r.mount.spec.ID
 	call.PlanRevision = r.snapshot.revision
 	call.PluginVersionID = r.mount.manifest.Key()
 	if call.CallID == "" {
 		call.CallID = fmt.Sprintf("%s-%d", call.MountID, r.mount.callID.Add(1))
 	}
-	value, err := r.mount.governor.call(ctx, call, func(workCtx context.Context) (any, error) {
+	terminalCleanup := stage == plugin.StageReleaseLease || stage == plugin.StageOnFinish
+	value, err := r.mount.governor.call(ctx, call, terminalCleanup, func(workCtx context.Context) (any, error) {
+		if err := workCtx.Err(); err != nil {
+			return nil, err
+		}
 		// The governor can return before a timed-out plugin worker exits.
 		// Keep the instance alive for that worker as well as for the caller.
 		snapshot := r.snapshot
 		snapshot.mu.Lock()
 		if snapshot.closed || r.released.Load() {
 			snapshot.mu.Unlock()
-			return nil, plugin.NewError(plugin.KindUnavailable, "released_mount", "plugin mount reference is released")
+			return nil, hostCallError{plugin.NewError(plugin.KindUnavailable, "released_mount", "plugin mount reference is released")}
 		}
 		snapshot.refs++
 		snapshot.mu.Unlock()
 		defer snapshot.release()
-		return fn(workCtx)
+		if !newUse {
+			return fn(workCtx)
+		}
+		tracked, release, err := r.beginUse(workCtx)
+		defer release()
+		if err != nil {
+			return nil, hostCallError{err}
+		}
+		value, err := fn(tracked)
+		if err != nil && workCtx.Err() == nil && tracked.Err() != nil {
+			return nil, hostCallError{context.Cause(tracked)}
+		}
+		return value, err
 	})
-	if err == nil {
-		return value, nil
+	if err == nil || !newUse {
+		return value, err
 	}
+	return r.callFailure(err)
+}
+
+func (r *Ref) callFailure(err error) (any, error) {
 	if r.mount.spec.Fallback == FallbackSkip {
 		r.mount.degraded.Add(1)
 		return nil, nil
@@ -768,10 +831,14 @@ func authorizedStage(mounted, invoked string) bool {
 	if mounted == invoked {
 		return true
 	}
-	if invoked != plugin.StageRenewLease && invoked != plugin.StageReleaseLease && invoked != plugin.StageOnFinish {
+	if !leaseLifecycleStage(invoked) {
 		return false
 	}
 	return mounted == plugin.StageRequestAdmit || mounted == plugin.StageAdmit || mounted == plugin.StagePostSchedule
+}
+
+func leaseLifecycleStage(stage string) bool {
+	return stage == plugin.StageRenewLease || stage == plugin.StageReleaseLease || stage == plugin.StageOnFinish
 }
 
 func normalizeSpec(spec MountSpec) MountSpec {

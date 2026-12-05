@@ -6,7 +6,10 @@ metadata:
     app.kubernetes.io/name: inferbraid
     app.kubernetes.io/component: control-plane
 spec:
-  replicas: 2
+  # Control exchanges, plan sharding and credential delivery use CP-local sessions.
+  replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: inferbraid-control-plane
@@ -32,6 +35,7 @@ spec:
           args:
             - serve
             - --mode=cp
+            - --production
             - --service-id=$(POD_NAME)
             - --release-group=production
             - --store=$(STORE_DSN)
@@ -55,9 +59,9 @@ spec:
             - name: PROBE_CA_FILE
               value: /var/run/inferbraid/trust/ca.crt
             - name: PROBE_CERT_FILE
-              value: /var/run/inferbraid/tls/tls.crt
+              value: /var/run/inferbraid/probe/tls.crt
             - name: PROBE_KEY_FILE
-              value: /var/run/inferbraid/tls/tls.key
+              value: /var/run/inferbraid/probe/tls.key
             - name: PROBE_TIMEOUT_SECONDS
               value: "3"
           ports:
@@ -105,6 +109,9 @@ spec:
             - name: trust
               mountPath: /var/run/inferbraid/trust
               readOnly: true
+            - name: probe
+              mountPath: /var/run/inferbraid/probe
+              readOnly: true
             - name: wrapping
               mountPath: /var/run/inferbraid/wrapping
               readOnly: true
@@ -120,6 +127,10 @@ spec:
           configMap:
             name: inferbraid-runtime-trust
             defaultMode: 0444
+        - name: probe
+          secret:
+            secretName: inferbraid-probe-tls
+            defaultMode: 0440
         - name: wrapping
           secret:
             secretName: inferbraid-wrapping-key

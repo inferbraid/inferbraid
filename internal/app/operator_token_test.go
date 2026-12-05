@@ -52,12 +52,18 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 			}
 			client := &http.Client{Timeout: time.Second}
 			defer client.CloseIdleConnections()
+			operatorClient := client
 			endpoint := "http://" + opt.AdminListen
+			var certs *testutil.TestCertificates
 			if mode == "cp" {
-				certs := testutil.NewTestCertificates(t)
+				certs = testutil.NewTestCertificates(t)
 				opt.TLSCertFile, opt.TLSKeyFile, opt.TLSCAFile = certs.CertPath, certs.KeyPath, certs.CAPath
 				opt.WrappingKeyFile = writeFile("wrapping.key", bytes.Repeat([]byte{1}, 32))
-				client.Transport = &http.Transport{TLSClientConfig: certs.ClientTLSConfig()}
+				client.Transport = &http.Transport{TLSClientConfig: certs.ClientTLSConfigWithURIs(t, "spiffe://inferbraid.com/admin")}
+				operatorClient = &http.Client{Timeout: time.Second, Transport: &http.Transport{
+					TLSClientConfig: certs.ClientTLSConfigWithURIs(t, "spiffe://inferbraid.com/operator"),
+				}}
+				defer operatorClient.CloseIdleConnections()
 				endpoint = "https://" + opt.AdminListen
 			}
 			_ = listener.Close()
@@ -71,7 +77,6 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 				if err := <-done; err != nil {
 					t.Error(err)
 				}
-				ConfigureProductionSecurity(false)
 			})
 
 			send := func(method, path, token, body string, headers map[string]string) (*http.Response, error) {
@@ -84,6 +89,9 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 				}
 				for key, value := range headers {
 					req.Header.Set(key, value)
+				}
+				if token == operatorToken {
+					return operatorClient.Do(req)
 				}
 				return client.Do(req)
 			}
@@ -100,6 +108,24 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
+			if mode == "cp" {
+				probe := certs.ClientTLSConfigWithURIs(t, "spiffe://inferbraid.com/probe")
+				probe.ServerName = "" // Probe URLs verify the loopback IP SAN.
+				for _, path := range []string{
+					endpoint + "/readyz", "https://" + opt.ControlListen + "/healthz",
+				} {
+					req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					peerStatus(t, probe, req, http.StatusOK)
+				}
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/admin/v1/status", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				peerStatus(t, probe, req, http.StatusForbidden)
+			}
 			check := func(method, path, token, body string, headers map[string]string, status int) ([]byte, []*http.Cookie) {
 				t.Helper()
 				resp, err := send(method, path, token, body, headers)
@@ -115,6 +141,22 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 					t.Errorf("%s %s returned %d, want %d: %s", method, path, resp.StatusCode, status, data)
 				}
 				return data, resp.Cookies()
+			}
+
+			const explainPath = "/admin/v1/diagnostics/explain"
+			const explainRequest = `{"entryId":"chat","path":"/v1/chat/completions","model":"test-model"}`
+			check(http.MethodPost, explainPath, operatorToken, explainRequest, nil, http.StatusForbidden)
+			explainData, _ := check(http.MethodPost, explainPath, adminToken, explainRequest, nil, http.StatusServiceUnavailable)
+			var explainError adminv1.APIError
+			if err := json.Unmarshal(explainData, &explainError); err != nil {
+				t.Fatal(err)
+			}
+			wantExplainMessage := "no applied plan for explain"
+			if mode == "cp" {
+				wantExplainMessage = "explain requires the local applied data-plane runtime; split control-plane release records do not include the pinned runtime or its local routing view"
+			}
+			if explainError.Code != adminv1.ErrorUnavailable || explainError.Message != wantExplainMessage {
+				t.Errorf("Explain error = %+v, want unavailable with message %q", explainError, wantExplainMessage)
 			}
 
 			const entry = "/admin/v1/namespaces/default/entries/demo"
@@ -139,12 +181,29 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 			check(http.MethodPut, entry, operatorToken, spec, headers, http.StatusPreconditionFailed)
 			check(http.MethodDelete, entry, operatorToken, "", map[string]string{"If-Match": mirror.Meta.Revision}, http.StatusNoContent)
 
+			const pool = "/admin/v1/namespaces/default/pools/replicas"
+			const poolSpec = `{"kind":"self_hosted","protocol":{"active":"openai-chat@builtin"},"discovery":{"source":"selector","selector":{"app":"model"},"bindingId":"fixture-binding"}}`
+			headers[adminv1.HeaderSourceExternalID] = "pool-fixture-uid"
+			delete(headers, "If-Match")
+			check(http.MethodPut, pool, operatorToken, poolSpec, headers, http.StatusOK)
+			const writer = "/admin/v1/namespaces/default/discovery/bindings/fixture-binding/writer"
+			check(http.MethodPut, writer, operatorToken,
+				`{"poolUid":"pool-fixture-uid","expectedGeneration":"0","writerId":"inferbraid-operator"}`, nil, http.StatusOK)
+			const endpoints = "/admin/v1/namespaces/default/discovery/bindings/fixture-binding/endpoints"
+			const inventory = `{"poolUid":"pool-fixture-uid","writerGeneration":"1","inventoryVersion":"1","endpoints":[]}`
+			check(http.MethodPut, endpoints, adminToken, inventory, nil, http.StatusForbidden)
+			check(http.MethodPut, endpoints, operatorToken, inventory, nil, http.StatusOK)
+
 			for _, path := range []string{
 				"/admin/v1/status", "/admin/v1/release-groups/default/status",
 				"/admin/v1/namespaces/default/discovery/bindings",
 			} {
+				check(http.MethodGet, path, "", "", nil, http.StatusUnauthorized)
+				check(http.MethodGet, path, localAdminToken, "", nil, http.StatusUnauthorized)
 				check(http.MethodGet, path, operatorToken, "", nil, http.StatusOK)
 			}
+			check(http.MethodPost, "/admin/v1/releases", operatorToken,
+				`{"requestId":"fixture-publication","releaseGroup":"unserved-group"}`, nil, http.StatusNotFound)
 			releaseData, _ := check(http.MethodPost, "/admin/v1/releases", operatorToken,
 				`{"requestId":"fixture-publication","releaseGroup":"default"}`, nil, http.StatusAccepted)
 			var published adminv1.Release

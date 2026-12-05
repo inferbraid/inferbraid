@@ -100,7 +100,7 @@ jobs:
         run: echo "BUF_BREAKING_AGAINST=.git#branch=origin/${GITHUB_BASE_REF},subdir=api" >> "$GITHUB_ENV"
 
       - name: Run schema and generation gates
-        run: make check-api
+        run: make check-api test-contract
 
   core-image:
     needs: core

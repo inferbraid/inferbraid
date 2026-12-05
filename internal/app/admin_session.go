@@ -87,9 +87,9 @@ func (s *adminSessionStore) remove(id string) {
 	s.mu.Unlock()
 }
 
-func resolveValidAdminToken(server *admin.Server, configuredToken, candidate string) (string, bool) {
+func resolveValidAdminToken(server *admin.Server, configuredToken, candidate string, strict bool) (string, bool) {
 	candidate = strings.TrimSpace(candidate)
-	if candidate == "" || crdSourceGrant(server, candidate).AllowCRDSource {
+	if candidate == "" || (strict && candidate == localAdminToken) || crdSourceGrant(server, candidate).AllowCRDSource {
 		return "", false
 	}
 	if configuredToken != "" && configuredToken != localAdminToken {
@@ -106,7 +106,7 @@ func resolveValidAdminToken(server *admin.Server, configuredToken, candidate str
 		}
 		return "", false
 	}
-	if !strictAdminSecurity.Load() &&
+	if !strict &&
 		subtle.ConstantTimeCompare([]byte(candidate), []byte(localAdminToken)) == 1 {
 		return localAdminToken, true
 	}
@@ -141,11 +141,11 @@ func writeSessionCookie(w http.ResponseWriter, r *http.Request, id string, maxAg
 	})
 }
 
-func adminSessionMiddleware(server *admin.Server, configuredToken string, next http.Handler) http.Handler {
+func adminSessionMiddleware(server *admin.Server, configuredToken string, next http.Handler, strict bool) http.Handler {
 	store := newAdminSessionStore()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == adminSessionPath {
-			handleAdminSession(w, r, server, configuredToken, store)
+			handleAdminSession(w, r, server, configuredToken, store, strict)
 			return
 		}
 		if r.Header.Get("Authorization") == "" {
@@ -179,6 +179,7 @@ func handleAdminSession(
 	server *admin.Server,
 	configuredToken string,
 	store *adminSessionStore,
+	strict bool,
 ) {
 	bearer := bearerFromRequest(r)
 	if crdSourceGrant(server, bearer).AllowCRDSource {
@@ -192,7 +193,7 @@ func handleAdminSession(
 	switch r.Method {
 	case http.MethodGet:
 		if bearer != "" {
-			if _, ok := resolveValidAdminToken(server, configuredToken, bearer); ok {
+			if _, ok := resolveValidAdminToken(server, configuredToken, bearer, strict); ok {
 				writeAppJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
 				return
 			}
@@ -219,7 +220,7 @@ func handleAdminSession(
 				candidate = payload.Token
 			}
 		}
-		validToken, ok := resolveValidAdminToken(server, configuredToken, candidate)
+		validToken, ok := resolveValidAdminToken(server, configuredToken, candidate, strict)
 		if !ok {
 			writeAppJSON(w, http.StatusUnauthorized, map[string]any{
 				"code":    "unauthorized",

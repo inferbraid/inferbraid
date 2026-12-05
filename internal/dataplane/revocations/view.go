@@ -34,31 +34,35 @@ type Clock interface {
 }
 
 type pendingRefresh struct {
+	id        string
 	session   string
 	startedAt time.Time
 	watermark uint64
 }
 
-type trackedStream struct {
-	cancel context.CancelFunc
-}
+const (
+	refreshRetryDelay = 250 * time.Millisecond
+	refreshTimeout    = 5 * time.Second
+)
 
 // View is a monotonic local revocation view for one release group.
 type View struct {
 	mu sync.Mutex
 
-	group       string
-	clock       Clock
-	validityCap time.Duration
-	session     string
-	watermark   uint64
-	known       bool
-	records     map[string]syncv1.RevocationRecord
-	validUntil  time.Time
-	pending     map[string]pendingRefresh
+	group            string
+	clock            Clock
+	validityCap      time.Duration
+	session          string
+	watermark        uint64
+	known            bool
+	records          map[string]syncv1.RevocationRecord
+	validUntil       time.Time
+	pending          *pendingRefresh
+	lastRefreshStart time.Time
+	refreshedSession string
 
 	nextStream uint64
-	streams    map[string]map[uint64]trackedStream
+	streams    map[string]map[uint64]context.CancelCauseFunc
 	deadlineID map[string]uint64
 }
 
@@ -70,8 +74,7 @@ func NewView(group string, clock Clock, validityCap time.Duration) *View {
 	return &View{
 		group: group, clock: clock, validityCap: max(validityCap, 0),
 		records:    make(map[string]syncv1.RevocationRecord),
-		pending:    make(map[string]pendingRefresh),
-		streams:    make(map[string]map[uint64]trackedStream),
+		streams:    make(map[string]map[uint64]context.CancelCauseFunc),
 		deadlineID: make(map[string]uint64),
 	}
 }
@@ -82,7 +85,8 @@ func (v *View) BeginSession(sessionGeneration string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.session = sessionGeneration
-	v.pending = make(map[string]pendingRefresh)
+	v.pending = nil
+	v.lastRefreshStart = time.Time{}
 }
 
 // ApplyPush applies ordinary revocations immediately without extending freshness.
@@ -93,14 +97,14 @@ func (v *View) ApplyPush(snapshot syncv1.RevocationSnapshot) error {
 // ApplyPushForSession applies an ordinary push only when it belongs to the
 // current control session. An old session's push must not restore state.
 func (v *View) ApplyPushForSession(snapshot syncv1.RevocationSnapshot, sessionGeneration string) error {
-	if sessionGeneration != "" && sessionGeneration != v.Session() {
-		return ErrStaleSession
-	}
-	return v.apply(snapshot, time.Time{}, false)
+	return v.apply(snapshot, sessionGeneration, time.Time{}, false)
 }
 
 // ApplySnapshot applies a session-bound full snapshot from the sync stream.
 func (v *View) ApplySnapshot(message syncv1.Snapshot) error {
+	if message.SessionGeneration == "" {
+		return ErrStaleSession
+	}
 	if message.Scope.Kind != syncv1.StreamRevocations ||
 		message.Scope.ReleaseGroup != v.group {
 		return fmt.Errorf("dataplane revocations: snapshot scope mismatch")
@@ -135,8 +139,9 @@ func (v *View) BeginRefresh(refreshID string) (syncv1.Refresh, error) {
 	if v.session == "" {
 		return syncv1.Refresh{}, ErrStaleSession
 	}
-	v.pending[refreshID] = pendingRefresh{
-		session: v.session, startedAt: v.clock.Now(), watermark: v.watermark,
+	v.lastRefreshStart = v.clock.Now()
+	v.pending = &pendingRefresh{
+		id: refreshID, session: v.session, startedAt: v.lastRefreshStart, watermark: v.watermark,
 	}
 	return syncv1.Refresh{
 		RefreshID: refreshID,
@@ -152,16 +157,15 @@ func (v *View) BeginRefresh(refreshID string) (syncv1.Refresh, error) {
 // freshness from the matching refresh's local t0.
 func (v *View) ApplyRefresh(result syncv1.RefreshResult) error {
 	v.mu.Lock()
-	pending, ok := v.pending[result.RefreshID]
-	if !ok || pending.session != v.session ||
+	pending := v.pending
+	if pending == nil || pending.id != result.RefreshID || pending.session != v.session ||
 		result.SessionGeneration != v.session ||
 		result.Scope.Kind != syncv1.StreamRevocations ||
 		result.Scope.ReleaseGroup != v.group {
 		v.mu.Unlock()
 		return ErrStaleSession
 	}
-	delete(v.pending, result.RefreshID)
-	current := v.watermark
+	v.pending = nil
 	v.mu.Unlock()
 
 	if result.Snapshot == nil || result.Digest != syncv1.Digest(result.Snapshot) {
@@ -174,13 +178,22 @@ func (v *View) ApplyRefresh(result syncv1.RefreshResult) error {
 	if result.Version != strconv.FormatUint(snapshot.Watermark, 10) {
 		return fmt.Errorf("dataplane revocations: refresh version mismatch")
 	}
-	if current != pending.watermark && snapshot.Watermark != current {
+	if snapshot.Watermark < pending.watermark {
 		return ErrStaleRefresh
 	}
-	return v.apply(snapshot, pending.startedAt.Add(v.validityCap), true)
+	return v.apply(snapshot, result.SessionGeneration, pending.startedAt.Add(v.validityCap), true)
 }
 
-func (v *View) apply(snapshot syncv1.RevocationSnapshot, validUntil time.Time, renew bool) error {
+// RejectRefresh clears the rejected in-flight refresh without changing freshness.
+func (v *View) RejectRefresh(generation string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.session == generation {
+		v.pending = nil
+	}
+}
+
+func (v *View) apply(snapshot syncv1.RevocationSnapshot, generation string, validUntil time.Time, renew bool) error {
 	if snapshot.ReleaseGroup != v.group {
 		return fmt.Errorf("dataplane revocations: release group mismatch")
 	}
@@ -198,6 +211,10 @@ func (v *View) apply(snapshot syncv1.RevocationSnapshot, validUntil time.Time, r
 
 	var applied []syncv1.RevocationRecord
 	v.mu.Lock()
+	if generation != "" && generation != v.session {
+		v.mu.Unlock()
+		return ErrStaleSession
+	}
 	if snapshot.Watermark < v.watermark {
 		v.mu.Unlock()
 		return ErrStaleWatermark
@@ -214,6 +231,7 @@ func (v *View) apply(snapshot syncv1.RevocationSnapshot, validUntil time.Time, r
 	v.known = true
 	if renew {
 		v.validUntil = validUntil
+		v.refreshedSession = generation
 	}
 	v.mu.Unlock()
 
@@ -264,16 +282,23 @@ func (v *View) ValidUntil() time.Time {
 func (v *View) NeedsRefresh(leeway time.Duration) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.session == "" || len(v.pending) > 0 {
+	now := v.clock.Now()
+	if v.session == "" || (!v.lastRefreshStart.IsZero() && now.Sub(v.lastRefreshStart) < refreshRetryDelay) {
 		return false
 	}
-	if !v.known || v.validUntil.IsZero() {
+	if v.pending != nil {
+		if now.Sub(v.pending.startedAt) < refreshTimeout {
+			return false
+		}
+		v.pending = nil
+	}
+	if !v.known || v.validUntil.IsZero() || v.refreshedSession != v.session {
 		return true
 	}
 	if leeway < 0 {
 		leeway = 0
 	}
-	return !v.clock.Now().Add(leeway).Before(v.validUntil)
+	return !now.Add(leeway).Before(v.validUntil)
 }
 
 // Fresh reports whether deadline-constrained new use is allowed.
@@ -283,39 +308,58 @@ func (v *View) Fresh() bool {
 	return v.known && !v.validUntil.IsZero() && v.clock.Now().Before(v.validUntil)
 }
 
+// FreshForSession gates plan transitions without shortening the lifetime of
+// the authoritative view already used by active requests.
+func (v *View) FreshForSession(generation string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return generation != "" && generation == v.session && generation == v.refreshedSession &&
+		v.clock.Now().Before(v.validUntil)
+}
+
 // Track pins a stream to one immutable credential or plugin version.
 func (v *View) Track(
 	parent context.Context,
 	kind syncv1.RevocationKind,
 	versionID string,
 ) (tracked context.Context, release func()) {
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancelCause(parent)
+	untrack := v.TrackCancellation(kind, versionID, cancel)
+	return ctx, func() {
+		untrack()
+		cancel(nil)
+	}
+}
+
+// TrackCancellation links a shared in-flight context to one version. Untracking
+// removes that association without canceling the context.
+func (v *View) TrackCancellation(
+	kind syncv1.RevocationKind,
+	versionID string,
+	cancel context.CancelCauseFunc,
+) func() {
 	key := targetKey(kind, versionID)
 	v.mu.Lock()
 	v.nextStream++
 	id := v.nextStream
 	if v.streams[key] == nil {
-		v.streams[key] = make(map[uint64]trackedStream)
+		v.streams[key] = make(map[uint64]context.CancelCauseFunc)
 	}
-	v.streams[key][id] = trackedStream{cancel: cancel}
+	v.streams[key][id] = cancel
 	record, revoked := v.records[key]
 	if revoked && record.CancelInFlight &&
 		(record.HardDeadline.IsZero() || !v.clock.Now().Before(record.HardDeadline)) {
-		cancel()
+		cancel(ErrRevoked)
 	}
 	v.mu.Unlock()
 
-	var once sync.Once
-	return ctx, func() {
-		once.Do(func() {
-			v.mu.Lock()
-			delete(v.streams[key], id)
-			if len(v.streams[key]) == 0 {
-				delete(v.streams, key)
-			}
-			v.mu.Unlock()
-			cancel()
-		})
+	return func() {
+		v.mu.Lock()
+		delete(v.streams[key], id)
+		if len(v.streams[key]) == 0 {
+			delete(v.streams, key)
+		}
+		v.mu.Unlock()
 	}
 }
 
@@ -325,6 +369,9 @@ func (v *View) scheduleCancellation(record syncv1.RevocationRecord) {
 	}
 	key := targetKey(record.Kind, record.VersionID)
 	v.mu.Lock()
+	// A stronger push may have landed between applying this fact and arming
+	// its timer. Always schedule the currently strongest deadline.
+	record = v.records[key]
 	v.deadlineID[key]++
 	id := v.deadlineID[key]
 	delay := record.HardDeadline.Sub(v.clock.Now())
@@ -348,9 +395,8 @@ func (v *View) scheduleCancellation(record syncv1.RevocationRecord) {
 }
 
 func (v *View) cancelTargetLocked(key string) {
-	for id, stream := range v.streams[key] {
-		stream.cancel()
-		delete(v.streams[key], id)
+	for _, cancel := range v.streams[key] {
+		cancel(ErrRevoked)
 	}
 	delete(v.streams, key)
 }

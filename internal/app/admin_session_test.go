@@ -24,7 +24,7 @@ func TestAdminSessionCookieLifecycle(t *testing.T) {
 
 	const customToken = "fake-session-admin-token"
 	server := admin.New(st, nil)
-	handler := newAdminSurfaceWithOptions(server, server.Handler(), customToken, "", true)
+	handler := newAdminSurfaceWithOptions(server, server.Handler(), customToken, "", true, true)
 
 	// Unauthenticated probe fails.
 	probeReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, adminSessionPath, nil)
@@ -112,7 +112,7 @@ func TestDashboardEmbedAndOverride(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>override</html>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	overrideHandler := newAdminSurfaceWithOptions(server, server.Handler(), "test-token", dir, false)
+	overrideHandler := newAdminSurfaceWithOptions(server, server.Handler(), "test-token", dir, false, false)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 	resp := httptest.NewRecorder()
 	overrideHandler.ServeHTTP(resp, req)
@@ -121,7 +121,7 @@ func TestDashboardEmbedAndOverride(t *testing.T) {
 	}
 
 	// Disabling dashboard suppresses root SPA even when embedded assets exist.
-	disabledHandler := newAdminSurfaceWithOptions(server, server.Handler(), "test-token", "", true)
+	disabledHandler := newAdminSurfaceWithOptions(server, server.Handler(), "test-token", "", true, false)
 	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 	resp2 := httptest.NewRecorder()
 	disabledHandler.ServeHTTP(resp2, req2)
@@ -131,7 +131,7 @@ func TestDashboardEmbedAndOverride(t *testing.T) {
 
 	// When embedded dist is built, empty dashboardDir serves embedded SPA.
 	if _, hasEmbedded := dashboard.Assets(); hasEmbedded {
-		embeddedHandler := newAdminSurfaceWithOptions(server, server.Handler(), "test-token", "", false)
+		embeddedHandler := newAdminSurfaceWithOptions(server, server.Handler(), "test-token", "", false, false)
 		req3 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 		resp3 := httptest.NewRecorder()
 		embeddedHandler.ServeHTTP(resp3, req3)

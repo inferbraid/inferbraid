@@ -159,9 +159,9 @@ func TestCallerKeysHotSyncE2E(t *testing.T) {
 		t.Fatalf("disabled key status = %d, want 401", resp.StatusCode)
 	}
 
-	// 5. Re-enable and rotate without publishing -> old secret 401, new secret 200.
+	// 5. Re-enable and rotate without publishing. The new secret retains
+	// the model restriction and neither response reaches upstream.
 	rotated := putKey(disabled.Meta.Revision, map[string]any{
-		"subject": "team-a-app",
 		"enabled": true,
 		"rotate":  true,
 	})
@@ -175,12 +175,21 @@ func TestCallerKeysHotSyncE2E(t *testing.T) {
 	}
 	resp = chat(context.Background(), t, client, proc.dataURL, rotated.Secret, false)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("new rotated secret status = %d, want 200", resp.StatusCode)
+	if resp.StatusCode != http.StatusNotFound || upstream.ChatRequests.Load() != 1 {
+		t.Fatalf("rotation must preserve model authorization: status=%d upstream calls=%d",
+			resp.StatusCode, upstream.ChatRequests.Load())
 	}
 
-	// 6. Delete key without publishing -> 401 immediately.
-	delResp := callerKeyAdminReq(t, client, http.MethodDelete, proc.adminURL+"/admin/v1/namespaces/default/caller-keys/team-a", rotated.Meta.Revision, nil)
+	// 6. Only an explicit clear of the model restriction allows the route.
+	cleared := putKey(rotated.Meta.Revision, map[string]any{"allowedModels": nil})
+	resp = chat(context.Background(), t, client, proc.dataURL, rotated.Secret, false)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status after explicit scope clear = %d, want 200", resp.StatusCode)
+	}
+
+	// 7. Delete key without publishing -> 401 immediately.
+	delResp := callerKeyAdminReq(t, client, http.MethodDelete, proc.adminURL+"/admin/v1/namespaces/default/caller-keys/team-a", cleared.Meta.Revision, nil)
 	_ = delResp.Body.Close()
 	if delResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete caller-key status = %d, want 204", delResp.StatusCode)

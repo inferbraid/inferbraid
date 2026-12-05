@@ -35,7 +35,7 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 	var failLists atomic.Bool
 	kube := testKube(t, declaration(t, &v1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "team", UID: "entry-1", Generation: 1},
-		Spec:       adminv1.EntrySpec{Host: "example.com"},
+		Spec:       v1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{Host: "example.com"}},
 	}, "Entry"))
 	failLists.Store(true)
 	kube.PrependReactor("list", "backendpools", func(ktesting.Action) (bool, runtime.Object, error) {
@@ -69,6 +69,10 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 	failLists.Store(false)
 	waitFor(t, func() bool { return control.Ready() && api.releaseCount() == 1 })
 
+	mirrored, err := api.client.GetEntry(ctx, "team", "chat")
+	if err != nil || mirrored.AuthMode != "" {
+		t.Fatalf("omitted authMode must stay unset in Admin: mode=%q, err=%v", mirrored.AuthMode, err)
+	}
 	resource := kube.Resource(v1alpha1.GroupVersion.WithResource("entries")).Namespace("team")
 	current, err := resource.Get(ctx, "chat", metav1.GetOptions{})
 	if err != nil {
@@ -95,13 +99,18 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 		t.Fatal(err)
 	}
 	current.SetGeneration(2)
-	if err := unstructured.SetNestedField(current.Object, "updated.example.com", "spec", "host"); err != nil {
+	if err := unstructured.SetNestedField(current.Object, string(v1alpha1.EntryAuthModeTrusted), "spec", "authMode"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := resource.Update(ctx, current, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return api.releaseCount() == 2 && api.writes(entryPath) == 2 })
+	waitFor(t, func() bool { return api.releaseCount() >= 2 })
+	mirrored, err = api.client.GetEntry(ctx, "team", "chat")
+	if err != nil || mirrored.AuthMode != "trusted" || api.writes(entryPath) != 2 {
+		t.Fatalf("authMode-only change must update the Admin draft: mode=%q, writes=%d, err=%v",
+			mirrored.AuthMode, api.writes(entryPath), err)
+	}
 
 	failLists.Store(true)
 	if err := resource.Delete(ctx, "chat", metav1.DeleteOptions{}); err != nil {
@@ -113,7 +122,7 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 	}
 	if _, err := resource.Create(ctx, declaration(t, &v1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "team", UID: "entry-2", Generation: 1},
-		Spec:       adminv1.EntrySpec{Host: "new.example.com"},
+		Spec:       v1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{Host: "new.example.com"}},
 	}, "Entry"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -541,8 +550,10 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 			t.Errorf("decode public Admin write: %v", err)
 			return
 		}
-		if _, ok := spec["meta"]; ok {
-			t.Error("Core PUT expects a spec (or CredentialWrite), not client provenance")
+		_, hasMeta := spec["meta"]
+		_, hasSpec := spec["spec"]
+		if hasMeta || hasSpec {
+			t.Error("Core PUT expects a flat body without client provenance")
 		}
 		metadata := adminv1.ResourceMeta{Source: adminv1.Source{Kind: adminv1.SourceKindAdmin, ExternalID: "test-user"}}
 		if r.Header.Get(adminv1.HeaderSourceKind) == adminv1.SourceKindCRD {
@@ -573,6 +584,10 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 			metadata.Revision = "rev-1"
 		}
 		value := map[string]any{"meta": metadata, "spec": spec}
+		if mode, ok := spec["authMode"]; ok && strings.Contains(r.URL.Path, "/entries/") && !strings.Contains(r.URL.Path, "/routes/") {
+			value["authMode"] = mode
+			delete(spec, "authMode")
+		}
 		if spec["material"] != nil {
 			var material []byte
 			encoded, err := json.Marshal(spec["material"])

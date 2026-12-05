@@ -66,3 +66,34 @@ func TestOperatorTokenFileRejectsSharedBearer(t *testing.T) {
 		})
 	}
 }
+
+func TestMergedAdminRequiresExplicitNetworkConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admin.token")
+	if err := os.WriteFile(path, []byte("fixture-admin-file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"default", nil, "sqlite"},
+		{"local IPv6", []string{"--admin-listen=[::1]:9090"}, "sqlite"},
+		{"wildcard without opt-in", []string{"--admin-listen=:9090"}, "non-loopback"},
+		{"custom token alone", []string{"--admin-listen=0.0.0.0:9090", "--admin-token=fixture-custom-token"}, "non-loopback"},
+		{"production token requires a file off loopback", []string{"--admin-listen=:9090", "--production", "--admin-token=fixture-custom-token"}, "non-loopback"},
+		{"Docker production", []string{"--admin-listen=:9090", "--production", "--admin-token-file=" + path}, "sqlite"},
+		{"explicit local fixture", []string{"--admin-listen=:9090", "--allow-insecure-admin"}, "sqlite"},
+		{"conflicting options", []string{"--production", "--allow-insecure-admin", "--admin-token-file=" + path}, "cannot be combined"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// An empty SQLite path proves validation ran before any
+			// listeners started without binding a non-loopback test socket.
+			err := runServe(append([]string{"--store=sqlite://"}, tt.args...))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("runServe error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}

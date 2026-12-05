@@ -4,8 +4,9 @@ package inferbraid.plan.v1;
 
 option go_package = "github.com/inferbraid/inferbraid/api/plan/v1;planv1";
 
-// Plan is the immutable data-plane execution plan. It never contains draft
-// declarations, runtime health, dynamic inventory, or credential material.
+// Plan is a non-live Protobuf projection of the immutable data-plane plan.
+// plan.schema.json defines the live JSON shape. Neither Protobuf binary nor
+// ProtoJSON is used for runtime delivery or the canonical plan digest.
 message Plan {
   string schema_version = 1;
   string release_group = 2;
@@ -21,6 +22,9 @@ message Plan {
   repeated PinnedCredentialVersion credential_versions = 12;
   repeated CapabilityRequirement required_capabilities = 13;
   reserved 14, 15;
+  string plugin_contract_version = 16;
+  repeated string capabilities = 17;
+  map<string, string> bindings = 18;
 }
 
 message ResourceVersion {
@@ -39,6 +43,7 @@ message EntryMatch {
   string match_mode = 6;
   string protocol_mount_id = 7;
   string auth_mount_id = 8;
+  string auth_mode = 9;
 }
 
 message AuthorizedRoute {
@@ -47,11 +52,13 @@ message AuthorizedRoute {
   string operation_id = 3;
   repeated PoolTarget pool_targets = 4;
   repeated string required_capabilities = 5;
+  string namespace = 6;
 }
 
 message PoolTarget {
   string pool_id = 1;
   int32 weight = 2;
+  string namespace = 3;
 }
 
 message BackendPool {
@@ -92,6 +99,14 @@ message Stage {
   string carrier = 7;
   bytes config_json = 8;
   reserved 9;
+  string namespace = 10;
+  string plugin_contract_version = 11;
+  string failure_policy = 12;
+  int64 timeout_millis = 13;
+  double score_weight = 14;
+  bool optional = 15;
+  repeated string allowed_pools = 16;
+  bytes config = 17; // Raw JSON bytes for the live plan's inline config value.
 }
 
 message PinnedPluginVersion {

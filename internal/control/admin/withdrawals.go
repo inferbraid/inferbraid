@@ -61,15 +61,30 @@ func (s *Server) handleGetWithdrawal(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if _, ok := s.authorize(w, r, adminv1.PermissionWithdrawalRead, "", ""); !ok {
+	op, ok := s.authorizeWithdrawal(w, r, adminv1.PermissionWithdrawalRead)
+	if !ok {
 		return
+	}
+	writeJSON(w, http.StatusOK, toAdminWithdrawal(op))
+}
+
+func (s *Server) authorizeWithdrawal(w http.ResponseWriter, r *http.Request, permission string) (withdrawal.Operation, bool) {
+	grant, ok := s.authorize(w, r, permission, "", "")
+	if !ok {
+		return withdrawal.Operation{}, false
 	}
 	op, err := s.Withdrawals.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeWithdrawalError(w, err)
-		return
+		return withdrawal.Operation{}, false
 	}
-	writeJSON(w, http.StatusOK, toAdminWithdrawal(op))
+	if len(grant.ReleaseGroups) != 0 && !grant.ReleaseGroups[op.ReleaseGroup] {
+		writeAPIError(w, &adminv1.APIError{
+			Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden,
+		})
+		return withdrawal.Operation{}, false
+	}
+	return op, true
 }
 
 func (s *Server) handleConfirmIngress(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +103,7 @@ func (s *Server) handleConfirmIngress(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if _, ok := s.authorize(w, r, adminv1.PermissionWithdrawalConfirm, "", ""); !ok {
+	if _, ok := s.authorizeWithdrawal(w, r, adminv1.PermissionWithdrawalConfirm); !ok {
 		return
 	}
 	op, err := s.Withdrawals.ConfirmIngress(r.Context(), r.PathValue("id"), withdrawal.IngressConfirmation{
@@ -120,7 +135,7 @@ func (s *Server) handleConfirmTermination(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-	if _, ok := s.authorize(w, r, adminv1.PermissionWithdrawalConfirm, "", ""); !ok {
+	if _, ok := s.authorizeWithdrawal(w, r, adminv1.PermissionWithdrawalConfirm); !ok {
 		return
 	}
 	op, err := s.Withdrawals.ConfirmTermination(r.Context(), r.PathValue("id"), withdrawal.TerminationConfirmation{

@@ -53,12 +53,26 @@ func TestValidateAdminTokenStrict(t *testing.T) {
 	}
 }
 
-func TestStrictAdminProtectsInformationalRoutes(t *testing.T) {
-	ConfigureProductionSecurity(true)
-	defer ConfigureProductionSecurity(false)
+func TestAdminListenDefaultsByMode(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ mode, address string }{
+		{"", "127.0.0.1:9090"},
+		{"merged", "127.0.0.1:9090"},
+		{"cp", ":9090"},
+	} {
+		options := ServeOptions{Mode: tt.mode}
+		if err := configureAdminSecurity(&options); err != nil {
+			t.Fatal(err)
+		}
+		if options.AdminListen != tt.address {
+			t.Errorf("%q default Admin listener = %q, want %q", tt.mode, options.AdminListen, tt.address)
+		}
+	}
+}
 
+func TestStrictAdminProtectsInformationalRoutes(t *testing.T) {
 	server := admin.New(nil, nil)
-	handler := mergedAdminAuthorization(server, server.Handler(), "file-token")
+	handler := mergedAdminAuthorization(server, server.Handler(), "file-token", true)
 	for _, path := range []string{
 		"/admin/v1/version",
 		"/admin/v1/plugins",

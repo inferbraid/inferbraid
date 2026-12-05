@@ -56,7 +56,7 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 	}
 	t.Cleanup(func() { _ = rt.close(context.Background()) })
 	input := httpserver.NewWithOptions(nil, httpserver.Options{Pin: rt.dp.PinHTTP, PlanRequired: true, Client: client})
-	gateway := httptest.NewServer(mergedDataHandler(input.Handler(), rt))
+	gateway := httptest.NewServer(mergedDataHandler(input.Handler(), rt, false))
 	defer gateway.Close()
 
 	received := make(chan string, 4)

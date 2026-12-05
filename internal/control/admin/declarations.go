@@ -14,10 +14,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/control/compiler"
 	"github.com/inferbraid/inferbraid/internal/control/discovery"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
@@ -58,14 +58,6 @@ func (s *Server) beginWrite(w http.ResponseWriter, r *http.Request, grant TokenG
 	}
 	return source, true
 }
-
-// strictEntryAuth makes an explicit public/trusted auth mode mandatory. The
-// default stays permissive for existing declarations; production wiring calls
-// SetStrictEntryAuth at startup.
-var strictEntryAuth atomic.Bool
-
-// SetStrictEntryAuth enables or disables the production declaration checks.
-func SetStrictEntryAuth(enabled bool) { strictEntryAuth.Store(enabled) }
 
 // entryInput is the PUT body: EntrySpec fields at the top level (the existing
 // Admin contract) plus the declaration-level auth mode.
@@ -138,7 +130,7 @@ func (s *Server) handlePutEntry(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	if err := validateEntryAuthMode(input.AuthMode, input.EntrySpec); err != nil {
+	if err := s.validateEntryAuthMode(input.AuthMode, input.EntrySpec); err != nil {
 		writeAPIError(w, invalidArgumentError(err.Error()))
 		return
 	}
@@ -184,7 +176,7 @@ func (s *Server) handleGetEntry(w http.ResponseWriter, r *http.Request) {
 // validateEntryAuthMode rejects missing or conflicting entry trust modes.
 // Request Host is deliberately never inspected: trust comes from the signed
 // declaration and the explicitly selected plugin mount.
-func validateEntryAuthMode(mode string, spec adminv1.EntrySpec) error {
+func (s *Server) validateEntryAuthMode(mode string, spec adminv1.EntrySpec) error {
 	switch mode {
 	case "public":
 		if spec.PrimaryAuth == nil || strings.TrimSpace(spec.PrimaryAuth.Active) == "" {
@@ -195,7 +187,7 @@ func validateEntryAuthMode(mode string, spec adminv1.EntrySpec) error {
 			return errors.New("authMode trusted with anonymous callers cannot mount spec.authPipeline without spec.primaryAuth")
 		}
 	case "":
-		if strictEntryAuth.Load() {
+		if s.StrictEntryAuth {
 			return errors.New("authMode must be explicitly public or trusted in production")
 		}
 	default:
@@ -690,6 +682,12 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &spec) {
 		return
 	}
+	if issues := compiler.ValidateExternalPoolSpec(namespace, name, spec); len(issues) != 0 {
+		err := invalidArgumentError("invalid external pool")
+		err.Issues = issues
+		writeAPIError(w, err)
+		return
+	}
 	var result adminv1.BackendPool
 	err := s.saveDeclaration(r.Context(), store.Key{
 		Namespace: namespace, Kind: "BackendPool", Name: name,
@@ -741,15 +739,14 @@ func (s *Server) ensurePlanDiscoveryBindings(ctx context.Context, plan planv1.Pl
 			PoolUID:   pool.UID,
 			BindingID: pool.DiscoveryBindingID,
 		}
-		if _, err := s.DiscoveryAuthority.Snapshot(ctx, key); err == nil {
-			continue
-		} else if !errors.Is(err, store.ErrNotFound) {
+		if binding, err := s.DiscoveryAuthority.Snapshot(ctx, key); errors.Is(err, store.ErrNotFound) {
+			if err := s.DiscoveryAuthority.CreateBinding(ctx, key, discovery.Definition{Source: "dynamic"}); err != nil {
+				return err
+			}
+		} else if err != nil {
 			return err
-		}
-		if err := s.DiscoveryAuthority.CreateBinding(ctx, key, discovery.Definition{
-			Source: "dynamic",
-		}); err != nil {
-			return err
+		} else if binding.Retired {
+			return discovery.ErrRetired
 		}
 	}
 	return nil

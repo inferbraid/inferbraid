@@ -1,6 +1,7 @@
 package discovery_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -104,5 +105,35 @@ func TestRenewalPlannerSessionRotationDoesNotWaitForOldRefresh(t *testing.T) {
 	if len(second) != 1 || second[0].SessionGeneration != "session-2" ||
 		second[0].RefreshID == first[0].RefreshID {
 		t.Fatalf("rotated refreshes = %#v", second)
+	}
+}
+
+func TestRenewalPlannerRetriesAfterMissingResult(t *testing.T) {
+	clock := testutil.NewVirtualClock(time.Unix(7_000, 0))
+	view := discovery.NewView(clock, time.Minute)
+	view.BeginSession("session-1")
+	planner := discovery.NewRenewalPlanner(view, clock, discovery.RenewalConfig{
+		RequestTimeout: 4 * time.Second, MinRetry: time.Second,
+	})
+	scope := syncv1.StreamScope{Kind: syncv1.StreamConfig, ReleaseGroup: "group-a"}
+	planner.SetNeeded(scope, discovery.NeedActive, true)
+	first := planner.Due()
+	if len(first) != 1 {
+		t.Fatalf("first refreshes = %+v", first)
+	}
+	clock.Advance(4 * time.Second)
+	if got := planner.Due(); len(got) != 0 || planner.Pending(scope) != "" {
+		t.Fatalf("timeout must clear the request and enter backoff: %+v", got)
+	}
+	payload := []byte(`{}`)
+	if err := view.ApplyRefresh(syncv1.RefreshResult{
+		RefreshID: first[0].RefreshID, Scope: scope, Version: "1",
+		Digest: discovery.Digest(payload), Snapshot: payload, SessionGeneration: "session-1",
+	}); !errors.Is(err, discovery.ErrStaleSession) {
+		t.Fatalf("result for abandoned refresh = %v", err)
+	}
+	clock.Advance(time.Second)
+	if got := planner.Due(); len(got) != 1 || got[0].RefreshID == first[0].RefreshID {
+		t.Fatalf("retry refreshes = %+v", got)
 	}
 }

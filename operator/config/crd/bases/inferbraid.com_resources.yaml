@@ -40,6 +40,10 @@ spec:
                   type: string
                   enum: [by_model, by_path, passthrough, prefix, exact]
                   description: "Use by_model, by_path, or passthrough with Core. Legacy prefix and exact are retained for existing objects but are not Core route-key modes."
+                authMode:
+                  type: string
+                  enum: [public, trusted]
+                  description: "Required by production Core. Public requires an active primaryAuth plugin. Set trusted explicitly for an entry reached through a trusted boundary."
                 sessionHeader: {type: string}
                 protocol: &pluginMount
                   type: object

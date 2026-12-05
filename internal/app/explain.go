@@ -14,6 +14,10 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
+// Durable release records track reported apply/admission, not a pinned
+// serving runtime. The control plane must not simulate one from the Store.
+const splitExplainUnavailableReason = "explain requires the local applied data-plane runtime; split control-plane release records do not include the pinned runtime or its local routing view"
+
 type appliedPlanProvider struct {
 	runtime *mergedRuntime
 }

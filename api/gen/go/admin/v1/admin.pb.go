@@ -366,6 +366,7 @@ type Entry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Meta          *ResourceMeta          `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
 	Spec          *EntrySpec             `protobuf:"bytes,2,opt,name=spec,proto3" json:"spec,omitempty"`
+	AuthMode      string                 `protobuf:"bytes,3,opt,name=auth_mode,json=authMode,proto3" json:"auth_mode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -412,6 +413,13 @@ func (x *Entry) GetSpec() *EntrySpec {
 		return x.Spec
 	}
 	return nil
+}
+
+func (x *Entry) GetAuthMode() string {
+	if x != nil {
+		return x.AuthMode
+	}
+	return ""
 }
 
 type ModelRouteSpec struct {
@@ -807,6 +815,13 @@ type DiscoverySpec struct {
 	BindingId          string                 `protobuf:"bytes,1,opt,name=binding_id,json=bindingId,proto3" json:"binding_id,omitempty"`
 	DefinitionRevision string                 `protobuf:"bytes,2,opt,name=definition_revision,json=definitionRevision,proto3" json:"definition_revision,omitempty"`
 	MaxStalenessMillis int64                  `protobuf:"varint,3,opt,name=max_staleness_millis,json=maxStalenessMillis,proto3" json:"max_staleness_millis,omitempty"`
+	Source             string                 `protobuf:"bytes,4,opt,name=source,proto3" json:"source,omitempty"`
+	Selector           map[string]string      `protobuf:"bytes,5,rep,name=selector,proto3" json:"selector,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ServiceName        string                 `protobuf:"bytes,6,opt,name=service_name,json=serviceName,proto3" json:"service_name,omitempty"`
+	Port               int32                  `protobuf:"varint,7,opt,name=port,proto3" json:"port,omitempty"`
+	PortName           string                 `protobuf:"bytes,8,opt,name=port_name,json=portName,proto3" json:"port_name,omitempty"`
+	Scheme             string                 `protobuf:"bytes,9,opt,name=scheme,proto3" json:"scheme,omitempty"`
+	AddressMode        string                 `protobuf:"bytes,10,opt,name=address_mode,json=addressMode,proto3" json:"address_mode,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -860,6 +875,55 @@ func (x *DiscoverySpec) GetMaxStalenessMillis() int64 {
 		return x.MaxStalenessMillis
 	}
 	return 0
+}
+
+func (x *DiscoverySpec) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *DiscoverySpec) GetSelector() map[string]string {
+	if x != nil {
+		return x.Selector
+	}
+	return nil
+}
+
+func (x *DiscoverySpec) GetServiceName() string {
+	if x != nil {
+		return x.ServiceName
+	}
+	return ""
+}
+
+func (x *DiscoverySpec) GetPort() int32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *DiscoverySpec) GetPortName() string {
+	if x != nil {
+		return x.PortName
+	}
+	return ""
+}
+
+func (x *DiscoverySpec) GetScheme() string {
+	if x != nil {
+		return x.Scheme
+	}
+	return ""
+}
+
+func (x *DiscoverySpec) GetAddressMode() string {
+	if x != nil {
+		return x.AddressMode
+	}
+	return ""
 }
 
 type BackendPoolSpec struct {
@@ -2440,6 +2504,7 @@ type PutEntryRequest struct {
 	Id            string                 `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
 	IfMatch       string                 `protobuf:"bytes,3,opt,name=if_match,json=ifMatch,proto3" json:"if_match,omitempty"`
 	Entry         *EntrySpec             `protobuf:"bytes,4,opt,name=entry,proto3" json:"entry,omitempty"`
+	AuthMode      string                 `protobuf:"bytes,5,opt,name=auth_mode,json=authMode,proto3" json:"auth_mode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2500,6 +2565,13 @@ func (x *PutEntryRequest) GetEntry() *EntrySpec {
 		return x.Entry
 	}
 	return nil
+}
+
+func (x *PutEntryRequest) GetAuthMode() string {
+	if x != nil {
+		return x.AuthMode
+	}
+	return ""
 }
 
 type GetEntryRequest struct {
@@ -4253,6 +4325,9 @@ type WithdrawalRequest struct {
 	ReleaseGroup        string                 `protobuf:"bytes,2,opt,name=release_group,json=releaseGroup,proto3" json:"release_group,omitempty"`
 	InstanceId          string                 `protobuf:"bytes,3,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	AdmissionGeneration string                 `protobuf:"bytes,4,opt,name=admission_generation,json=admissionGeneration,proto3" json:"admission_generation,omitempty"`
+	SessionGeneration   string                 `protobuf:"bytes,5,opt,name=session_generation,json=sessionGeneration,proto3" json:"session_generation,omitempty"`
+	IngressCoverage     []string               `protobuf:"bytes,6,rep,name=ingress_coverage,json=ingressCoverage,proto3" json:"ingress_coverage,omitempty"`
+	CoverageVersion     string                 `protobuf:"bytes,7,opt,name=coverage_version,json=coverageVersion,proto3" json:"coverage_version,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -4315,6 +4390,27 @@ func (x *WithdrawalRequest) GetAdmissionGeneration() string {
 	return ""
 }
 
+func (x *WithdrawalRequest) GetSessionGeneration() string {
+	if x != nil {
+		return x.SessionGeneration
+	}
+	return ""
+}
+
+func (x *WithdrawalRequest) GetIngressCoverage() []string {
+	if x != nil {
+		return x.IngressCoverage
+	}
+	return nil
+}
+
+func (x *WithdrawalRequest) GetCoverageVersion() string {
+	if x != nil {
+		return x.CoverageVersion
+	}
+	return ""
+}
+
 type Withdrawal struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
 	Id                   string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -4325,6 +4421,10 @@ type Withdrawal struct {
 	DataPlaneDraining    bool                   `protobuf:"varint,6,opt,name=data_plane_draining,json=dataPlaneDraining,proto3" json:"data_plane_draining,omitempty"`
 	InstanceDrained      bool                   `protobuf:"varint,7,opt,name=instance_drained,json=instanceDrained,proto3" json:"instance_drained,omitempty"`
 	TerminationConfirmed bool                   `protobuf:"varint,8,opt,name=termination_confirmed,json=terminationConfirmed,proto3" json:"termination_confirmed,omitempty"`
+	LosslessComplete     bool                   `protobuf:"varint,9,opt,name=lossless_complete,json=losslessComplete,proto3" json:"lossless_complete,omitempty"`
+	ForceCancelCount     int64                  `protobuf:"varint,10,opt,name=force_cancel_count,json=forceCancelCount,proto3" json:"force_cancel_count,omitempty"`
+	CoverageVersion      string                 `protobuf:"bytes,11,opt,name=coverage_version,json=coverageVersion,proto3" json:"coverage_version,omitempty"`
+	Evidence             string                 `protobuf:"bytes,12,opt,name=evidence,proto3" json:"evidence,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -4415,6 +4515,34 @@ func (x *Withdrawal) GetTerminationConfirmed() bool {
 	return false
 }
 
+func (x *Withdrawal) GetLosslessComplete() bool {
+	if x != nil {
+		return x.LosslessComplete
+	}
+	return false
+}
+
+func (x *Withdrawal) GetForceCancelCount() int64 {
+	if x != nil {
+		return x.ForceCancelCount
+	}
+	return 0
+}
+
+func (x *Withdrawal) GetCoverageVersion() string {
+	if x != nil {
+		return x.CoverageVersion
+	}
+	return ""
+}
+
+func (x *Withdrawal) GetEvidence() string {
+	if x != nil {
+		return x.Evidence
+	}
+	return ""
+}
+
 type GetWithdrawalRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -4460,13 +4588,14 @@ func (x *GetWithdrawalRequest) GetId() string {
 }
 
 type ConfirmWithdrawalRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	RequestId     string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Generation    string                 `protobuf:"bytes,3,opt,name=generation,proto3" json:"generation,omitempty"`
-	Evidence      string                 `protobuf:"bytes,4,opt,name=evidence,proto3" json:"evidence,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Id                 string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	RequestId          string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Generation         string                 `protobuf:"bytes,3,opt,name=generation,proto3" json:"generation,omitempty"`
+	Evidence           string                 `protobuf:"bytes,4,opt,name=evidence,proto3" json:"evidence,omitempty"`
+	IncompleteCoverage bool                   `protobuf:"varint,5,opt,name=incomplete_coverage,json=incompleteCoverage,proto3" json:"incomplete_coverage,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ConfirmWithdrawalRequest) Reset() {
@@ -4525,6 +4654,13 @@ func (x *ConfirmWithdrawalRequest) GetEvidence() string {
 		return x.Evidence
 	}
 	return ""
+}
+
+func (x *ConfirmWithdrawalRequest) GetIncompleteCoverage() bool {
+	if x != nil {
+		return x.IncompleteCoverage
+	}
+	return false
 }
 
 type Status struct {
@@ -4851,10 +4987,11 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\rauth_pipeline\x18\t \x03(\v2 .inferbraid.admin.v1.PluginMountR\fauthPipeline\x12K\n" +
 	"\x10observer_plugins\x18\n" +
 	" \x03(\v2 .inferbraid.admin.v1.PluginMountR\x0fobserverPluginsB\x0f\n" +
-	"\r_primary_auth\"r\n" +
+	"\r_primary_auth\"\x8f\x01\n" +
 	"\x05Entry\x125\n" +
 	"\x04meta\x18\x01 \x01(\v2!.inferbraid.admin.v1.ResourceMetaR\x04meta\x122\n" +
-	"\x04spec\x18\x02 \x01(\v2\x1e.inferbraid.admin.v1.EntrySpecR\x04spec\"\xf4\x02\n" +
+	"\x04spec\x18\x02 \x01(\v2\x1e.inferbraid.admin.v1.EntrySpecR\x04spec\x12\x1b\n" +
+	"\tauth_mode\x18\x03 \x01(\tR\bauthMode\"\xf4\x02\n" +
 	"\x0eModelRouteSpec\x12\x14\n" +
 	"\x05model\x18\x01 \x01(\tR\x05model\x12\x1b\n" +
 	"\troute_key\x18\x02 \x01(\tR\brouteKey\x12!\n" +
@@ -4894,12 +5031,23 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\fcapabilities\x18\x06 \x03(\v2/.inferbraid.admin.v1.Endpoint.CapabilitiesEntryR\fcapabilities\x1a?\n" +
 	"\x11CapabilitiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x91\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xc3\x03\n" +
 	"\rDiscoverySpec\x12\x1d\n" +
 	"\n" +
 	"binding_id\x18\x01 \x01(\tR\tbindingId\x12/\n" +
 	"\x13definition_revision\x18\x02 \x01(\tR\x12definitionRevision\x120\n" +
-	"\x14max_staleness_millis\x18\x03 \x01(\x03R\x12maxStalenessMillis\"\xa8\x05\n" +
+	"\x14max_staleness_millis\x18\x03 \x01(\x03R\x12maxStalenessMillis\x12\x16\n" +
+	"\x06source\x18\x04 \x01(\tR\x06source\x12L\n" +
+	"\bselector\x18\x05 \x03(\v20.inferbraid.admin.v1.DiscoverySpec.SelectorEntryR\bselector\x12!\n" +
+	"\fservice_name\x18\x06 \x01(\tR\vserviceName\x12\x12\n" +
+	"\x04port\x18\a \x01(\x05R\x04port\x12\x1b\n" +
+	"\tport_name\x18\b \x01(\tR\bportName\x12\x16\n" +
+	"\x06scheme\x18\t \x01(\tR\x06scheme\x12!\n" +
+	"\faddress_mode\x18\n" +
+	" \x01(\tR\vaddressMode\x1a;\n" +
+	"\rSelectorEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa8\x05\n" +
 	"\x0fBackendPoolSpec\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12<\n" +
 	"\bprotocol\x18\x02 \x01(\v2 .inferbraid.admin.v1.PluginMountR\bprotocol\x12%\n" +
@@ -5044,12 +5192,13 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\x11DeletePoolRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x19\n" +
-	"\bif_match\x18\x03 \x01(\tR\aifMatch\"\x90\x01\n" +
+	"\bif_match\x18\x03 \x01(\tR\aifMatch\"\xad\x01\n" +
 	"\x0fPutEntryRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x19\n" +
 	"\bif_match\x18\x03 \x01(\tR\aifMatch\x124\n" +
-	"\x05entry\x18\x04 \x01(\v2\x1e.inferbraid.admin.v1.EntrySpecR\x05entry\"?\n" +
+	"\x05entry\x18\x04 \x01(\v2\x1e.inferbraid.admin.v1.EntrySpecR\x05entry\x12\x1b\n" +
+	"\tauth_mode\x18\x05 \x01(\tR\bauthMode\"?\n" +
 	"\x0fGetEntryRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\"]\n" +
@@ -5201,14 +5350,17 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\x16CallerKeyWriteResponse\x12=\n" +
 	"\n" +
 	"caller_key\x18\x01 \x01(\v2\x1e.inferbraid.admin.v1.CallerKeyR\tcallerKey\x12\x16\n" +
-	"\x06secret\x18\x02 \x01(\tR\x06secret\"\xab\x01\n" +
+	"\x06secret\x18\x02 \x01(\tR\x06secret\"\xb0\x02\n" +
 	"\x11WithdrawalRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12#\n" +
 	"\rrelease_group\x18\x02 \x01(\tR\freleaseGroup\x12\x1f\n" +
 	"\vinstance_id\x18\x03 \x01(\tR\n" +
 	"instanceId\x121\n" +
-	"\x14admission_generation\x18\x04 \x01(\tR\x13admissionGeneration\"\xb5\x02\n" +
+	"\x14admission_generation\x18\x04 \x01(\tR\x13admissionGeneration\x12-\n" +
+	"\x12session_generation\x18\x05 \x01(\tR\x11sessionGeneration\x12)\n" +
+	"\x10ingress_coverage\x18\x06 \x03(\tR\x0fingressCoverage\x12)\n" +
+	"\x10coverage_version\x18\a \x01(\tR\x0fcoverageVersion\"\xd7\x03\n" +
 	"\n" +
 	"Withdrawal\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12#\n" +
@@ -5219,9 +5371,14 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\x11ingress_confirmed\x18\x05 \x01(\bR\x10ingressConfirmed\x12.\n" +
 	"\x13data_plane_draining\x18\x06 \x01(\bR\x11dataPlaneDraining\x12)\n" +
 	"\x10instance_drained\x18\a \x01(\bR\x0finstanceDrained\x123\n" +
-	"\x15termination_confirmed\x18\b \x01(\bR\x14terminationConfirmed\"&\n" +
+	"\x15termination_confirmed\x18\b \x01(\bR\x14terminationConfirmed\x12+\n" +
+	"\x11lossless_complete\x18\t \x01(\bR\x10losslessComplete\x12,\n" +
+	"\x12force_cancel_count\x18\n" +
+	" \x01(\x03R\x10forceCancelCount\x12)\n" +
+	"\x10coverage_version\x18\v \x01(\tR\x0fcoverageVersion\x12\x1a\n" +
+	"\bevidence\x18\f \x01(\tR\bevidence\"&\n" +
 	"\x14GetWithdrawalRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\x85\x01\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xb6\x01\n" +
 	"\x18ConfirmWithdrawalRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -5229,7 +5386,8 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x03 \x01(\tR\n" +
 	"generation\x12\x1a\n" +
-	"\bevidence\x18\x04 \x01(\tR\bevidence\"X\n" +
+	"\bevidence\x18\x04 \x01(\tR\bevidence\x12/\n" +
+	"\x13incomplete_coverage\x18\x05 \x01(\bR\x12incompleteCoverage\"X\n" +
 	"\x06Status\x12N\n" +
 	"\x0erelease_groups\x18\x01 \x03(\v2'.inferbraid.admin.v1.ReleaseGroupStatusR\rreleaseGroups\"\x82\x01\n" +
 	"\x12ReleaseGroupStatus\x12#\n" +
@@ -5310,7 +5468,7 @@ func file_admin_v1_admin_proto_rawDescGZIP() []byte {
 	return file_admin_v1_admin_proto_rawDescData
 }
 
-var file_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 77)
+var file_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 78)
 var file_admin_v1_admin_proto_goTypes = []any{
 	(*ResourceMeta)(nil),                  // 0: inferbraid.admin.v1.ResourceMeta
 	(*Source)(nil),                        // 1: inferbraid.admin.v1.Source
@@ -5383,13 +5541,14 @@ var file_admin_v1_admin_proto_goTypes = []any{
 	(*ExplainRequest)(nil),                // 68: inferbraid.admin.v1.ExplainRequest
 	(*ExplainResponse)(nil),               // 69: inferbraid.admin.v1.ExplainResponse
 	nil,                                   // 70: inferbraid.admin.v1.Endpoint.CapabilitiesEntry
-	nil,                                   // 71: inferbraid.admin.v1.BackendPoolSpec.CapabilitiesEntry
-	nil,                                   // 72: inferbraid.admin.v1.PluginVersionSpec.LabelsEntry
-	nil,                                   // 73: inferbraid.admin.v1.CredentialWrite.MetadataEntry
-	nil,                                   // 74: inferbraid.admin.v1.CredentialVersion.MaskedMetadataEntry
-	nil,                                   // 75: inferbraid.admin.v1.CallerKeySpec.AttrsEntry
-	nil,                                   // 76: inferbraid.admin.v1.CallerKeyWrite.AttrsEntry
-	(*emptypb.Empty)(nil),                 // 77: google.protobuf.Empty
+	nil,                                   // 71: inferbraid.admin.v1.DiscoverySpec.SelectorEntry
+	nil,                                   // 72: inferbraid.admin.v1.BackendPoolSpec.CapabilitiesEntry
+	nil,                                   // 73: inferbraid.admin.v1.PluginVersionSpec.LabelsEntry
+	nil,                                   // 74: inferbraid.admin.v1.CredentialWrite.MetadataEntry
+	nil,                                   // 75: inferbraid.admin.v1.CredentialVersion.MaskedMetadataEntry
+	nil,                                   // 76: inferbraid.admin.v1.CallerKeySpec.AttrsEntry
+	nil,                                   // 77: inferbraid.admin.v1.CallerKeyWrite.AttrsEntry
+	(*emptypb.Empty)(nil),                 // 78: google.protobuf.Empty
 }
 var file_admin_v1_admin_proto_depIdxs = []int32{
 	1,  // 0: inferbraid.admin.v1.ResourceMeta.source:type_name -> inferbraid.admin.v1.Source
@@ -5413,118 +5572,119 @@ var file_admin_v1_admin_proto_depIdxs = []int32{
 	2,  // 18: inferbraid.admin.v1.StagePipeline.pick:type_name -> inferbraid.admin.v1.PluginMount
 	2,  // 19: inferbraid.admin.v1.StagePipeline.post_schedule:type_name -> inferbraid.admin.v1.PluginMount
 	70, // 20: inferbraid.admin.v1.Endpoint.capabilities:type_name -> inferbraid.admin.v1.Endpoint.CapabilitiesEntry
-	2,  // 21: inferbraid.admin.v1.BackendPoolSpec.protocol:type_name -> inferbraid.admin.v1.PluginMount
-	71, // 22: inferbraid.admin.v1.BackendPoolSpec.capabilities:type_name -> inferbraid.admin.v1.BackendPoolSpec.CapabilitiesEntry
-	9,  // 23: inferbraid.admin.v1.BackendPoolSpec.static_endpoints:type_name -> inferbraid.admin.v1.Endpoint
-	10, // 24: inferbraid.admin.v1.BackendPoolSpec.discovery:type_name -> inferbraid.admin.v1.DiscoverySpec
-	2,  // 25: inferbraid.admin.v1.BackendPoolSpec.metrics_collectors:type_name -> inferbraid.admin.v1.PluginMount
-	8,  // 26: inferbraid.admin.v1.BackendPoolSpec.l2_pipeline:type_name -> inferbraid.admin.v1.StagePipeline
-	0,  // 27: inferbraid.admin.v1.BackendPool.meta:type_name -> inferbraid.admin.v1.ResourceMeta
-	11, // 28: inferbraid.admin.v1.BackendPool.spec:type_name -> inferbraid.admin.v1.BackendPoolSpec
-	72, // 29: inferbraid.admin.v1.PluginVersionSpec.labels:type_name -> inferbraid.admin.v1.PluginVersionSpec.LabelsEntry
-	0,  // 30: inferbraid.admin.v1.PluginVersion.meta:type_name -> inferbraid.admin.v1.ResourceMeta
-	13, // 31: inferbraid.admin.v1.PluginVersion.spec:type_name -> inferbraid.admin.v1.PluginVersionSpec
-	73, // 32: inferbraid.admin.v1.CredentialWrite.metadata:type_name -> inferbraid.admin.v1.CredentialWrite.MetadataEntry
-	74, // 33: inferbraid.admin.v1.CredentialVersion.masked_metadata:type_name -> inferbraid.admin.v1.CredentialVersion.MaskedMetadataEntry
-	0,  // 34: inferbraid.admin.v1.Credential.meta:type_name -> inferbraid.admin.v1.ResourceMeta
-	16, // 35: inferbraid.admin.v1.Credential.versions:type_name -> inferbraid.admin.v1.CredentialVersion
-	18, // 36: inferbraid.admin.v1.PreviewRequest.selections:type_name -> inferbraid.admin.v1.ResourceSelection
-	24, // 37: inferbraid.admin.v1.PreviewResponse.issues:type_name -> inferbraid.admin.v1.Issue
-	18, // 38: inferbraid.admin.v1.ReleaseRequest.selections:type_name -> inferbraid.admin.v1.ResourceSelection
-	24, // 39: inferbraid.admin.v1.Release.issues:type_name -> inferbraid.admin.v1.Issue
-	23, // 40: inferbraid.admin.v1.Release.members:type_name -> inferbraid.admin.v1.ReleaseMemberStatus
-	15, // 41: inferbraid.admin.v1.PutCredentialRequest.credential:type_name -> inferbraid.admin.v1.CredentialWrite
-	13, // 42: inferbraid.admin.v1.PutPluginVersionRequest.plugin:type_name -> inferbraid.admin.v1.PluginVersionSpec
-	11, // 43: inferbraid.admin.v1.PutPoolRequest.pool:type_name -> inferbraid.admin.v1.BackendPoolSpec
-	3,  // 44: inferbraid.admin.v1.PutEntryRequest.entry:type_name -> inferbraid.admin.v1.EntrySpec
-	5,  // 45: inferbraid.admin.v1.PutRouteRequest.route:type_name -> inferbraid.admin.v1.ModelRouteSpec
-	45, // 46: inferbraid.admin.v1.ListBindingsResponse.bindings:type_name -> inferbraid.admin.v1.DiscoveryBinding
-	9,  // 47: inferbraid.admin.v1.ReplaceEndpointsRequest.endpoints:type_name -> inferbraid.admin.v1.Endpoint
-	9,  // 48: inferbraid.admin.v1.EndpointInventory.endpoints:type_name -> inferbraid.admin.v1.Endpoint
-	9,  // 49: inferbraid.admin.v1.AcknowledgeObservationRequest.endpoints:type_name -> inferbraid.admin.v1.Endpoint
-	57, // 50: inferbraid.admin.v1.ListCallerKeysResponse.items:type_name -> inferbraid.admin.v1.CallerKey
-	59, // 51: inferbraid.admin.v1.PutCallerKeyRequest.spec:type_name -> inferbraid.admin.v1.CallerKeyWrite
-	0,  // 52: inferbraid.admin.v1.CallerKey.meta:type_name -> inferbraid.admin.v1.ResourceMeta
-	58, // 53: inferbraid.admin.v1.CallerKey.spec:type_name -> inferbraid.admin.v1.CallerKeySpec
-	75, // 54: inferbraid.admin.v1.CallerKeySpec.attrs:type_name -> inferbraid.admin.v1.CallerKeySpec.AttrsEntry
-	76, // 55: inferbraid.admin.v1.CallerKeyWrite.attrs:type_name -> inferbraid.admin.v1.CallerKeyWrite.AttrsEntry
-	57, // 56: inferbraid.admin.v1.CallerKeyWriteResponse.caller_key:type_name -> inferbraid.admin.v1.CallerKey
-	66, // 57: inferbraid.admin.v1.Status.release_groups:type_name -> inferbraid.admin.v1.ReleaseGroupStatus
-	25, // 58: inferbraid.admin.v1.Credentials.PutCredential:input_type -> inferbraid.admin.v1.PutCredentialRequest
-	26, // 59: inferbraid.admin.v1.Credentials.GetCredential:input_type -> inferbraid.admin.v1.GetCredentialRequest
-	27, // 60: inferbraid.admin.v1.Credentials.DeleteCredential:input_type -> inferbraid.admin.v1.DeleteCredentialRequest
-	28, // 61: inferbraid.admin.v1.PluginVersions.PutPluginVersion:input_type -> inferbraid.admin.v1.PutPluginVersionRequest
-	29, // 62: inferbraid.admin.v1.PluginVersions.GetPluginVersion:input_type -> inferbraid.admin.v1.GetPluginVersionRequest
-	30, // 63: inferbraid.admin.v1.PluginVersions.DeletePluginVersion:input_type -> inferbraid.admin.v1.DeletePluginVersionRequest
-	31, // 64: inferbraid.admin.v1.Pools.PutPool:input_type -> inferbraid.admin.v1.PutPoolRequest
-	32, // 65: inferbraid.admin.v1.Pools.GetPool:input_type -> inferbraid.admin.v1.GetPoolRequest
-	33, // 66: inferbraid.admin.v1.Pools.DeletePool:input_type -> inferbraid.admin.v1.DeletePoolRequest
-	34, // 67: inferbraid.admin.v1.Entries.PutEntry:input_type -> inferbraid.admin.v1.PutEntryRequest
-	35, // 68: inferbraid.admin.v1.Entries.GetEntry:input_type -> inferbraid.admin.v1.GetEntryRequest
-	36, // 69: inferbraid.admin.v1.Entries.DeleteEntry:input_type -> inferbraid.admin.v1.DeleteEntryRequest
-	37, // 70: inferbraid.admin.v1.Entries.PutRoute:input_type -> inferbraid.admin.v1.PutRouteRequest
-	38, // 71: inferbraid.admin.v1.Entries.GetRoute:input_type -> inferbraid.admin.v1.GetRouteRequest
-	39, // 72: inferbraid.admin.v1.Entries.DeleteRoute:input_type -> inferbraid.admin.v1.DeleteRouteRequest
-	19, // 73: inferbraid.admin.v1.Releases.Preview:input_type -> inferbraid.admin.v1.PreviewRequest
-	21, // 74: inferbraid.admin.v1.Releases.Create:input_type -> inferbraid.admin.v1.ReleaseRequest
-	40, // 75: inferbraid.admin.v1.Releases.Get:input_type -> inferbraid.admin.v1.GetReleaseRequest
-	41, // 76: inferbraid.admin.v1.Releases.Revoke:input_type -> inferbraid.admin.v1.RevocationRequest
-	52, // 77: inferbraid.admin.v1.CallerKeys.ListCallerKeys:input_type -> inferbraid.admin.v1.ListCallerKeysRequest
-	56, // 78: inferbraid.admin.v1.CallerKeys.PutCallerKey:input_type -> inferbraid.admin.v1.PutCallerKeyRequest
-	54, // 79: inferbraid.admin.v1.CallerKeys.GetCallerKey:input_type -> inferbraid.admin.v1.GetCallerKeyRequest
-	55, // 80: inferbraid.admin.v1.CallerKeys.DeleteCallerKey:input_type -> inferbraid.admin.v1.DeleteCallerKeyRequest
-	43, // 81: inferbraid.admin.v1.Discovery.ListBindings:input_type -> inferbraid.admin.v1.ListBindingsRequest
-	46, // 82: inferbraid.admin.v1.Discovery.SetWriter:input_type -> inferbraid.admin.v1.SetWriterRequest
-	47, // 83: inferbraid.admin.v1.Discovery.ReplaceEndpoints:input_type -> inferbraid.admin.v1.ReplaceEndpointsRequest
-	49, // 84: inferbraid.admin.v1.Discovery.ClaimObservation:input_type -> inferbraid.admin.v1.ClaimObservationRequest
-	51, // 85: inferbraid.admin.v1.Discovery.AcknowledgeObservation:input_type -> inferbraid.admin.v1.AcknowledgeObservationRequest
-	61, // 86: inferbraid.admin.v1.Operations.CreateWithdrawal:input_type -> inferbraid.admin.v1.WithdrawalRequest
-	63, // 87: inferbraid.admin.v1.Operations.GetWithdrawal:input_type -> inferbraid.admin.v1.GetWithdrawalRequest
-	64, // 88: inferbraid.admin.v1.Operations.ConfirmIngress:input_type -> inferbraid.admin.v1.ConfirmWithdrawalRequest
-	64, // 89: inferbraid.admin.v1.Operations.ConfirmTermination:input_type -> inferbraid.admin.v1.ConfirmWithdrawalRequest
-	77, // 90: inferbraid.admin.v1.Operations.GetStatus:input_type -> google.protobuf.Empty
-	77, // 91: inferbraid.admin.v1.Operations.GetSnapshot:input_type -> google.protobuf.Empty
-	68, // 92: inferbraid.admin.v1.Operations.Explain:input_type -> inferbraid.admin.v1.ExplainRequest
-	17, // 93: inferbraid.admin.v1.Credentials.PutCredential:output_type -> inferbraid.admin.v1.Credential
-	17, // 94: inferbraid.admin.v1.Credentials.GetCredential:output_type -> inferbraid.admin.v1.Credential
-	77, // 95: inferbraid.admin.v1.Credentials.DeleteCredential:output_type -> google.protobuf.Empty
-	14, // 96: inferbraid.admin.v1.PluginVersions.PutPluginVersion:output_type -> inferbraid.admin.v1.PluginVersion
-	14, // 97: inferbraid.admin.v1.PluginVersions.GetPluginVersion:output_type -> inferbraid.admin.v1.PluginVersion
-	77, // 98: inferbraid.admin.v1.PluginVersions.DeletePluginVersion:output_type -> google.protobuf.Empty
-	12, // 99: inferbraid.admin.v1.Pools.PutPool:output_type -> inferbraid.admin.v1.BackendPool
-	12, // 100: inferbraid.admin.v1.Pools.GetPool:output_type -> inferbraid.admin.v1.BackendPool
-	77, // 101: inferbraid.admin.v1.Pools.DeletePool:output_type -> google.protobuf.Empty
-	4,  // 102: inferbraid.admin.v1.Entries.PutEntry:output_type -> inferbraid.admin.v1.Entry
-	4,  // 103: inferbraid.admin.v1.Entries.GetEntry:output_type -> inferbraid.admin.v1.Entry
-	77, // 104: inferbraid.admin.v1.Entries.DeleteEntry:output_type -> google.protobuf.Empty
-	6,  // 105: inferbraid.admin.v1.Entries.PutRoute:output_type -> inferbraid.admin.v1.ModelRoute
-	6,  // 106: inferbraid.admin.v1.Entries.GetRoute:output_type -> inferbraid.admin.v1.ModelRoute
-	77, // 107: inferbraid.admin.v1.Entries.DeleteRoute:output_type -> google.protobuf.Empty
-	20, // 108: inferbraid.admin.v1.Releases.Preview:output_type -> inferbraid.admin.v1.PreviewResponse
-	22, // 109: inferbraid.admin.v1.Releases.Create:output_type -> inferbraid.admin.v1.Release
-	22, // 110: inferbraid.admin.v1.Releases.Get:output_type -> inferbraid.admin.v1.Release
-	42, // 111: inferbraid.admin.v1.Releases.Revoke:output_type -> inferbraid.admin.v1.Revocation
-	53, // 112: inferbraid.admin.v1.CallerKeys.ListCallerKeys:output_type -> inferbraid.admin.v1.ListCallerKeysResponse
-	60, // 113: inferbraid.admin.v1.CallerKeys.PutCallerKey:output_type -> inferbraid.admin.v1.CallerKeyWriteResponse
-	57, // 114: inferbraid.admin.v1.CallerKeys.GetCallerKey:output_type -> inferbraid.admin.v1.CallerKey
-	77, // 115: inferbraid.admin.v1.CallerKeys.DeleteCallerKey:output_type -> google.protobuf.Empty
-	44, // 116: inferbraid.admin.v1.Discovery.ListBindings:output_type -> inferbraid.admin.v1.ListBindingsResponse
-	45, // 117: inferbraid.admin.v1.Discovery.SetWriter:output_type -> inferbraid.admin.v1.DiscoveryBinding
-	48, // 118: inferbraid.admin.v1.Discovery.ReplaceEndpoints:output_type -> inferbraid.admin.v1.EndpointInventory
-	50, // 119: inferbraid.admin.v1.Discovery.ClaimObservation:output_type -> inferbraid.admin.v1.ObservationClaim
-	48, // 120: inferbraid.admin.v1.Discovery.AcknowledgeObservation:output_type -> inferbraid.admin.v1.EndpointInventory
-	62, // 121: inferbraid.admin.v1.Operations.CreateWithdrawal:output_type -> inferbraid.admin.v1.Withdrawal
-	62, // 122: inferbraid.admin.v1.Operations.GetWithdrawal:output_type -> inferbraid.admin.v1.Withdrawal
-	62, // 123: inferbraid.admin.v1.Operations.ConfirmIngress:output_type -> inferbraid.admin.v1.Withdrawal
-	62, // 124: inferbraid.admin.v1.Operations.ConfirmTermination:output_type -> inferbraid.admin.v1.Withdrawal
-	65, // 125: inferbraid.admin.v1.Operations.GetStatus:output_type -> inferbraid.admin.v1.Status
-	67, // 126: inferbraid.admin.v1.Operations.GetSnapshot:output_type -> inferbraid.admin.v1.Snapshot
-	69, // 127: inferbraid.admin.v1.Operations.Explain:output_type -> inferbraid.admin.v1.ExplainResponse
-	93, // [93:128] is the sub-list for method output_type
-	58, // [58:93] is the sub-list for method input_type
-	58, // [58:58] is the sub-list for extension type_name
-	58, // [58:58] is the sub-list for extension extendee
-	0,  // [0:58] is the sub-list for field type_name
+	71, // 21: inferbraid.admin.v1.DiscoverySpec.selector:type_name -> inferbraid.admin.v1.DiscoverySpec.SelectorEntry
+	2,  // 22: inferbraid.admin.v1.BackendPoolSpec.protocol:type_name -> inferbraid.admin.v1.PluginMount
+	72, // 23: inferbraid.admin.v1.BackendPoolSpec.capabilities:type_name -> inferbraid.admin.v1.BackendPoolSpec.CapabilitiesEntry
+	9,  // 24: inferbraid.admin.v1.BackendPoolSpec.static_endpoints:type_name -> inferbraid.admin.v1.Endpoint
+	10, // 25: inferbraid.admin.v1.BackendPoolSpec.discovery:type_name -> inferbraid.admin.v1.DiscoverySpec
+	2,  // 26: inferbraid.admin.v1.BackendPoolSpec.metrics_collectors:type_name -> inferbraid.admin.v1.PluginMount
+	8,  // 27: inferbraid.admin.v1.BackendPoolSpec.l2_pipeline:type_name -> inferbraid.admin.v1.StagePipeline
+	0,  // 28: inferbraid.admin.v1.BackendPool.meta:type_name -> inferbraid.admin.v1.ResourceMeta
+	11, // 29: inferbraid.admin.v1.BackendPool.spec:type_name -> inferbraid.admin.v1.BackendPoolSpec
+	73, // 30: inferbraid.admin.v1.PluginVersionSpec.labels:type_name -> inferbraid.admin.v1.PluginVersionSpec.LabelsEntry
+	0,  // 31: inferbraid.admin.v1.PluginVersion.meta:type_name -> inferbraid.admin.v1.ResourceMeta
+	13, // 32: inferbraid.admin.v1.PluginVersion.spec:type_name -> inferbraid.admin.v1.PluginVersionSpec
+	74, // 33: inferbraid.admin.v1.CredentialWrite.metadata:type_name -> inferbraid.admin.v1.CredentialWrite.MetadataEntry
+	75, // 34: inferbraid.admin.v1.CredentialVersion.masked_metadata:type_name -> inferbraid.admin.v1.CredentialVersion.MaskedMetadataEntry
+	0,  // 35: inferbraid.admin.v1.Credential.meta:type_name -> inferbraid.admin.v1.ResourceMeta
+	16, // 36: inferbraid.admin.v1.Credential.versions:type_name -> inferbraid.admin.v1.CredentialVersion
+	18, // 37: inferbraid.admin.v1.PreviewRequest.selections:type_name -> inferbraid.admin.v1.ResourceSelection
+	24, // 38: inferbraid.admin.v1.PreviewResponse.issues:type_name -> inferbraid.admin.v1.Issue
+	18, // 39: inferbraid.admin.v1.ReleaseRequest.selections:type_name -> inferbraid.admin.v1.ResourceSelection
+	24, // 40: inferbraid.admin.v1.Release.issues:type_name -> inferbraid.admin.v1.Issue
+	23, // 41: inferbraid.admin.v1.Release.members:type_name -> inferbraid.admin.v1.ReleaseMemberStatus
+	15, // 42: inferbraid.admin.v1.PutCredentialRequest.credential:type_name -> inferbraid.admin.v1.CredentialWrite
+	13, // 43: inferbraid.admin.v1.PutPluginVersionRequest.plugin:type_name -> inferbraid.admin.v1.PluginVersionSpec
+	11, // 44: inferbraid.admin.v1.PutPoolRequest.pool:type_name -> inferbraid.admin.v1.BackendPoolSpec
+	3,  // 45: inferbraid.admin.v1.PutEntryRequest.entry:type_name -> inferbraid.admin.v1.EntrySpec
+	5,  // 46: inferbraid.admin.v1.PutRouteRequest.route:type_name -> inferbraid.admin.v1.ModelRouteSpec
+	45, // 47: inferbraid.admin.v1.ListBindingsResponse.bindings:type_name -> inferbraid.admin.v1.DiscoveryBinding
+	9,  // 48: inferbraid.admin.v1.ReplaceEndpointsRequest.endpoints:type_name -> inferbraid.admin.v1.Endpoint
+	9,  // 49: inferbraid.admin.v1.EndpointInventory.endpoints:type_name -> inferbraid.admin.v1.Endpoint
+	9,  // 50: inferbraid.admin.v1.AcknowledgeObservationRequest.endpoints:type_name -> inferbraid.admin.v1.Endpoint
+	57, // 51: inferbraid.admin.v1.ListCallerKeysResponse.items:type_name -> inferbraid.admin.v1.CallerKey
+	59, // 52: inferbraid.admin.v1.PutCallerKeyRequest.spec:type_name -> inferbraid.admin.v1.CallerKeyWrite
+	0,  // 53: inferbraid.admin.v1.CallerKey.meta:type_name -> inferbraid.admin.v1.ResourceMeta
+	58, // 54: inferbraid.admin.v1.CallerKey.spec:type_name -> inferbraid.admin.v1.CallerKeySpec
+	76, // 55: inferbraid.admin.v1.CallerKeySpec.attrs:type_name -> inferbraid.admin.v1.CallerKeySpec.AttrsEntry
+	77, // 56: inferbraid.admin.v1.CallerKeyWrite.attrs:type_name -> inferbraid.admin.v1.CallerKeyWrite.AttrsEntry
+	57, // 57: inferbraid.admin.v1.CallerKeyWriteResponse.caller_key:type_name -> inferbraid.admin.v1.CallerKey
+	66, // 58: inferbraid.admin.v1.Status.release_groups:type_name -> inferbraid.admin.v1.ReleaseGroupStatus
+	25, // 59: inferbraid.admin.v1.Credentials.PutCredential:input_type -> inferbraid.admin.v1.PutCredentialRequest
+	26, // 60: inferbraid.admin.v1.Credentials.GetCredential:input_type -> inferbraid.admin.v1.GetCredentialRequest
+	27, // 61: inferbraid.admin.v1.Credentials.DeleteCredential:input_type -> inferbraid.admin.v1.DeleteCredentialRequest
+	28, // 62: inferbraid.admin.v1.PluginVersions.PutPluginVersion:input_type -> inferbraid.admin.v1.PutPluginVersionRequest
+	29, // 63: inferbraid.admin.v1.PluginVersions.GetPluginVersion:input_type -> inferbraid.admin.v1.GetPluginVersionRequest
+	30, // 64: inferbraid.admin.v1.PluginVersions.DeletePluginVersion:input_type -> inferbraid.admin.v1.DeletePluginVersionRequest
+	31, // 65: inferbraid.admin.v1.Pools.PutPool:input_type -> inferbraid.admin.v1.PutPoolRequest
+	32, // 66: inferbraid.admin.v1.Pools.GetPool:input_type -> inferbraid.admin.v1.GetPoolRequest
+	33, // 67: inferbraid.admin.v1.Pools.DeletePool:input_type -> inferbraid.admin.v1.DeletePoolRequest
+	34, // 68: inferbraid.admin.v1.Entries.PutEntry:input_type -> inferbraid.admin.v1.PutEntryRequest
+	35, // 69: inferbraid.admin.v1.Entries.GetEntry:input_type -> inferbraid.admin.v1.GetEntryRequest
+	36, // 70: inferbraid.admin.v1.Entries.DeleteEntry:input_type -> inferbraid.admin.v1.DeleteEntryRequest
+	37, // 71: inferbraid.admin.v1.Entries.PutRoute:input_type -> inferbraid.admin.v1.PutRouteRequest
+	38, // 72: inferbraid.admin.v1.Entries.GetRoute:input_type -> inferbraid.admin.v1.GetRouteRequest
+	39, // 73: inferbraid.admin.v1.Entries.DeleteRoute:input_type -> inferbraid.admin.v1.DeleteRouteRequest
+	19, // 74: inferbraid.admin.v1.Releases.Preview:input_type -> inferbraid.admin.v1.PreviewRequest
+	21, // 75: inferbraid.admin.v1.Releases.Create:input_type -> inferbraid.admin.v1.ReleaseRequest
+	40, // 76: inferbraid.admin.v1.Releases.Get:input_type -> inferbraid.admin.v1.GetReleaseRequest
+	41, // 77: inferbraid.admin.v1.Releases.Revoke:input_type -> inferbraid.admin.v1.RevocationRequest
+	52, // 78: inferbraid.admin.v1.CallerKeys.ListCallerKeys:input_type -> inferbraid.admin.v1.ListCallerKeysRequest
+	56, // 79: inferbraid.admin.v1.CallerKeys.PutCallerKey:input_type -> inferbraid.admin.v1.PutCallerKeyRequest
+	54, // 80: inferbraid.admin.v1.CallerKeys.GetCallerKey:input_type -> inferbraid.admin.v1.GetCallerKeyRequest
+	55, // 81: inferbraid.admin.v1.CallerKeys.DeleteCallerKey:input_type -> inferbraid.admin.v1.DeleteCallerKeyRequest
+	43, // 82: inferbraid.admin.v1.Discovery.ListBindings:input_type -> inferbraid.admin.v1.ListBindingsRequest
+	46, // 83: inferbraid.admin.v1.Discovery.SetWriter:input_type -> inferbraid.admin.v1.SetWriterRequest
+	47, // 84: inferbraid.admin.v1.Discovery.ReplaceEndpoints:input_type -> inferbraid.admin.v1.ReplaceEndpointsRequest
+	49, // 85: inferbraid.admin.v1.Discovery.ClaimObservation:input_type -> inferbraid.admin.v1.ClaimObservationRequest
+	51, // 86: inferbraid.admin.v1.Discovery.AcknowledgeObservation:input_type -> inferbraid.admin.v1.AcknowledgeObservationRequest
+	61, // 87: inferbraid.admin.v1.Operations.CreateWithdrawal:input_type -> inferbraid.admin.v1.WithdrawalRequest
+	63, // 88: inferbraid.admin.v1.Operations.GetWithdrawal:input_type -> inferbraid.admin.v1.GetWithdrawalRequest
+	64, // 89: inferbraid.admin.v1.Operations.ConfirmIngress:input_type -> inferbraid.admin.v1.ConfirmWithdrawalRequest
+	64, // 90: inferbraid.admin.v1.Operations.ConfirmTermination:input_type -> inferbraid.admin.v1.ConfirmWithdrawalRequest
+	78, // 91: inferbraid.admin.v1.Operations.GetStatus:input_type -> google.protobuf.Empty
+	78, // 92: inferbraid.admin.v1.Operations.GetSnapshot:input_type -> google.protobuf.Empty
+	68, // 93: inferbraid.admin.v1.Operations.Explain:input_type -> inferbraid.admin.v1.ExplainRequest
+	17, // 94: inferbraid.admin.v1.Credentials.PutCredential:output_type -> inferbraid.admin.v1.Credential
+	17, // 95: inferbraid.admin.v1.Credentials.GetCredential:output_type -> inferbraid.admin.v1.Credential
+	78, // 96: inferbraid.admin.v1.Credentials.DeleteCredential:output_type -> google.protobuf.Empty
+	14, // 97: inferbraid.admin.v1.PluginVersions.PutPluginVersion:output_type -> inferbraid.admin.v1.PluginVersion
+	14, // 98: inferbraid.admin.v1.PluginVersions.GetPluginVersion:output_type -> inferbraid.admin.v1.PluginVersion
+	78, // 99: inferbraid.admin.v1.PluginVersions.DeletePluginVersion:output_type -> google.protobuf.Empty
+	12, // 100: inferbraid.admin.v1.Pools.PutPool:output_type -> inferbraid.admin.v1.BackendPool
+	12, // 101: inferbraid.admin.v1.Pools.GetPool:output_type -> inferbraid.admin.v1.BackendPool
+	78, // 102: inferbraid.admin.v1.Pools.DeletePool:output_type -> google.protobuf.Empty
+	4,  // 103: inferbraid.admin.v1.Entries.PutEntry:output_type -> inferbraid.admin.v1.Entry
+	4,  // 104: inferbraid.admin.v1.Entries.GetEntry:output_type -> inferbraid.admin.v1.Entry
+	78, // 105: inferbraid.admin.v1.Entries.DeleteEntry:output_type -> google.protobuf.Empty
+	6,  // 106: inferbraid.admin.v1.Entries.PutRoute:output_type -> inferbraid.admin.v1.ModelRoute
+	6,  // 107: inferbraid.admin.v1.Entries.GetRoute:output_type -> inferbraid.admin.v1.ModelRoute
+	78, // 108: inferbraid.admin.v1.Entries.DeleteRoute:output_type -> google.protobuf.Empty
+	20, // 109: inferbraid.admin.v1.Releases.Preview:output_type -> inferbraid.admin.v1.PreviewResponse
+	22, // 110: inferbraid.admin.v1.Releases.Create:output_type -> inferbraid.admin.v1.Release
+	22, // 111: inferbraid.admin.v1.Releases.Get:output_type -> inferbraid.admin.v1.Release
+	42, // 112: inferbraid.admin.v1.Releases.Revoke:output_type -> inferbraid.admin.v1.Revocation
+	53, // 113: inferbraid.admin.v1.CallerKeys.ListCallerKeys:output_type -> inferbraid.admin.v1.ListCallerKeysResponse
+	60, // 114: inferbraid.admin.v1.CallerKeys.PutCallerKey:output_type -> inferbraid.admin.v1.CallerKeyWriteResponse
+	57, // 115: inferbraid.admin.v1.CallerKeys.GetCallerKey:output_type -> inferbraid.admin.v1.CallerKey
+	78, // 116: inferbraid.admin.v1.CallerKeys.DeleteCallerKey:output_type -> google.protobuf.Empty
+	44, // 117: inferbraid.admin.v1.Discovery.ListBindings:output_type -> inferbraid.admin.v1.ListBindingsResponse
+	45, // 118: inferbraid.admin.v1.Discovery.SetWriter:output_type -> inferbraid.admin.v1.DiscoveryBinding
+	48, // 119: inferbraid.admin.v1.Discovery.ReplaceEndpoints:output_type -> inferbraid.admin.v1.EndpointInventory
+	50, // 120: inferbraid.admin.v1.Discovery.ClaimObservation:output_type -> inferbraid.admin.v1.ObservationClaim
+	48, // 121: inferbraid.admin.v1.Discovery.AcknowledgeObservation:output_type -> inferbraid.admin.v1.EndpointInventory
+	62, // 122: inferbraid.admin.v1.Operations.CreateWithdrawal:output_type -> inferbraid.admin.v1.Withdrawal
+	62, // 123: inferbraid.admin.v1.Operations.GetWithdrawal:output_type -> inferbraid.admin.v1.Withdrawal
+	62, // 124: inferbraid.admin.v1.Operations.ConfirmIngress:output_type -> inferbraid.admin.v1.Withdrawal
+	62, // 125: inferbraid.admin.v1.Operations.ConfirmTermination:output_type -> inferbraid.admin.v1.Withdrawal
+	65, // 126: inferbraid.admin.v1.Operations.GetStatus:output_type -> inferbraid.admin.v1.Status
+	67, // 127: inferbraid.admin.v1.Operations.GetSnapshot:output_type -> inferbraid.admin.v1.Snapshot
+	69, // 128: inferbraid.admin.v1.Operations.Explain:output_type -> inferbraid.admin.v1.ExplainResponse
+	94, // [94:129] is the sub-list for method output_type
+	59, // [59:94] is the sub-list for method input_type
+	59, // [59:59] is the sub-list for extension type_name
+	59, // [59:59] is the sub-list for extension extendee
+	0,  // [0:59] is the sub-list for field type_name
 }
 
 func init() { file_admin_v1_admin_proto_init() }
@@ -5540,7 +5700,7 @@ func file_admin_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_admin_v1_admin_proto_rawDesc), len(file_admin_v1_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   77,
+			NumMessages:   78,
 			NumExtensions: 0,
 			NumServices:   8,
 		},

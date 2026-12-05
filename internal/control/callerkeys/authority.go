@@ -7,11 +7,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,11 +26,18 @@ import (
 // StoreKind is the store object kind for namespace-scoped caller API keys.
 const StoreKind = "CallerKey"
 
+// A reserved row of the same kind lets the Store return the generation and
+// all key records in one consistent List read, without a separate schema.
+var snapshotGenerationKey = store.Key{Kind: StoreKind}
+
+const initialGeneration uint64 = 1 // baseline for databases without the marker
+
 var (
 	// ErrInvalidInput indicates a caller key write failed validation.
 	ErrInvalidInput = errors.New("callerkeys: invalid input")
 	// ErrPreconditionMismatch indicates an If-Match revision mismatch or duplicate create.
-	ErrPreconditionMismatch = errors.New("callerkeys: precondition mismatch")
+	ErrPreconditionMismatch   = errors.New("callerkeys: precondition mismatch")
+	errGenerationInitConflict = errors.New("callerkeys: concurrent generation initialization")
 )
 
 type storedRecord struct {
@@ -40,8 +47,9 @@ type storedRecord struct {
 	Hash      string            `json:"hash"`
 }
 
-// Publisher receives an updated snapshot after every committed mutation.
-type Publisher func(syncv1.CallerKeySnapshot)
+// Publisher receives a committed snapshot and the local start time of its
+// Store read. Concurrent callbacks may be coalesced or delivered out of order.
+type Publisher func(syncv1.CallerKeySnapshot, time.Time)
 
 // Authority owns control-plane persistence and hot-sync snapshots for CallerKey
 // resources.
@@ -83,24 +91,11 @@ func (a *Authority) Put(
 	if namespace == "" || name == "" {
 		return adminv1.CallerKeyWriteResponse{}, fmt.Errorf("%w: namespace and name are required", ErrInvalidInput)
 	}
-	subject := strings.TrimSpace(input.Subject)
-	if subject == "" {
-		subject = name
-	}
-	expiresAt := strings.TrimSpace(input.ExpiresAt)
-	if expiresAt != "" {
-		parsed, err := time.Parse(time.RFC3339, expiresAt)
-		if err != nil {
-			return adminv1.CallerKeyWriteResponse{}, fmt.Errorf("%w: expiresAt must be RFC3339", ErrInvalidInput)
-		}
-		expiresAt = parsed.UTC().Format(time.RFC3339)
-	}
-
 	key := store.Key{Namespace: namespace, Kind: StoreKind, Name: name}
 	var saved storedRecord
 	var revealedSecret string
 
-	err := a.store.Txn(ctx, func(tx store.Txn) error {
+	err := a.mutate(ctx, func(tx store.Txn, generation uint64) error {
 		currentObj, err := tx.Get(ctx, key)
 		var existing *storedRecord
 		switch {
@@ -121,13 +116,14 @@ func (a *Authority) Put(
 			return err
 		}
 
-		nextRev := nextRevision(currentObj.Revision)
-		enabled := true
+		// The prefix also distinguishes revisions written by older binaries.
+		nextRev := "ckv-" + strconv.FormatUint(generation, 10)
+		spec := adminv1.CallerKeySpec{Subject: name, Enabled: true}
 		if existing != nil {
-			enabled = existing.CallerKey.Spec.Enabled
+			spec = existing.CallerKey.Spec
 		}
-		if input.Enabled != nil {
-			enabled = *input.Enabled
+		if err := applyWrite(&spec, input, name); err != nil {
+			return err
 		}
 
 		alg := "sha256"
@@ -175,16 +171,7 @@ func (a *Authority) Put(
 			meta.UID = "ck-" + uid
 		}
 
-		spec := adminv1.CallerKeySpec{
-			Subject:        subject,
-			Attrs:          cleanAttrs(input.Attrs),
-			AllowedModels:  cleanModels(input.AllowedModels),
-			AllowedEntries: cleanStringSlice(input.AllowedEntries),
-			KeyPrefix:      prefix,
-			Enabled:        enabled,
-			ExpiresAt:      expiresAt,
-			Description:    strings.TrimSpace(input.Description),
-		}
+		spec.KeyPrefix = prefix
 		saved = storedRecord{
 			CallerKey: adminv1.CallerKey{Meta: meta, Spec: spec},
 			Algorithm: alg,
@@ -215,12 +202,55 @@ func (a *Authority) Put(
 	}, nil
 }
 
+func applyWrite(spec *adminv1.CallerKeySpec, input adminv1.CallerKeyWrite, name string) error {
+	if input.Subject != "" || input.SubjectSet {
+		spec.Subject = strings.TrimSpace(input.Subject)
+		if spec.Subject == "" {
+			spec.Subject = name
+		}
+	}
+	if input.Attrs != nil {
+		spec.Attrs = cleanAttrs(input.Attrs)
+	}
+	if input.AllowedModels != nil || input.AllowedModelsSet {
+		spec.AllowedModels = cleanModels(input.AllowedModels)
+	}
+	if input.AllowedEntries != nil {
+		entries := cleanStringSlice(input.AllowedEntries)
+		if len(input.AllowedEntries) > 0 && len(entries) == 0 {
+			return fmt.Errorf("%w: allowedEntries must include a non-blank entry or be an empty array", ErrInvalidInput)
+		}
+		spec.AllowedEntries = entries
+	}
+	if input.Enabled != nil {
+		spec.Enabled = *input.Enabled
+	}
+	switch {
+	case input.ExpiresAt != "":
+		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(input.ExpiresAt))
+		if err != nil {
+			return fmt.Errorf("%w: expiresAt must be RFC3339", ErrInvalidInput)
+		}
+		spec.ExpiresAt = parsed.UTC().Format(time.RFC3339)
+	case input.ExpiresAtSet:
+		spec.ExpiresAt = ""
+	}
+	if input.Description != "" || input.DescriptionSet {
+		spec.Description = strings.TrimSpace(input.Description)
+	}
+	return nil
+}
+
 // Get returns redacted CallerKey metadata.
 func (a *Authority) Get(ctx context.Context, namespace, name string) (adminv1.CallerKey, error) {
 	if a == nil || a.store == nil {
 		return adminv1.CallerKey{}, errors.New("callerkeys: store is unavailable")
 	}
-	obj, err := a.store.Snapshot(ctx, store.Key{Namespace: namespace, Kind: StoreKind, Name: name})
+	key := store.Key{Namespace: namespace, Kind: StoreKind, Name: name}
+	if key == snapshotGenerationKey {
+		return adminv1.CallerKey{}, store.ErrNotFound
+	}
+	obj, err := a.store.Snapshot(ctx, key)
 	if err != nil {
 		return adminv1.CallerKey{}, err
 	}
@@ -246,7 +276,7 @@ func (a *Authority) List(ctx context.Context, namespace string) ([]adminv1.Calle
 	}
 	out := make([]adminv1.CallerKey, 0, len(objects))
 	for _, obj := range objects {
-		if obj.Key.Kind != StoreKind {
+		if obj.Key.Kind != StoreKind || obj.Key == snapshotGenerationKey {
 			continue
 		}
 		if namespace != "" && obj.Key.Namespace != namespace {
@@ -277,7 +307,10 @@ func (a *Authority) Delete(ctx context.Context, namespace, name, ifMatch string)
 		return ErrPreconditionMismatch
 	}
 	key := store.Key{Namespace: namespace, Kind: StoreKind, Name: name}
-	err := a.store.Txn(ctx, func(tx store.Txn) error {
+	if key == snapshotGenerationKey {
+		return store.ErrNotFound
+	}
+	err := a.mutate(ctx, func(tx store.Txn, _ uint64) error {
 		current, err := tx.Get(ctx, key)
 		if err != nil {
 			return err
@@ -297,22 +330,85 @@ func (a *Authority) Delete(ctx context.Context, namespace, name, ifMatch string)
 	return nil
 }
 
+// mutate advances the Store-wide generation in the same transaction as the
+// key change. All writers acquire the generation row before any key row.
+func (a *Authority) mutate(ctx context.Context, fn func(store.Txn, uint64) error) error {
+	transact := func() error {
+		return a.store.Txn(ctx, func(tx store.Txn) error {
+			generation, err := advanceGeneration(ctx, tx)
+			if err != nil {
+				return err
+			}
+			return fn(tx, generation)
+		})
+	}
+	if err := transact(); !errors.Is(err, errGenerationInitConflict) {
+		return err
+	}
+	// A concurrent transaction inserted the previously absent marker. Retry
+	// once, now locking the committed row.
+	return transact()
+}
+
+func advanceGeneration(ctx context.Context, tx store.Txn) (uint64, error) {
+	current, err := tx.Get(ctx, snapshotGenerationKey)
+	generation := initialGeneration
+	switch {
+	case err == nil:
+		generation, err = parseGeneration(current.Revision)
+		if err != nil {
+			return 0, err
+		}
+	case !errors.Is(err, store.ErrNotFound):
+		return 0, fmt.Errorf("read caller key generation: %w", err)
+	}
+	if generation == math.MaxUint64 {
+		return 0, errors.New("callerkeys: snapshot generation exhausted")
+	}
+	next := store.Object{
+		Key: snapshotGenerationKey, Revision: strconv.FormatUint(generation+1, 10), Payload: []byte("{}"),
+	}
+	if err := tx.Put(ctx, next, current.Revision); err != nil {
+		if current.Revision == "" && errors.Is(err, store.ErrConflict) {
+			return 0, errGenerationInitConflict
+		}
+		return 0, fmt.Errorf("advance caller key generation: %w", err)
+	}
+	return generation + 1, nil
+}
+
+func parseGeneration(revision string) (uint64, error) {
+	generation, err := strconv.ParseUint(revision, 10, 64)
+	if err != nil || generation <= initialGeneration {
+		return 0, errors.New("callerkeys: invalid stored snapshot generation")
+	}
+	return generation, nil
+}
+
 // Snapshot builds a deterministic, Store-free verification snapshot for data planes.
 func (a *Authority) Snapshot(ctx context.Context) (syncv1.CallerKeySnapshot, error) {
 	if a == nil || a.store == nil {
-		return syncv1.CallerKeySnapshot{Version: 1}, nil
+		return syncv1.CallerKeySnapshot{}, errors.New("callerkeys: store is unavailable")
 	}
 	lister, ok := a.store.(store.Lister)
 	if !ok {
-		return syncv1.CallerKeySnapshot{Version: 1}, nil
+		return syncv1.CallerKeySnapshot{}, errors.New("callerkeys: store listing is unavailable")
 	}
 	objects, err := lister.List(ctx, store.ListFilter{Kind: StoreKind})
 	if err != nil {
 		return syncv1.CallerKeySnapshot{}, err
 	}
 	entries := make([]syncv1.CallerKeyEntry, 0, len(objects))
+	generation := initialGeneration
 	for _, obj := range objects {
 		if obj.Key.Kind != StoreKind {
+			continue
+		}
+		if obj.Key == snapshotGenerationKey {
+			generation, err = parseGeneration(obj.Revision)
+			if err != nil {
+				return syncv1.CallerKeySnapshot{}, err
+			}
 			continue
 		}
 		var rec storedRecord
@@ -344,8 +440,9 @@ func (a *Authority) Snapshot(ctx context.Context) (syncv1.CallerKeySnapshot, err
 		return strings.Compare(x.Name, y.Name)
 	})
 	return syncv1.CallerKeySnapshot{
-		Version: snapshotVersion(entries),
-		Keys:    entries,
+		Version:    syncv1.CallerKeyContentVersion(entries),
+		Generation: generation,
+		Keys:       entries,
 	}, nil
 }
 
@@ -370,26 +467,18 @@ func (a *Authority) notify(ctx context.Context) {
 	if len(pubs) == 0 {
 		return
 	}
-	snap, err := a.Snapshot(ctx)
+	// A disconnected Admin client cannot undo the committed change or cancel
+	// its publication. Bound the detached read so shutdown can still drain.
+	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	observedAt := time.Now()
+	snap, err := a.Snapshot(publishCtx)
 	if err != nil {
 		return
 	}
 	for _, pub := range pubs {
-		pub(snap)
+		pub(snap, observedAt)
 	}
-}
-
-func snapshotVersion(entries []syncv1.CallerKeyEntry) uint64 {
-	if len(entries) == 0 {
-		return 1
-	}
-	raw, _ := json.Marshal(entries)
-	sum := sha256.Sum256(raw)
-	v := binary.BigEndian.Uint64(sum[:8])
-	if v <= 1 {
-		v += 2
-	}
-	return v
 }
 
 func generateSecret() (string, error) {
@@ -427,17 +516,6 @@ func randomHex(n int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(buf), nil
-}
-
-func nextRevision(current string) string {
-	if current == "" {
-		return "1"
-	}
-	n, err := strconv.Atoi(current)
-	if err != nil || n < 0 {
-		return current + ".1"
-	}
-	return strconv.Itoa(n + 1)
 }
 
 func cleanAttrs(in map[string]string) map[string]string {

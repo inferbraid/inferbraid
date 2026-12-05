@@ -80,11 +80,11 @@ func certificateFingerprint(r *tls.ConnectionState) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func validateServiceCertificate(serviceID, certFile string) error {
-	if serviceID == "" {
+func validateServiceCertificate(opt ServeOptions, controlPlane bool) error {
+	if opt.ServiceID == "" {
 		return fmt.Errorf("service identity is required")
 	}
-	payload, err := os.ReadFile(certFile)
+	payload, err := os.ReadFile(opt.TLSCertFile)
 	if err != nil {
 		return fmt.Errorf("read service certificate: %w", err)
 	}
@@ -98,6 +98,12 @@ func validateServiceCertificate(serviceID, certFile string) error {
 	}
 	if certificate.NotAfter.Before(certificate.NotBefore) {
 		return fmt.Errorf("service certificate validity is invalid")
+	}
+	if opt.Production && !controlPlane {
+		identity, ok := dataPlanePeerIdentity(peerIdentity(certificate))
+		if !ok || identity.InstanceID != opt.ServiceID || identity.ReleaseGroup != opt.ReleaseGroup {
+			return fmt.Errorf("data-plane TLS certificate requires a URI SAN matching spiffe://%s/dp/<release-group>/<service-id>", peerTrustDomain)
+		}
 	}
 	return nil
 }

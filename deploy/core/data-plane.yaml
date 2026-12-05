@@ -6,7 +6,10 @@ metadata:
     app.kubernetes.io/name: inferbraid
     app.kubernetes.io/component: data-plane
 spec:
-  replicas: 2
+  # This workload has one stable runtime identity and one client certificate.
+  replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: inferbraid-data-plane
@@ -32,7 +35,8 @@ spec:
           args:
             - serve
             - --mode=dp
-            - --service-id=$(POD_NAME)
+            - --production
+            - --service-id=inferbraid-data-plane
             - --release-group=production
             - --listen=:8080
             - --control-url=https://inferbraid-control-plane:9091
@@ -40,10 +44,6 @@ spec:
             - --tls-key=/var/run/inferbraid/tls/tls.key
             - --tls-ca=/var/run/inferbraid/trust/ca.crt
           env:
-            - name: POD_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.name
             - name: PROBE_TLS
               value: "0"
             - name: PROBE_TIMEOUT_SECONDS

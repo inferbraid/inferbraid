@@ -30,17 +30,17 @@ func TestAdminDiscoveryHandlersBindingsInventoryAndObservation(t *testing.T) {
 
 	handlers := &discovery.AdminHandlers{
 		Authority: authority, Store: st,
-		Authorize: func(w http.ResponseWriter, r *http.Request, permission, namespace string) bool {
+		Authorize: func(w http.ResponseWriter, r *http.Request, permission, namespace string) (discovery.AdminGrant, bool) {
 			if r.Header.Get("Authorization") != "Bearer admin" {
 				w.WriteHeader(http.StatusUnauthorized)
-				return false
+				return discovery.AdminGrant{}, false
 			}
 			if permission != adminv1.PermissionDiscoveryRead && permission != adminv1.PermissionDiscoveryWrite &&
 				permission != adminv1.PermissionObservationClaim {
 				w.WriteHeader(http.StatusForbidden)
-				return false
+				return discovery.AdminGrant{}, false
 			}
-			return namespace == "default"
+			return discovery.AdminGrant{Subject: "fixture-operator"}, namespace == "default"
 		},
 	}
 	mux := http.NewServeMux()

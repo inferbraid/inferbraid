@@ -12,6 +12,7 @@
   <a href="#架构">架构</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#dashboard">Dashboard</a> ·
+  <a href="docs/features.zh-CN.md">功能与路线图</a> ·
   <a href="https://github.com/inferbraid/inferbraid/releases">Releases</a> ·
   <a href="README.md">English</a>
 </p>
@@ -78,7 +79,7 @@ Core 的发布二进制和 Docker 镜像内置管理 Dashboard，无需单独部
 
 ## 当前范围
 
-从单机 SQLite、静态上游、OpenAI Chat JSON/SSE 和以上四个外置阶段开始。公开示例使用 Mock 上游，不代表特定引擎兼容性或生产 SLO。其他外置阶段、WASM/CEL 实验和 Gateway API / EPP 不在当前 Core 发布范围。详见[架构说明](docs/architecture.zh-CN.md#当前开放范围)。
+从单机 SQLite、静态上游、OpenAI Chat JSON/SSE 和以上四个外置阶段开始。拆分 CP/DP 与 PostgreSQL 有独立的集成门禁。[功能与路线图](docs/features.zh-CN.md)列出了已实现、实验性及规划中的功能，以及上线前的验收项。Mock 测试不代表特定推理引擎兼容性或生产 SLO。
 
 ## 参与项目
 

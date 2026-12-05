@@ -68,6 +68,17 @@ func TestHubDispatchesCommittedAndCandidateViews(t *testing.T) {
 	}
 	hello := out[0].HelloAck
 	activate := out[1].Activate
+	unboundApplied := &syncv1.Applied{Revision: activate.Revision, PlanDigest: activate.PlanDigest}
+	out, err = h.Handle(ctx, session, syncv1.ControlMessage{Applied: unboundApplied})
+	if err != nil || len(out) != 1 || out[0].Nack == nil || out[0].Nack.Reason != "stale_session" {
+		t.Fatalf("applied without generation = %+v, error %v", out, err)
+	}
+	if unboundApplied.SessionGeneration != "" {
+		t.Fatal("hub filled in a missing session generation")
+	}
+	if member := h.Coordinator("default").Snapshot().Members["dp-1"]; member.AppliedRevision != "" {
+		t.Fatalf("applied without generation changed membership: %+v", member)
+	}
 	if _, err := h.Handle(ctx, session, syncv1.ControlMessage{Applied: &syncv1.Applied{
 		ReleaseID:         activate.ReleaseID,
 		ReleaseGroup:      activate.ReleaseGroup,
@@ -76,6 +87,15 @@ func TestHubDispatchesCommittedAndCandidateViews(t *testing.T) {
 		SessionGeneration: hello.SessionGeneration,
 	}}); err != nil {
 		t.Fatal(err)
+	}
+	unboundAdmission := &syncv1.RequestAdmission{Revision: activate.Revision, PlanDigest: activate.PlanDigest}
+	out, err = h.Handle(ctx, session, syncv1.ControlMessage{RequestAdmission: unboundAdmission})
+	if err != nil || len(out) != 1 || out[0].Nack == nil || out[0].Nack.Reason != "stale_session" {
+		t.Fatalf("admission without generation = %+v, error %v", out, err)
+	}
+	out, err = h.Handle(ctx, session, syncv1.ControlMessage{Drained: &syncv1.Drained{Revision: activate.Revision}})
+	if err != nil || len(out) != 1 || out[0].Nack == nil || out[0].Nack.Reason != "stale_session" {
+		t.Fatalf("drained without generation = %+v, error %v", out, err)
 	}
 	out, err = h.Handle(ctx, session, syncv1.ControlMessage{RequestAdmission: &syncv1.RequestAdmission{
 		Revision:          activate.Revision,

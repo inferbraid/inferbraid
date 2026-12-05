@@ -6,8 +6,9 @@ option go_package = "github.com/inferbraid/inferbraid/api/admin/v1;adminv1";
 
 import "google/protobuf/empty.proto";
 
-// Services are category-split so authorization is attached to concrete
-// methods. REST adapters use the paths in openapi.yaml.
+// The Admin gRPC services in this file are reserved projections. No Admin
+// gRPC server is wired. The live Admin contract is REST; see openapi.yaml.
+// The split control plane's HTTP /admin/v1/grpc-status returns 501.
 service Credentials {
   rpc PutCredential(PutCredentialRequest) returns (Credential);
   rpc GetCredential(GetCredentialRequest) returns (Credential);
@@ -42,10 +43,8 @@ service Releases {
   rpc Revoke(RevocationRequest) returns (Revocation);
 }
 
-// CallerKeys is the public contract for the caller-key REST API.
-// REST paths are /admin/v1/namespaces/{ns}/caller-keys and
-// /admin/v1/namespaces/{ns}/caller-keys/{name}. Secret material is returned
-// only by PutCallerKey when the server generates or accepts a new secret.
+// CallerKeys is a reserved service projection, not the live CallerKey REST
+// contract. See openapi.yaml for REST paths and secret response semantics.
 service CallerKeys {
   rpc ListCallerKeys(ListCallerKeysRequest) returns (ListCallerKeysResponse);
   rpc PutCallerKey(PutCallerKeyRequest) returns (CallerKeyWriteResponse);
@@ -117,6 +116,7 @@ message EntrySpec {
 message Entry {
   ResourceMeta meta = 1;
   EntrySpec spec = 2;
+  string auth_mode = 3;
 }
 
 message ModelRouteSpec {
@@ -164,6 +164,13 @@ message DiscoverySpec {
   string binding_id = 1;
   string definition_revision = 2;
   int64 max_staleness_millis = 3;
+  string source = 4;
+  map<string, string> selector = 5;
+  string service_name = 6;
+  int32 port = 7;
+  string port_name = 8;
+  string scheme = 9;
+  string address_mode = 10;
 }
 
 message BackendPoolSpec {
@@ -286,7 +293,13 @@ message DeletePluginVersionRequest { string namespace = 1; string name = 2; stri
 message PutPoolRequest { string namespace = 1; string name = 2; string if_match = 3; BackendPoolSpec pool = 4; }
 message GetPoolRequest { string namespace = 1; string name = 2; }
 message DeletePoolRequest { string namespace = 1; string name = 2; string if_match = 3; }
-message PutEntryRequest { string namespace = 1; string id = 2; string if_match = 3; EntrySpec entry = 4; }
+message PutEntryRequest {
+  string namespace = 1;
+  string id = 2;
+  string if_match = 3;
+  EntrySpec entry = 4;
+  string auth_mode = 5;
+}
 message GetEntryRequest { string namespace = 1; string id = 2; }
 message DeleteEntryRequest { string namespace = 1; string id = 2; string if_match = 3; }
 message PutRouteRequest { string namespace = 1; string entry_id = 2; string key = 3; string if_match = 4; ModelRouteSpec route = 5; }
@@ -365,6 +378,9 @@ message WithdrawalRequest {
   string release_group = 2;
   string instance_id = 3;
   string admission_generation = 4;
+  string session_generation = 5;
+  repeated string ingress_coverage = 6;
+  string coverage_version = 7;
 }
 
 message Withdrawal {
@@ -376,10 +392,20 @@ message Withdrawal {
   bool data_plane_draining = 6;
   bool instance_drained = 7;
   bool termination_confirmed = 8;
+  bool lossless_complete = 9;
+  int64 force_cancel_count = 10;
+  string coverage_version = 11;
+  string evidence = 12;
 }
 
 message GetWithdrawalRequest { string id = 1; }
-message ConfirmWithdrawalRequest { string id = 1; string request_id = 2; string generation = 3; string evidence = 4; }
+message ConfirmWithdrawalRequest {
+  string id = 1;
+  string request_id = 2;
+  string generation = 3;
+  string evidence = 4;
+  bool incomplete_coverage = 5;
+}
 message Status { repeated ReleaseGroupStatus release_groups = 1; }
 message ReleaseGroupStatus { string release_group = 1; string desired_revision = 2; bool converged = 3; }
 message Snapshot { string version = 1; bool redacted = 2; bytes resources_json = 3; reserved 4; }

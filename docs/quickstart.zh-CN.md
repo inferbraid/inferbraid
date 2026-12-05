@@ -123,11 +123,12 @@ unset CALLER_KEY
 | `serve` 参数 | 用途 |
 | --- | --- |
 | `--mode merged\|cp\|dp` | 默认 `merged`；分别启动时，`cp` 管配置和发布、`dp` 接推理流量 |
-| `--listen` / `--admin-listen` | 推理 / Admin 与 Dashboard 监听地址，默认 `:8080` / `:9090` |
+| `--listen` / `--admin-listen` | 推理 / Admin 与 Dashboard 地址，合并模式默认 `:8080` / `127.0.0.1:9090`；拆分 CP 默认使用 mTLS 监听 `:9090` |
 | `--release-group` | 实例所属发布组，默认 `default`，需要与发布目标匹配 |
 | `--store` | 配置库 DSN；单机用 `sqlite:///绝对路径`，默认 `sqlite:///tmp/inferbraid.db`；DP 不使用 |
 | `--production` | 启用严格安全默认值；拒绝空管理令牌和 `test-token`，不会给单机监听自动启用 TLS |
 | `--admin-token-file` | 从文件读取管理令牌；`--admin-token` 是开发用参数，不建议把实际令牌放在命令行 |
+| `--allow-insecure-admin` | 合并模式下允许未配置生产参数时监听非回环 Admin 地址；仅限开发，与 `--production` 互斥 |
 | `--operator-token-file` | 可选的独立 CRD 同步令牌，只在 `merged` / `cp` 模式使用 |
 | `--disable-dashboard` / `--dashboard-dir` | 关闭 Dashboard，或改用含 `index.html` 的静态构建目录 |
 | `--plugin-catalog-file` | 部署方安装的外置插件目录（JSON）；见[插件开发指南](plugins.zh-CN.md) |
@@ -136,10 +137,10 @@ unset CALLER_KEY
 | `--stream-idle-timeout` / `--request-timeout` | 流空闲 / 整个请求的超时，默认均为 `30s`；长流需一起评估 |
 | `--max-concurrent` | 本地并发准入上限，`0` 表示不设上限 |
 | `--service-id`、`--tls-cert`、`--tls-key`、`--tls-ca` | 拆分 CP/DP 时的实例身份和 mTLS 材料 |
-| `--control-listen` / `--control-url` | 拆分时的 CP 同步监听（默认 `:9091`）/ DP 连接的 CP mTLS URL |
+| `--control-listen` / `--control-url` | CP 同步监听（默认 `:9091`）/ DP 使用的 CP mTLS URL 列表，以逗号分隔；单个会话只连一个 CP |
 | `--wrapping-key-file` | 用于保护上游凭证；独立 CP 必填。普通单机 SQLite 路径省略时使用数据库旁的密钥文件 |
 
-完整列表见 `inferbraid serve -h`。开发用 `--upstream` 只启动直连演示，不验证配置发布或插件；`--allow-loopback` 只用于本地 Mock。对外部署时，将 Admin 和同步接口限制在管理网络，通过 HTTPS 入口承载对外流量，不要把上述本地示例当作高可用拓扑。
+完整列表见 `inferbraid serve -h`。`--upstream` 仅限合并开发模式，用于直连演示，不验证配置发布或插件；`--allow-loopback` 只用于本地 Mock。合并模式的 Admin 若需监听非回环地址，须配置 `--production --admin-token-file`，除非明确启用开发旁路。对外部署时，将 Admin 和同步接口限制在管理网络，通过 HTTPS 入口承载流量。上述本地示例不提供高可用。参见[生产验收](features.zh-CN.md#生产验收)和[拆分部署说明](../deploy/core/README.md)。
 
 ## 常见问题
 

@@ -17,6 +17,7 @@ import (
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
 	"github.com/inferbraid/inferbraid/internal/control/release"
+	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
@@ -46,6 +47,12 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if s.Store != nil {
+		if _, err := revocations.NewAuthority(s.Store).CheckPlan(r.Context(), request.ReleaseGroup, plan); err != nil {
+			s.writeServiceError(w, releaseDependencyError(err))
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, struct {
 		adminv1.PreviewResponse
 		Diff PreviewDiff `json:"diff"`
@@ -67,6 +74,10 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 	request.ReleaseGroup = defaultReleaseGroup(request.ReleaseGroup)
 	grant, ok := s.authorize(w, r, adminv1.PermissionReleaseCreate, "", request.ReleaseGroup)
 	if !ok {
+		return
+	}
+	if coordinator, ok := s.Coordinator.(*release.Coordinator); ok && coordinator.ReleaseGroup != request.ReleaseGroup {
+		writeAPIError(w, notFoundError("release group"))
 		return
 	}
 	if request.RequestID == "" {
@@ -118,7 +129,7 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	submitted, err := s.ReleaseSubmitter.Submit(r.Context(), request, plan)
 	if err != nil {
-		s.writeServiceError(w, err)
+		s.writeServiceError(w, releaseDependencyError(err))
 		return
 	}
 	if s.Store != nil {
@@ -150,8 +161,18 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, submitted)
 }
 
+func releaseDependencyError(err error) error {
+	if !errors.Is(err, revocations.ErrPlanVersionRevoked) {
+		return err
+	}
+	return &adminv1.APIError{
+		Code: adminv1.ErrorDependencyUnsatisfied, Message: err.Error(), Status: http.StatusUnprocessableEntity,
+	}
+}
+
 func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authorize(w, r, adminv1.PermissionReleaseRead, "", ""); !ok {
+	grant, ok := s.authorize(w, r, adminv1.PermissionReleaseRead, "", "")
+	if !ok {
 		return
 	}
 	reader, ok := s.ReleaseSubmitter.(ReleaseReader)
@@ -162,6 +183,12 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 	currentRelease, err := reader.GetRelease(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeServiceError(w, err)
+		return
+	}
+	if len(grant.ReleaseGroups) != 0 && !grant.ReleaseGroups[currentRelease.ReleaseGroup] {
+		writeAPIError(w, &adminv1.APIError{
+			Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden,
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, currentRelease)
@@ -179,8 +206,8 @@ func (s *Server) compileSelections(
 	input := compiler.Input{
 		ReleaseGroup:     releaseGroup,
 		Revision:         candidateRevision(releaseGroup, baseRevision, selections),
-		StrictEntryAuth:  strictEntryAuth.Load(),
-		HostCapabilities: cloneStrings(s.HostCapabilities),
+		StrictEntryAuth:  s.StrictEntryAuth,
+		HostCapabilities: maps.Clone(s.HostCapabilities),
 	}
 	for _, selection := range selections {
 		namespace := normalizedNamespace(selection.Namespace)
@@ -426,10 +453,4 @@ func defaultReleaseGroup(group string) string {
 		return adminv1.DefaultReleaseGroup
 	}
 	return group
-}
-
-func cloneStrings(input map[string]string) map[string]string {
-	output := make(map[string]string, len(input))
-	maps.Copy(output, input)
-	return output
 }

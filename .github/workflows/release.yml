@@ -6,12 +6,100 @@ on:
       - "v*"
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
-  publish:
+  pre-publish:
+    name: Verify the public release candidate
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: inferbraid
+          POSTGRES_PASSWORD: inferbraid
+          POSTGRES_DB: inferbraid
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U inferbraid -d inferbraid"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      INFERBRAID_TEST_POSTGRES_DSN: postgres://inferbraid:inferbraid@127.0.0.1:5432/inferbraid?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+          cache: true
+
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.13.2
+          install-mode: binary
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Run Dashboard checks and build assets for embedding
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm test
+          npm run lint
+          npm run build
+
+      - name: Run Core and Operator gates
+        run: make ci
+
+      - name: Verify PostgreSQL storage, split deployment, and recovery
+        run: make test-store-pg test-integration-pg test-upgrade-required
+
+      - name: Install pinned API tools
+        env:
+          GOBIN: ${{ runner.temp }}/inferbraid-tools
+        run: |
+          mkdir -p "$GOBIN"
+          go install github.com/bufbuild/buf/cmd/buf@v1.47.2
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+          echo "$GOBIN" >> "$GITHUB_PATH"
+
+      - name: Run schema, generated bindings, and public contract checks
+        run: |
+          tagged_commit="$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
+          exclusions=(--exclude "$GITHUB_REF_NAME")
+          previous_commit=""
+          # Walk from the tagged commit so releases on any merge parent qualify.
+          # Skip other tags for the same tree; an alias is not a compatibility baseline.
+          while previous_tag="$(git describe --tags --match 'v*' "${exclusions[@]}" --abbrev=0 "$tagged_commit" 2>/dev/null)"; do
+            previous_commit="$(git rev-parse --verify "${previous_tag}^{commit}")"
+            if [[ "$previous_commit" != "$tagged_commit" ]]; then break; fi
+            exclusions+=(--exclude "$previous_tag")
+            previous_commit=""
+          done
+          if [[ -n "$previous_commit" ]]; then
+            export BUF_BREAKING_AGAINST=".git#ref=${previous_commit},subdir=api"
+          else
+            echo "No previous reachable release tag; API compatibility comparison has no baseline."
+          fi
+          make check-api test-contract
+          git diff --check
+
+  publish:
+    needs: pre-publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
     env:
       VERSION: ${{ github.ref_name }}
       IMAGE: ghcr.io/${{ github.repository }}/core
@@ -33,16 +121,18 @@ jobs:
 
       - name: Build Dashboard assets for embedding
         working-directory: dashboard
-        run: |
-          npm ci
-          npm test
-          npm run build
+        run: npm ci && npm run build
 
       - name: Build reproducible Core artifacts
         run: make artifacts-core VERSION="$VERSION"
 
       - name: Verify Core artifacts
         run: ./scripts/check-release-artifacts.sh
+
+      - name: Smoke-test the packaged binary before publication
+        env:
+          INFERBRAID_PUBLIC_DRILL_ARTIFACT_DIR: dist
+        run: ./scripts/verify-public-release.sh
 
       - uses: docker/login-action@v3
         with:
@@ -62,7 +152,6 @@ jobs:
           push: true
           tags: |
             ${{ env.IMAGE }}:${{ env.VERSION }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true
 
       - name: Write image digest asset
         env:
@@ -98,52 +187,16 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ github.ref_name }}
-      IMAGE_DIGEST_FILE: dist/core-image-${{ github.ref_name }}.digest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download published assets without a release token
+      - name: Verify anonymous binary download and digest-addressed image in a clean environment
         env:
           GH_TOKEN: ""
-        run: |
-          curl --fail --silent --show-error --location \
-            -o "${VERSION}.digest" \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/core-image-${VERSION}.digest"
-          curl --fail --silent --show-error --location \
-            -o "inferbraid-${VERSION}-linux-amd64" \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/inferbraid-${VERSION}-linux-amd64"
-          curl --fail --silent --show-error --location \
-            -o "inferbraid-${VERSION}-linux-amd64.sha256" \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/inferbraid-${VERSION}-linux-amd64.sha256"
-
-      - name: Verify anonymous download and image pull
-        run: |
-          digest="$(tr -d '\r\n' <"${VERSION}.digest")"
-          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "unexpected digest: $digest" >&2
-            exit 1
-          fi
-          sha256sum -c "inferbraid-${VERSION}-linux-amd64.sha256"
-          chmod 0755 "inferbraid-${VERSION}-linux-amd64"
-          actual="$(./inferbraid-${VERSION}-linux-amd64 version)"
-          if [[ "$actual" != "$VERSION" ]]; then
-            echo "binary version=$actual, want $VERSION" >&2
-            exit 1
-          fi
-          docker pull "ghcr.io/${GITHUB_REPOSITORY}/core@${digest}"
-
-      - name: Clean-environment drill
-        env:
           INFERBRAID_PUBLIC_DRILL_DIR: ${{ runner.temp }}/inferbraid-public-drill
         run: |
-          mkdir -p "$INFERBRAID_PUBLIC_DRILL_DIR"
-          cp "inferbraid-${VERSION}-linux-amd64" \
-            "inferbraid-${VERSION}-linux-amd64.sha256" \
-            "${VERSION}.digest" "$INFERBRAID_PUBLIC_DRILL_DIR/"
-          cp "inferbraid-${VERSION}-linux-amd64.sha256" \
-            "$INFERBRAID_PUBLIC_DRILL_DIR/inferbraid-${VERSION}-linux-amd64.sha256"
-          VERSION="$VERSION" \
-          GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
-          IMAGE_DIGEST="$(tr -d '\r\n' <"${VERSION}.digest")" \
-          INFERBRAID_PUBLIC_DRILL_DIR="$INFERBRAID_PUBLIC_DRILL_DIR" \
-          ./scripts/verify-public-release.sh
+          digest_file="${RUNNER_TEMP}/core-image-${VERSION}.digest"
+          curl -q --fail --silent --show-error --location \
+            -o "$digest_file" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/core-image-${VERSION}.digest"
+          IMAGE_DIGEST="$(tr -d '\r\n' <"$digest_file")" ./scripts/verify-public-release.sh

@@ -46,12 +46,14 @@ InferBraid gives applications a stable model name and lets operators publish cha
 
 A version swap governs new requests. An in-flight request keeps references to the plan and plugin implementations it started with, subject to revocation rules. Rolling back uses a new release; it does not undo revocations. Publish through Admin rather than editing runtime snapshots by hand.
 
+Revocation targets a pinned `namespace/name@version` within a release group. The CP rejects a new candidate that depends on a revoked version; the DP checks its local revocation view before new use. Hard revocation also cancels tracked local work after the DP applies it. CallerKey and discovery updates also use local views with expiry. A stale dependency can block new requests without adding an inference-time RPC to the CP.
+
 ## The inference path
 
 1. A client sends `POST /v1/chat/completions` with an entry-matching Host, a model name, and a caller API key.
 2. The gateway matches the entry, decodes the request, authenticates the caller, and checks model access before scheduling.
 3. **L1** works with eligible pools. Policies can express preferences, remove candidates, or use built-in weighted selection. A plugin cannot add a pool the host did not authorize.
-4. **L2** runs only for a `self_hosted` pool. Filters remove ineligible replicas, scorers contribute to the ranking, and the host validates the result before using it. An `external` pool skips replica scheduling; use one HTTPS endpoint per pool when starting out.
+4. **L2** runs only for a `self_hosted` pool. Filters remove ineligible replicas, scorers contribute to the ranking, and the host validates the result before using it. An `external` pool skips replica scheduling and requires exactly one static HTTPS endpoint. Use distinct pools for L1 failover.
 5. The gateway validates the selected target and sends the request using the pool's upstream credential if configured. It does not send the caller's API key upstream. The gateway does not replay a possibly sent request or retry after committing a response to the client.
 6. The adapter returns JSON or relays SSE. Usage reflects token counts reported by the upstream, including absent or partial reports. Scheduling estimates are not usage or billing records.
 
@@ -73,3 +75,4 @@ Built-in implementations ship with Core. Third-party routing services run as sep
 - Public examples cover static backends, OpenAI Chat JSON/SSE, caller API keys, and an embedded Dashboard on a single Core instance backed by SQLite. They use mock models, so they do not establish compatibility with a specific inference engine, high availability, or a production SLO.
 - The live third-party extension path covers L1 `Match` / `Filter` and L2 `Filter` / `Score` over Protobuf and a local Unix socket. Other external stages and TCP, WASM, or CEL are outside that path. An interface or test fixture alone is not a supported release route.
 - Gateway API integration and Endpoint Picker Extension (EPP) delegation are not part of the current Core release scope.
+- See the [feature matrix and production acceptance scope](features.md) for all implemented, experimental, and planned features.

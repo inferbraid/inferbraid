@@ -247,8 +247,12 @@ type CallerKeySpec struct {
 // CallerKeyWrite creates, updates, or rotates a CallerKey. Secret is optional:
 // when empty on creation (or when Rotate is true), the control plane generates
 // a cryptographically random key and returns it once in CallerKeyWriteResponse.
+// On updates, omitted fields are preserved. Explicit null for allowedModels
+// removes the model restriction; [] denies all models. Use [] for allowedEntries
+// to allow every entry in the namespace, {} to clear attrs, and "" to clear
+// expiresAt or description or to reset subject to the key name.
 type CallerKeyWrite struct {
-	Subject        string            `json:"subject"`
+	Subject        string            `json:"subject,omitempty"`
 	Attrs          map[string]string `json:"attrs,omitempty"`
 	AllowedModels  *[]string         `json:"allowedModels,omitempty"`
 	AllowedEntries []string          `json:"allowedEntries,omitempty"`
@@ -257,6 +261,12 @@ type CallerKeyWrite struct {
 	Description    string            `json:"description,omitempty"`
 	Secret         string            `json:"secret,omitempty"`
 	Rotate         bool              `json:"rotate,omitempty"`
+
+	// Set flags let Go callers distinguish explicit zero values from omission.
+	SubjectSet       bool `json:"-"`
+	AllowedModelsSet bool `json:"-"`
+	ExpiresAtSet     bool `json:"-"`
+	DescriptionSet   bool `json:"-"`
 }
 
 // CallerKeyWriteResponse is returned on PUT /caller-keys/{name}. Secret is only

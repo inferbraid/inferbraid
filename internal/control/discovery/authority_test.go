@@ -393,6 +393,82 @@ func TestObservationLimitsAreBounded(t *testing.T) {
 	}
 }
 
+func TestRefreshIDsAreIndependentAndExpiredClaimsRecover(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clock := &fakeClock{now: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)}
+	authority := openAuthority(t, clock, discovery.Options{
+		MaxPendingRefreshes: 4, MaxInFlightRounds: 1, ClaimTTL: 5 * time.Second, RefreshTTL: time.Minute,
+	})
+	key := discovery.BindingKey{Namespace: "default", PoolUID: "pool-uid", BindingID: "binding"}
+	createBinding(ctx, t, authority, key)
+	writer := handoff(ctx, t, authority, key, 0, "writer")
+	inventory, err := authority.ReplaceInventory(ctx, key, discovery.ReplaceInventoryRequest{
+		WriterID: writer.WriterID, WriterGeneration: writer.Generation, Version: 1, Endpoints: []discovery.Endpoint{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registrations := []discovery.RefreshRegistration{
+		{RefreshID: "refresh-1", ReleaseGroup: "blue", InstanceID: "dp-1", SessionGeneration: "one"},
+		{RefreshID: "refresh-1", ReleaseGroup: "blue", InstanceID: "dp-2", SessionGeneration: "one"},
+		{RefreshID: "refresh-1", ReleaseGroup: "blue", InstanceID: "dp-1", SessionGeneration: "two"},
+		{RefreshID: "refresh-1", ReleaseGroup: "green", InstanceID: "dp-1", SessionGeneration: "one"},
+	}
+	for _, reg := range registrations {
+		if err := authority.RegisterRefresh(ctx, key, reg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(id string) discovery.ObservationRound {
+		t.Helper()
+		round, err := authority.ClaimObservation(ctx, key, discovery.ClaimObservationRequest{
+			ClaimID: id, WriterID: writer.WriterID, WriterGeneration: writer.Generation,
+		})
+		if err != nil || len(round.Refreshes) != len(registrations) {
+			t.Fatalf("round = %+v, error: %v", round, err)
+		}
+		return round
+	}
+	ack := func(id string) error {
+		t.Helper()
+		_, err := authority.AcknowledgeObservation(ctx, key, discovery.ObservationResult{
+			RoundID: id, WriterID: writer.WriterID, WriterGeneration: writer.Generation,
+			InventoryVersion: inventory.Version, InventoryDigest: inventory.Digest,
+		})
+		return err
+	}
+	old := claim("old")
+	clock.now = clock.now.Add(5 * time.Second)
+	if err := ack(old.RoundID); !errors.Is(err, discovery.ErrRoundInvalidated) {
+		t.Fatalf("expired round ack = %v", err)
+	}
+	replacement := claim("replacement")
+	if err := ack(replacement.RoundID); err != nil {
+		t.Fatal(err)
+	}
+	for _, reg := range registrations {
+		acks, err := authority.AcknowledgedForRuntime(ctx, key, reg.ReleaseGroup, reg.InstanceID, reg.SessionGeneration)
+		if err != nil || len(acks) != 1 || len(acks[0].Refreshes) != 1 || acks[0].Refreshes[0] != reg {
+			t.Fatalf("acks for %+v = %+v, error: %v", reg, acks, err)
+		}
+	}
+	clock.now = clock.now.Add(55 * time.Second) // Registrations expired before the replacement round.
+	reg := registrations[0]
+	if err := authority.RegisterRefresh(ctx, key, reg); err != nil {
+		t.Fatal(err)
+	}
+	acks, err := authority.AcknowledgedForRuntime(ctx, key, reg.ReleaseGroup, reg.InstanceID, reg.SessionGeneration)
+	if err != nil || len(acks) != 0 {
+		t.Fatalf("expired acknowledgements = %+v, error: %v", acks, err)
+	}
+	if err := authority.RegisterRefresh(ctx, key, discovery.RefreshRegistration{
+		RefreshID: "refresh-next", ReleaseGroup: reg.ReleaseGroup, InstanceID: reg.InstanceID, SessionGeneration: "reconnected",
+	}); err != nil {
+		t.Fatalf("stale registrations retained capacity: %v", err)
+	}
+}
+
 func TestDiscoveryStateSurvivesStoreReopen(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

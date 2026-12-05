@@ -22,6 +22,7 @@ func TestEntryMatchesAdminDeclaration(t *testing.T) {
 		PathPrefix:   "/v1",
 		MatchMode:    "prefix",
 		Protocol:     adminv1.PluginMount{Active: "openai@v1"},
+		PrimaryAuth:  &adminv1.PluginMount{Active: "api-key@builtin"},
 	}
 	object := &operatorv1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{
@@ -30,7 +31,7 @@ func TestEntryMatchesAdminDeclaration(t *testing.T) {
 			UID:        types.UID("entry-uid"),
 			Generation: 7,
 		},
-		Spec: spec,
+		Spec: operatorv1alpha1.EntrySpec{EntrySpec: spec, AuthMode: operatorv1alpha1.EntryAuthModePublic},
 	}
 
 	got := translate.Entry(object)
@@ -45,7 +46,8 @@ func TestEntryMatchesAdminDeclaration(t *testing.T) {
 				Generation: "7",
 			},
 		},
-		Spec: spec,
+		Spec:     spec,
+		AuthMode: "public",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Entry() mismatch\n got: %#v\nwant: %#v", got, want)

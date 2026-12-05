@@ -285,8 +285,7 @@ func TestEntryAuthModeValidation(t *testing.T) {
 		})
 	}
 
-	admin.SetStrictEntryAuth(true)
-	defer admin.SetStrictEntryAuth(false)
+	server.StrictEntryAuth = true
 	missing := requestJSON(t, handler, http.MethodPut,
 		"/admin/v1/namespaces/default/entries/strict", "test-token", "", entryBody{EntrySpec: authEntrySpec()})
 	if missing.Code != http.StatusBadRequest {

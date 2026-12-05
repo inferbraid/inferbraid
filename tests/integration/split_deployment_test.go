@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,7 +16,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -33,8 +34,13 @@ const (
 	helperEnvironment  = "INFERBRAID_INTEGRATION_HELPER"
 	optionsEnvironment = "INFERBRAID_INTEGRATION_OPTIONS"
 	integrationGroup   = "integration"
-	adminToken         = "test-token"
+	adminToken         = "fixture-split-admin-token"
+	operatorToken      = "fixture-split-operator-token"
+	callerToken        = "fixture-split-caller-key"
 	postgresDSNEnv     = "INFERBRAID_TEST_POSTGRES_DSN"
+	peerURI            = "spiffe://inferbraid.com/"
+	upstreamModelA     = "mock-split-a"
+	upstreamModelB     = "mock-split-b"
 )
 
 func TestInferBraidProcess(t *testing.T) {
@@ -70,7 +76,12 @@ func TestSplitDeploymentMTLSFailoverAndGatePostgres(t *testing.T) {
 // Store driver in runSplitDeploymentMTLSFailoverAndGate.
 func isolatedPostgresDSN(t *testing.T, base string) string {
 	t.Helper()
-	ctx := context.Background()
+	parsed, err := url.Parse(base)
+	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
+		t.Fatal("PostgreSQL integration DSN must be a postgres:// or postgresql:// URL")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	db, err := sql.Open("pgx", base)
 	if err != nil {
 		t.Fatal(err)
@@ -82,18 +93,17 @@ func isolatedPostgresDSN(t *testing.T, base string) string {
 		t.Fatalf("create isolated schema: %v", err)
 	}
 	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 		if _, err := db.ExecContext(ctx, fmt.Sprintf("DROP SCHEMA %q CASCADE", schema)); err != nil {
 			t.Errorf("drop isolated schema: %v", err)
 		}
 	})
 
-	if parsed, err := url.Parse(base); err == nil && parsed.Scheme == "postgres" {
-		query := parsed.Query()
-		query.Set("search_path", schema)
-		parsed.RawQuery = query.Encode()
-		return parsed.String()
-	}
-	return strings.TrimRight(base, " ") + " search_path=" + schema
+	query := parsed.Query()
+	query.Set("search_path", schema)
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }
 
 func runSplitDeploymentMTLSFailoverAndGate(
@@ -101,145 +111,164 @@ func runSplitDeploymentMTLSFailoverAndGate(
 ) {
 	t.Helper()
 	certificates := testutil.NewTestCertificates(t)
-	wrappingKeyPath := filepath.Join(t.TempDir(), "wrapping.key")
-	if err := os.WriteFile(wrappingKeyPath, bytes.Repeat([]byte{0x42}, 32), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
+	wrappingKeyPath := writeFixture(t, dir, "wrapping.key", bytes.Repeat([]byte{0x42}, 32))
+	adminTokenPath := writeFixture(t, dir, "admin.token", []byte(adminToken))
+	operatorTokenPath := writeFixture(t, dir, "operator.token", []byte(operatorToken))
 
 	mock := mockopenai.New(mockopenai.WithInstanceID("split-mock"))
 	mockURL := startMock(t, mock)
 
-	cp1Admin, cp1Control := reserveAddress(t), reserveAddress(t)
-	cp2Admin, cp2Control := reserveAddress(t), reserveAddress(t)
-	dp1Data, dp2Data, crossData := reserveAddress(t), reserveAddress(t), reserveAddress(t)
-	cp1 := startProcess(t, app.ServeOptions{
-		Mode: "cp", ServiceID: "cp-1",
-		StoreDSN:    storeDSN,
-		AdminListen: cp1Admin, ControlListen: cp1Control,
-		ReleaseGroup:    integrationGroup,
-		TLSCertFile:     certificates.ServerCertPath,
-		TLSKeyFile:      certificates.ServerKeyPath,
-		TLSCAFile:       certificates.CAPath,
-		WrappingKeyFile: wrappingKeyPath,
-		ReadTimeout:     5 * time.Second, WriteTimeout: 5 * time.Second,
-	})
-	adminClient := mtlsClient(certificates.ClientTLSConfig())
-	cp1AdminURL := "https://" + cp1Admin
-	cp2AdminURL := "https://" + cp2Admin
-	waitProcessStatus(t, adminClient, cp1AdminURL+"/healthz", cp1)
+	cpOptions := app.ServeOptions{
+		Mode: "cp", Production: true, StoreDSN: storeDSN, ReleaseGroup: integrationGroup,
+		TLSCertFile: certificates.ServerCertPath, TLSKeyFile: certificates.ServerKeyPath, TLSCAFile: certificates.CAPath,
+		WrappingKeyFile: wrappingKeyPath, AdminTokenFile: adminTokenPath, OperatorTokenFile: operatorTokenPath,
+		ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
+	}
+	adminTLS := certificates.ClientTLSConfigWithURIs(t, peerURI+"admin")
+	adminClient := mtlsClient(adminTLS)
+	probeClient := mtlsClient(certificates.ClientTLSConfigWithURIs(t, peerURI+"probe"))
+	cp1, cp1AdminURL, cp1ControlURL := startControlProcess(t, cpOptions, "cp-1")
+	waitProcessStatus(t, probeClient, cp1AdminURL+"/readyz", cp1, http.StatusOK)
+	waitProcessStatus(t, probeClient, cp1ControlURL+"/healthz", cp1, http.StatusOK)
+	cp2, cp2AdminURL, cp2ControlURL := startControlProcess(t, cpOptions, "cp-2")
+	waitProcessStatus(t, probeClient, cp2AdminURL+"/readyz", cp2, http.StatusOK)
+	waitProcessStatus(t, probeClient, cp2ControlURL+"/healthz", cp2, http.StatusOK)
 	assertStoreDriver(t, adminClient, cp1AdminURL, wantStore)
-	cp2 := startProcess(t, app.ServeOptions{
-		Mode: "cp", ServiceID: "cp-2",
-		StoreDSN:    storeDSN,
-		AdminListen: cp2Admin, ControlListen: cp2Control,
-		ReleaseGroup:    integrationGroup,
-		TLSCertFile:     certificates.ServerCertPath,
-		TLSKeyFile:      certificates.ServerKeyPath,
-		TLSCAFile:       certificates.CAPath,
-		WrappingKeyFile: wrappingKeyPath,
-		ReadTimeout:     5 * time.Second, WriteTimeout: 5 * time.Second,
-	})
-	t.Cleanup(func() {
-		stopProcess(t, cp1)
-		stopProcess(t, cp2)
-	})
+	assertStoreDriver(t, adminClient, cp2AdminURL, wantStore)
+	assertManagementRoles(t, certificates, adminClient, probeClient, cp1AdminURL, cp1ControlURL)
 
-	waitProcessStatus(t, adminClient, cp2AdminURL+"/healthz", cp2)
-
-	controlURLs := "https://" + cp1Control + ",https://" + cp2Control
-	dp1 := startProcess(t, dataPlaneOptions(
-		"dp-1", integrationGroup, dp1Data, controlURLs, certificates,
-	))
-	cross := startProcess(t, dataPlaneOptions(
-		"dp-cross", "other-group", crossData, controlURLs, certificates,
-	))
-	t.Cleanup(func() {
-		stopProcess(t, dp1)
-		stopProcess(t, cross)
-	})
-	waitProcessStatus(t, http.DefaultClient, "http://"+dp1Data+"/healthz", dp1)
-	waitProcessStatus(t, http.DefaultClient, "http://"+crossData+"/healthz", cross)
+	controlURLs := cp1ControlURL + "," + cp2ControlURL
+	dp1Options := dataPlaneOptions(t, "dp-1", integrationGroup, controlURLs, certificates)
+	dp2Options := dataPlaneOptions(t, "dp-2", integrationGroup, controlURLs, certificates)
+	crossOptions := dataPlaneOptions(t, "dp-cross", "other-group", controlURLs, certificates)
+	dp1, dp1URL := startDataProcess(t, dp1Options)
+	cross, crossURL := startDataProcess(t, crossOptions)
+	dataClient := &http.Client{Timeout: 5 * time.Second}
 	// Liveness is not readiness: without an applied plan and admission, /readyz
-	// must remain unavailable.
-	requireNotReady(t, "http://"+dp1Data+"/readyz")
-	requireNotReady(t, "http://"+crossData+"/readyz")
+	// must remain unavailable. Wait for that endpoint first: the mock also
+	// serves /healthz, but it does not serve the DP readiness endpoint.
+	waitProcessStatus(t, dataClient, dp1URL+"/readyz", dp1, http.StatusServiceUnavailable)
+	waitProcessStatus(t, dataClient, crossURL+"/readyz", cross, http.StatusServiceUnavailable)
+	assertHTTPStatus(t, dataClient, dp1URL+"/healthz", "", http.StatusOK)
+	assertHTTPStatus(t, dataClient, crossURL+"/healthz", "", http.StatusOK)
 
-	openStalledSession(t, adminClient, "https://"+cp1Control, "dp-2")
+	dp2Client := mtlsClient(certificates.ClientTLSConfigWithURIs(t, dpPeerURI(integrationGroup, "dp-2")))
+	stalledGeneration := openStalledSession(t, dp2Client, cp1ControlURL, "dp-2")
 	revisions := putDeclarations(t, adminClient, cp1AdminURL, mockURL)
-	releaseA := publish(
-		t, adminClient, cp1AdminURL, "release-a", "", revisions,
-	)
-	waitControlStatus(t, adminClient, cp1AdminURL, func(status controlStatus) bool {
+	releaseA := publish(t, adminClient, cp1AdminURL, "release-a", "", revisions)
+	waitControlStatus(t, adminClient, cp1AdminURL, "release A committed but stalled DP has not applied", func(status controlStatus) bool {
 		return status.CommittedRevision == releaseA.CandidateRevision &&
 			!status.Converged &&
-			memberRevision(status, "dp-1") == releaseA.CandidateRevision &&
-			memberRevision(status, "dp-2") == ""
+			status.member("dp-1").admitted(releaseA.CandidateRevision) &&
+			status.member("dp-2").SessionGeneration == stalledGeneration &&
+			status.member("dp-2").AppliedRevision == ""
 	})
 
-	dp2 := startProcess(t, dataPlaneOptions(
-		"dp-2", integrationGroup, dp2Data, controlURLs, certificates,
-	))
-	t.Cleanup(func() { stopProcess(t, dp2) })
-	waitStatus(t, http.DefaultClient, "http://"+dp2Data+"/healthz")
-	waitControlStatus(t, adminClient, cp1AdminURL, func(status controlStatus) bool {
-		return status.CommittedRevision == releaseA.CandidateRevision &&
-			status.Converged &&
-			memberRevision(status, "dp-1") == releaseA.CandidateRevision &&
-			memberRevision(status, "dp-2") == releaseA.CandidateRevision &&
-			!slices.ContainsFunc(status.DataPlanes, func(member memberStatus) bool {
-				return member.InstanceID == "dp-cross"
-			})
+	dp2, dp2URL := startDataProcess(t, dp2Options)
+	aStatus := waitControlStatus(t, adminClient, cp1AdminURL, "both DPs admitted release A", func(status controlStatus) bool {
+		return status.admitted(releaseA.CandidateRevision) &&
+			status.member("dp-2").SessionGeneration != stalledGeneration
 	})
+	waitProcessStatus(t, dataClient, dp1URL+"/readyz", dp1, http.StatusOK)
+	waitProcessStatus(t, dataClient, dp2URL+"/readyz", dp2, http.StatusOK)
 
-	assertCredentialReject(t, adminClient, "https://"+cp1Control)
+	dp1Client := mtlsClient(certificates.ClientTLSConfigWithURIs(t, dpPeerURI(integrationGroup, "dp-1")))
+	assertHTTPStatus(t, dp1Client, cp1AdminURL+"/admin/v1/status", adminToken, http.StatusForbidden)
+	assertCredentialReject(t, dp1Client, cp1ControlURL)
 	assertDiagnostics(t, adminClient, cp1AdminURL)
-	assertInference(t, "http://"+dp1Data, mock)
+	assertInference(t, dataClient, dp1URL, mock, "", "")
+	assertInference(t, dataClient, dp1URL, mock, callerToken, upstreamModelA)
 
 	stopProcess(t, dp2)
-	revisions.Route = updateRoute(t, adminClient, cp1AdminURL, revisions.Route)
-	releaseB := publish(
-		t,
-		adminClient,
-		cp1AdminURL,
-		"release-b",
-		releaseA.CandidateRevision,
-		revisions,
-	)
-	waitControlStatus(t, adminClient, cp1AdminURL, func(status controlStatus) bool {
-		return status.CommittedRevision == releaseA.CandidateRevision &&
+	revisions.Pool = putDeclaration(t, adminClient, cp1AdminURL+"/admin/v1/namespaces/default/pools/pool-a",
+		revisions.Pool, poolDeclaration(mockURL, upstreamModelB))
+	releaseB := publish(t, adminClient, cp1AdminURL, "release-b", releaseA.CandidateRevision, revisions)
+	if releaseB.CandidateRevision == releaseA.CandidateRevision {
+		t.Fatal("release B must change the plan revision")
+	}
+	waitAdminJSON(t, adminClient, cp2AdminURL+"/admin/v1/releases/"+url.PathEscape(releaseB.ID),
+		"CP2 sees DP1 prepared and the offline DP2 still blocking the release", func(record adminv1.Release) bool {
+			var dp1Prepared, dp2Waiting bool
+			for _, member := range record.Members {
+				switch member.InstanceID {
+				case "dp-1":
+					dp1Prepared = member.Prepared && member.SessionGeneration == aStatus.member("dp-1").SessionGeneration
+				case "dp-2":
+					dp2Waiting = !member.Prepared && member.SessionGeneration == aStatus.member("dp-2").SessionGeneration
+				}
+			}
+			return record.State == "Warming" && dp1Prepared && dp2Waiting
+		})
+	waitControlStatus(t, adminClient, cp2AdminURL, "CP2 sees the shared pending release while DP2 is down", func(status controlStatus) bool {
+		return status.ServiceIdentity == "cp-2" && status.CommittedRevision == releaseA.CandidateRevision &&
 			status.Candidate != nil &&
-			status.Candidate.ReleaseID == releaseB.ID
+			status.Candidate.ReleaseID == releaseB.ID &&
+			status.member("dp-2").SessionGeneration == aStatus.member("dp-2").SessionGeneration
 	})
+	assertInference(t, dataClient, dp1URL, mock, callerToken, upstreamModelA)
 
 	stopProcess(t, cp1)
-	dp2 = startProcess(t, dataPlaneOptions(
-		"dp-2", integrationGroup, dp2Data, controlURLs, certificates,
-	))
-	waitControlStatus(t, adminClient, cp2AdminURL, func(status controlStatus) bool {
-		return status.CommittedRevision == releaseB.CandidateRevision &&
-			status.Converged &&
-			memberRevision(status, "dp-1") == releaseB.CandidateRevision &&
-			memberRevision(status, "dp-2") == releaseB.CandidateRevision
+	dp2, dp2URL = startDataProcess(t, dp2Options)
+	bStatus := waitControlStatus(t, adminClient, cp2AdminURL, "both DPs renew their sessions and are admitted after failover", func(status controlStatus) bool {
+		return status.admitted(releaseB.CandidateRevision) && status.sessionsChangedSince(aStatus)
 	})
+	waitProcessStatus(t, dataClient, dp1URL+"/readyz", dp1, http.StatusOK)
+	waitProcessStatus(t, dataClient, dp2URL+"/readyz", dp2, http.StatusOK)
+	assertInference(t, dataClient, dp1URL, mock, callerToken, upstreamModelB)
+	assertInference(t, dataClient, dp2URL, mock, callerToken, upstreamModelB)
 
+	// Replace the CA without a trust overlap. The running DPs must become
+	// unready with their old leaves and rejoin using new leaves with the same SANs.
 	rotated := testutil.NewTestCertificates(t)
-	rotateCertificates(t, certificates, rotated)
-	rotatedAdminClient := mtlsClient(rotated.ClientTLSConfig())
-	waitControlStatus(t, rotatedAdminClient, cp2AdminURL, func(status controlStatus) bool {
-		return status.Converged &&
-			status.CommittedRevision == releaseB.CandidateRevision
+	replaceFixture(t, certificates.ServerCertPath, rotated.ServerCertPath)
+	replaceFixture(t, certificates.ServerKeyPath, rotated.ServerKeyPath)
+	replaceFixture(t, certificates.CAPath, rotated.CAPath)
+	rotatedProbe := mtlsClient(rotated.ClientTLSConfigWithURIs(t, peerURI+"probe"))
+	waitProcessStatus(t, rotatedProbe, cp2ControlURL+"/healthz", cp2, http.StatusOK)
+	waitProcessStatus(t, rotatedProbe, cp2AdminURL+"/readyz", cp2, http.StatusOK)
+	assertTLSRejected(t, adminClient, cp2AdminURL+"/readyz", true) // Old roots reject the new server.
+	oldLeafNewRoots := adminTLS.Clone()
+	oldLeafNewRoots.RootCAs = rotated.CAPool
+	assertTLSRejected(t, mtlsClient(oldLeafNewRoots), cp2AdminURL+"/readyz", false) // New server rejects the old leaf.
+	waitProcessStatus(t, dataClient, dp1URL+"/readyz", dp1, http.StatusServiceUnavailable)
+	waitProcessStatus(t, dataClient, dp2URL+"/readyz", dp2, http.StatusServiceUnavailable)
+	for _, options := range []app.ServeOptions{dp1Options, dp2Options, crossOptions} {
+		cert, key := rotated.ClientFilesWithURI(t, dpPeerURI(options.ReleaseGroup, options.ServiceID))
+		replaceFixture(t, options.TLSCertFile, cert)
+		replaceFixture(t, options.TLSKeyFile, key)
+	}
+	rotatedAdmin := mtlsClient(rotated.ClientTLSConfigWithURIs(t, peerURI+"admin"))
+	waitControlStatus(t, rotatedAdmin, cp2AdminURL, "both live DPs rejoin after the CA and leaf rotation", func(status controlStatus) bool {
+		return status.admitted(releaseB.CandidateRevision) && status.sessionsChangedSince(bStatus)
 	})
-	waitReady(t, "http://"+dp1Data+"/readyz")
-	waitReady(t, "http://"+dp2Data+"/readyz")
+	waitProcessStatus(t, dataClient, dp1URL+"/readyz", dp1, http.StatusOK)
+	waitProcessStatus(t, dataClient, dp2URL+"/readyz", dp2, http.StatusOK)
+	assertHTTPStatus(t, dataClient, crossURL+"/readyz", "", http.StatusServiceUnavailable)
+	assertInference(t, dataClient, dp1URL, mock, callerToken, upstreamModelB)
+	assertInference(t, dataClient, dp2URL, mock, callerToken, upstreamModelB)
 }
 
 type processHandle struct {
 	process *testutil.ControlledProcess
 	output  *bytes.Buffer
-	stopped bool
 }
 
-func startProcess(t *testing.T, options app.ServeOptions) *processHandle {
+func startControlProcess(t *testing.T, options app.ServeOptions, id string) (handle *processHandle, adminURL, controlURL string) {
+	t.Helper()
+	admin, control := reserveAddress(t), reserveAddress(t)
+	options.ServiceID, options.AdminListen, options.ControlListen = id, admin.Addr().String(), control.Addr().String()
+	return startProcess(t, options, admin, control), "https://" + options.AdminListen, "https://" + options.ControlListen
+}
+
+func startDataProcess(t *testing.T, options app.ServeOptions) (handle *processHandle, dataURL string) {
+	t.Helper()
+	data := reserveAddress(t)
+	options.Listen = data.Addr().String()
+	return startProcess(t, options, data), "http://" + options.Listen
+}
+
+func startProcess(t *testing.T, options app.ServeOptions, reservations ...net.Listener) *processHandle {
 	t.Helper()
 	payload, err := json.Marshal(options)
 	if err != nil {
@@ -262,6 +291,13 @@ func startProcess(t *testing.T, options app.ServeOptions) *processHandle {
 		optionsEnvironment+"="+string(payload),
 	))
 	process.SetOutput(output, output)
+	// Keep the kernel-assigned addresses reserved until just before the child
+	// binds. In particular, do not reserve DP2's address before release A.
+	for _, reservation := range reservations {
+		if err := reservation.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := process.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -270,29 +306,33 @@ func startProcess(t *testing.T, options app.ServeOptions) *processHandle {
 
 func stopProcess(t *testing.T, handle *processHandle) {
 	t.Helper()
-	if handle == nil || handle.stopped {
-		return
-	}
-	handle.stopped = true
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := handle.process.Stop(ctx); err != nil {
 		t.Fatalf("stop process: %v output=%s", err, handle.output.String())
 	}
+	if exit := <-handle.process.Exited(); exit.Err != nil {
+		t.Fatalf("process exited with code %d: %v output=%s", exit.Code, exit.Err, handle.output.String())
+	}
 }
 
+func dpPeerURI(group, id string) string { return peerURI + "dp/" + group + "/" + id }
+
 func dataPlaneOptions(
-	id, group, listen, controlURLs string,
+	t *testing.T,
+	id, group, controlURLs string,
 	certificates *testutil.TestCertificates,
 ) app.ServeOptions {
+	t.Helper()
+	certPath, keyPath := certificates.ClientFilesWithURI(t, dpPeerURI(group, id))
 	return app.ServeOptions{
-		Mode: "dp", ServiceID: id,
-		Listen: listen, ControlURL: controlURLs, ReleaseGroup: group,
-		TLSCertFile: certificates.ClientCertPath,
-		TLSKeyFile:  certificates.ClientKeyPath,
+		Mode: "dp", Production: true, ServiceID: id,
+		ControlURL: controlURLs, ReleaseGroup: group,
+		TLSCertFile: certPath,
+		TLSKeyFile:  keyPath,
 		TLSCAFile:   certificates.CAPath,
 		ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
-		AllowLoopback: true,
+		AllowLoopback: true, // Only for the test-owned mock model listener.
 	}
 }
 
@@ -317,24 +357,16 @@ func putDeclarations(
 			Listener:     "data", Host: "chat.example.test", PathPrefix: "/",
 			MatchMode: "by_model",
 			Protocol:  adminv1.PluginMount{Active: "openai-chat@builtin"},
+			PrimaryAuth: &adminv1.PluginMount{
+				Active: "api-key@builtin",
+				Config: json.RawMessage(fmt.Sprintf(`{"callerKeys":[{"secret":%q,"subject":"split-caller"}]}`, callerToken)),
+			},
 		},
-		AuthMode: "trusted",
+		AuthMode: "public",
 	}
 	route := adminv1.ModelRouteSpec{
 		Model: "mock-gpt", OperationID: "openai.chat",
 		Targets: []adminv1.RouteTarget{{Pool: "pool-a", Weight: 100}},
-	}
-	pool := adminv1.BackendPoolSpec{
-		Kind:          "self_hosted",
-		Protocol:      adminv1.PluginMount{Active: "openai-chat@builtin"},
-		UpstreamModel: "mock-split", UpstreamAuth: "none",
-		Capabilities: map[string]string{
-			"operation": "openai.chat",
-			"streaming": "true",
-		},
-		StaticEndpoints: []adminv1.Endpoint{{
-			ID: "mock", Generation: "1", Address: upstream, Selectable: true,
-		}},
 	}
 	return declarationRevisions{
 		Entry: putDeclaration(
@@ -344,28 +376,24 @@ func putDeclarations(
 			t, client, adminURL+"/admin/v1/namespaces/default/entries/chat/routes/mock-gpt", "", route,
 		),
 		Pool: putDeclaration(
-			t, client, adminURL+"/admin/v1/namespaces/default/pools/pool-a", "", pool,
+			t, client, adminURL+"/admin/v1/namespaces/default/pools/pool-a", "", poolDeclaration(upstream, upstreamModelA),
 		),
 	}
 }
 
-func updateRoute(
-	t *testing.T,
-	client *http.Client,
-	adminURL, current string,
-) string {
-	t.Helper()
-	route := adminv1.ModelRouteSpec{
-		Model: "mock-gpt", OperationID: "openai.chat",
-		Targets: []adminv1.RouteTarget{{Pool: "pool-a", Weight: 100}},
+func poolDeclaration(upstream, model string) adminv1.BackendPoolSpec {
+	return adminv1.BackendPoolSpec{
+		Kind:          "self_hosted",
+		Protocol:      adminv1.PluginMount{Active: "openai-chat@builtin"},
+		UpstreamModel: model, UpstreamAuth: "none",
+		Capabilities: map[string]string{
+			"operation": "openai.chat",
+			"streaming": "true",
+		},
+		StaticEndpoints: []adminv1.Endpoint{{
+			ID: "mock", Generation: "1", Address: upstream, Selectable: true,
+		}},
 	}
-	return putDeclaration(
-		t,
-		client,
-		adminURL+"/admin/v1/namespaces/default/entries/chat/routes/mock-gpt",
-		current,
-		route,
-	)
 }
 
 func putDeclaration(
@@ -465,71 +493,94 @@ func adminRequest(
 }
 
 type controlStatus struct {
-	Candidate *struct {
+	ServiceIdentity string `json:"serviceIdentity"`
+	Candidate       *struct {
 		ReleaseID string `json:"releaseId"`
 	} `json:"candidate"`
 	CommittedRevision string         `json:"committedRevision"`
 	Converged         bool           `json:"converged"`
 	DataPlanes        []memberStatus `json:"dataPlanes"`
-	Releases          map[string]struct {
-		Status        string `json:"status"`
-		FailureReason string `json:"failureReason"`
-	} `json:"releases"`
 }
 
 type memberStatus struct {
-	InstanceID      string `json:"instanceId"`
-	AppliedRevision string `json:"appliedRevision"`
-	State           string `json:"state"`
+	InstanceID          string `json:"instanceId"`
+	SessionGeneration   string `json:"sessionGeneration"`
+	AppliedRevision     string `json:"appliedRevision"`
+	AdmissionGeneration string `json:"admissionGeneration"`
+	AdmissionRevision   string `json:"admissionRevision"`
+	State               string `json:"state"`
+}
+
+func (member memberStatus) admitted(revision string) bool {
+	return member.SessionGeneration != "" && member.AdmissionGeneration != "" &&
+		member.State == "Ready" && member.AppliedRevision == revision && member.AdmissionRevision == revision
+}
+
+func (status controlStatus) admitted(revision string) bool {
+	return status.CommittedRevision == revision && status.Converged && len(status.DataPlanes) == 2 &&
+		status.member("dp-1").admitted(revision) && status.member("dp-2").admitted(revision)
+}
+
+func (status controlStatus) sessionsChangedSince(previous controlStatus) bool {
+	return status.member("dp-1").SessionGeneration != previous.member("dp-1").SessionGeneration &&
+		status.member("dp-2").SessionGeneration != previous.member("dp-2").SessionGeneration
+}
+
+func (status controlStatus) member(instanceID string) memberStatus {
+	for _, member := range status.DataPlanes {
+		if member.InstanceID == instanceID {
+			return member
+		}
+	}
+	return memberStatus{}
 }
 
 func waitControlStatus(
 	t *testing.T,
 	client *http.Client,
-	adminURL string,
+	adminURL, description string,
 	accept func(controlStatus) bool,
-) {
+) controlStatus {
+	t.Helper()
+	return waitAdminJSON(t, client, adminURL+"/admin/v1/status", description, accept)
+}
+
+func waitAdminJSON[T any](t *testing.T, client *http.Client, target, description string, accept func(T) bool) T {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
-	var latest controlStatus
 	var latestBody []byte
+	var latestErr error
 	for time.Now().Before(deadline) {
-		request, _ := http.NewRequestWithContext(
-			context.Background(),
-			http.MethodGet,
-			adminURL+"/admin/v1/status",
-			nil,
-		)
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		request.Header.Set("Authorization", "Bearer "+adminToken)
-		response, err := client.Do(request)
+		response, err := client.Do(request) //nolint:gosec // Target is a test-owned loopback URL.
+		latestErr = err
 		if err == nil {
+			var status T
 			latestBody, _ = io.ReadAll(response.Body)
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK &&
-				json.Unmarshal(latestBody, &latest) == nil &&
-				accept(latest) {
-				return
+				json.Unmarshal(latestBody, &status) == nil &&
+				accept(status) {
+				t.Log(description)
+				return status
 			}
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatalf("control status did not converge: %+v body=%s", latest, latestBody)
-}
-
-func memberRevision(status controlStatus, instanceID string) string {
-	for _, member := range status.DataPlanes {
-		if member.InstanceID == instanceID {
-			return member.AppliedRevision
-		}
-	}
-	return ""
+	var zero T
+	t.Fatalf("%s: state not reached: request error=%v body=%s", description, latestErr, latestBody)
+	return zero
 }
 
 func openStalledSession(
 	t *testing.T,
 	client *http.Client,
 	controlURL, instanceID string,
-) {
+) string {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{
 		"messages": []syncv1.ControlMessage{{Hello: &syncv1.Hello{
@@ -565,6 +616,19 @@ func openStalledSession(
 		body, _ := io.ReadAll(response.Body)
 		t.Fatalf("stalled hello returned %d: %s", response.StatusCode, body)
 	}
+	var result struct {
+		Messages []syncv1.ControlMessage `json:"messages"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range result.Messages {
+		if message.HelloAck != nil && message.HelloAck.SessionGeneration != "" {
+			return message.HelloAck.SessionGeneration
+		}
+	}
+	t.Fatal("stalled DP did not receive a session generation")
+	return ""
 }
 
 func assertCredentialReject(
@@ -576,47 +640,103 @@ func assertCredentialReject(
 	payload, _ := json.Marshal(syncv1.GetVersionsRequest{
 		PlanIdentity:       "unallocated",
 		CredentialVersions: []string{"default/missing@v1"},
-		SessionGeneration:  "replayed",
+		SessionGeneration:  "unbound",
 	})
-	request, _ := http.NewRequestWithContext(
-		context.Background(),
-		http.MethodPost,
-		controlURL+"/internal/credential-delivery/v1/get-versions",
-		bytes.NewReader(payload),
-	)
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-InferBraid-Service-ID", "dp-1")
-	request.Header.Set("X-InferBraid-Release-Group", integrationGroup)
-	request.Header.Set("X-InferBraid-Connection-ID", "replayed")
-	response, err := client.Do(request)
+	for _, tt := range []struct{ id, group, reason string }{
+		{"dp-1", integrationGroup, "credential_identity_denied"},
+		{"dp-2", integrationGroup, "runtime_identity_denied"},
+		{"dp-1", "other-group", "runtime_identity_denied"},
+	} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+			controlURL+"/internal/credential-delivery/v1/get-versions", bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-InferBraid-Service-ID", tt.id)
+		request.Header.Set("X-InferBraid-Release-Group", tt.group)
+		request.Header.Set("X-InferBraid-Connection-ID", "unbound")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			Error string `json:"error"`
+		}
+		err = json.NewDecoder(response.Body).Decode(&result)
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusForbidden || err != nil || result.Error != tt.reason {
+			t.Fatalf("credential delivery with claims %s/%s: status=%d reason=%q decode=%v; want 403 %s",
+				tt.group, tt.id, response.StatusCode, result.Error, err, tt.reason)
+		}
+	}
+}
+
+func assertManagementRoles(
+	t *testing.T,
+	certificates *testutil.TestCertificates,
+	adminClient, probeClient *http.Client,
+	adminURL, controlURL string,
+) {
+	t.Helper()
+	operator := mtlsClient(certificates.ClientTLSConfigWithURIs(t, peerURI+"operator"))
+	legacy := mtlsClient(certificates.ClientTLSConfig())
+	noCert := certificates.ClientTLSConfig()
+	noCert.Certificates = nil
+	assertTLSRejected(t, mtlsClient(noCert), adminURL+"/readyz", false)
+	statusURL := adminURL + "/admin/v1/status"
+	assertHTTPStatus(t, operator, statusURL, operatorToken, http.StatusOK)
+	assertHTTPStatus(t, operator, statusURL, adminToken, http.StatusForbidden)
+	assertHTTPStatus(t, operator, adminURL+"/admin/v1/diagnostics", operatorToken, http.StatusForbidden)
+	assertHTTPStatus(t, adminClient, statusURL, operatorToken, http.StatusForbidden)
+	assertHTTPStatus(t, probeClient, statusURL, adminToken, http.StatusForbidden)
+	assertHTTPStatus(t, legacy, statusURL, adminToken, http.StatusForbidden)
+	assertHTTPStatus(t, adminClient, controlURL+"/healthz", "", http.StatusForbidden)
+}
+
+func assertHTTPStatus(t *testing.T, client *http.Client, target, token string, want int) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := client.Do(request) //nolint:gosec // Target is a test-owned loopback URL.
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusForbidden {
-		t.Fatalf("credential replay status = %d, want 403", response.StatusCode)
+	if response.StatusCode != want {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("%s returned %d, want %d: %s", target, response.StatusCode, want, body)
+	}
+}
+
+func assertTLSRejected(t *testing.T, client *http.Client, target string, rejectServerCert bool) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request) //nolint:gosec // Target is a test-owned loopback URL.
+	if err == nil {
+		_ = response.Body.Close()
+		t.Fatalf("%s reached HTTP (status %d), want TLS rejection", target, response.StatusCode)
+	}
+	if rejectServerCert {
+		if _, ok := errors.AsType[x509.UnknownAuthorityError](err); !ok {
+			t.Fatalf("%s: want an untrusted server certificate error, got %v", target, err)
+		}
+	} else if alert, ok := errors.AsType[*net.OpError](err); !ok || alert.Op != "remote error" {
+		t.Fatalf("%s: want a TLS alert from the server, got %v", target, err)
 	}
 }
 
 func assertDiagnostics(t *testing.T, client *http.Client, adminURL string) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(
-		context.Background(),
-		http.MethodGet,
-		adminURL+"/admin/v1/diagnostics",
-		nil,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unauthorized, err := client.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = unauthorized.Body.Close()
-	if unauthorized.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("unauthorized diagnostics status = %d", unauthorized.StatusCode)
-	}
+	assertHTTPStatus(t, client, adminURL+"/admin/v1/diagnostics", "", http.StatusUnauthorized)
 	response := adminRequest(
 		t, client, http.MethodGet, adminURL+"/admin/v1/diagnostics", "", nil,
 	)
@@ -629,56 +749,72 @@ func assertDiagnostics(t *testing.T, client *http.Client, adminURL string) {
 		t.Fatalf("diagnostics status=%d bytes=%d", response.StatusCode, len(body))
 	}
 	normalized := strings.ToLower(string(body))
-	for _, forbidden := range []string{"authorization:", "configured-e2e-key", "ciphertext"} {
+	for _, forbidden := range []string{"authorization:", adminToken, operatorToken, callerToken, "ciphertext"} {
 		if strings.Contains(normalized, strings.ToLower(forbidden)) {
 			t.Fatalf("diagnostics exposed sensitive content %q", forbidden)
 		}
 	}
 }
 
-func assertInference(t *testing.T, dataURL string, mock *mockopenai.Server) {
+// An empty model expects caller rejection, with no request reaching the mock.
+func assertInference(t *testing.T, client *http.Client, dataURL string, mock *mockopenai.Server, token, wantModel string) {
 	t.Helper()
 	before := mock.ChatRequests.Load()
 	payload := []byte(`{"model":"mock-gpt","messages":[{"role":"user","content":"hello"}]}`)
 	request, _ := http.NewRequestWithContext(
-		context.Background(),
+		t.Context(),
 		http.MethodPost,
 		dataURL+"/v1/chat/completions",
 		bytes.NewReader(payload),
 	)
 	request.Host = "chat.example.test"
 	request.Header.Set("Content-Type", "application/json")
-	response, err := http.DefaultClient.Do(request)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
 	body, _ := io.ReadAll(response.Body)
+	if wantModel == "" {
+		if response.StatusCode != http.StatusUnauthorized || mock.ChatRequests.Load() != before {
+			t.Fatalf("unauthorized inference status=%d body=%s calls=%d, want 401 and zero extra calls",
+				response.StatusCode, body, mock.ChatRequests.Load())
+		}
+		return
+	}
 	if response.StatusCode != http.StatusOK || mock.ChatRequests.Load() != before+1 {
 		t.Fatalf("inference status=%d body=%s calls=%d", response.StatusCode, body, mock.ChatRequests.Load())
 	}
+	requests := mock.Requests()
+	if len(requests) == 0 || requests[len(requests)-1].Model != wantModel ||
+		requests[len(requests)-1].Header.Get("Authorization") != "" {
+		t.Fatalf("mock did not receive model %q without caller authorization: requests=%+v", wantModel, requests)
+	}
 }
 
-func rotateCertificates(
-	t *testing.T,
-	paths, rotated *testutil.TestCertificates,
-) {
+func writeFixture(t *testing.T, dir, filename string, data []byte) string {
 	t.Helper()
-	for destination, source := range map[string]string{
-		paths.CAPath:         rotated.CAPath,
-		paths.ServerCertPath: rotated.ServerCertPath,
-		paths.ServerKeyPath:  rotated.ServerKeyPath,
-		paths.ClientCertPath: rotated.ClientCertPath,
-		paths.ClientKeyPath:  rotated.ClientKeyPath,
-	} {
-		payload, err := os.ReadFile(source)
-		if err != nil {
-			t.Fatal(err)
-		}
-		//nolint:gosec // Both paths come from trusted temporary test fixtures.
-		if err := os.WriteFile(destination, payload, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	path := filepath.Join(dir, filename)
+	//nolint:gosec // All fixture paths are constructed in test-owned temporary directories.
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func replaceFixture(t *testing.T, destination, source string) {
+	t.Helper()
+	payload, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each read sees a complete file while the live processes reload TLS.
+	replacement := writeFixture(t, filepath.Dir(destination), filepath.Base(destination)+".next", payload)
+	if err := os.Rename(replacement, destination); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -718,107 +854,57 @@ func assertStoreDriver(
 	}
 }
 
-func requireNotReady(t *testing.T, target string) {
-	t.Helper()
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.DefaultClient.Do(request) //nolint:gosec // Target is a test-owned loopback URL.
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("%s status = %d, want 503 (no applied/admitted plan)", target, response.StatusCode)
-	}
-}
-
-func waitStatus(t *testing.T, client *http.Client, target string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		request, err := http.NewRequestWithContext(
-			context.Background(), http.MethodGet, target, nil,
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		response, err := client.Do(request)
-		if err == nil {
-			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return
-			}
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatalf("%s did not return 200", target)
-}
-
 func waitProcessStatus(
 	t *testing.T,
 	client *http.Client,
 	target string,
 	process *processHandle,
+	want int,
 ) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		request, err := http.NewRequestWithContext(
-			context.Background(), http.MethodGet, target, nil,
-		)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var latestBody []byte
+	var latestStatus int
+	var latestErr error
+	for {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := client.Do(request)
+		response, err := client.Do(request) //nolint:gosec // Target is a test-owned loopback URL.
+		latestErr = err
 		if err == nil {
+			latestStatus = response.StatusCode
+			latestBody, _ = io.ReadAll(response.Body)
 			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
+			if latestStatus == want {
 				return
 			}
 		}
-		time.Sleep(25 * time.Millisecond)
+		select {
+		case exit := <-process.process.Exited():
+			t.Fatalf("process for %s exited with code %d: %v output=%s", target, exit.Code, exit.Err, process.output.String())
+		case <-ctx.Done():
+			stopProcess(t, process)
+			t.Fatalf("%s did not return %d: status=%d request error=%v body=%s output=%s",
+				target, want, latestStatus, latestErr, latestBody, process.output.String())
+		case <-ticker.C:
+		}
 	}
-	t.Fatalf("%s did not return 200; process output=%s", target, process.output.String())
 }
 
-func waitReady(t *testing.T, target string) {
-	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	var latest []byte
-	for time.Now().Before(deadline) {
-		request, err := http.NewRequestWithContext(
-			context.Background(), http.MethodGet, target, nil,
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		response, err := http.DefaultClient.Do(request)
-		if err == nil {
-			latest, _ = io.ReadAll(response.Body)
-			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return
-			}
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatalf("%s was not ready: %s", target, latest)
-}
-
-func reserveAddress(t *testing.T) string {
+func reserveAddress(t *testing.T) net.Listener {
 	t.Helper()
 	var config net.ListenConfig
-	listener, err := config.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	listener, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return address
+	t.Cleanup(func() { _ = listener.Close() })
+	return listener
 }
 
 func startMock(t *testing.T, mock *mockopenai.Server) string {

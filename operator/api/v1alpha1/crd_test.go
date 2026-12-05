@@ -61,7 +61,7 @@ func TestCRDsHaveStructuralSchemaAndStatusSubresource(t *testing.T) {
 	}
 }
 
-func TestEntryCRDDefaultsReleaseGroup(t *testing.T) {
+func TestEntryCRDSpecSchema(t *testing.T) {
 	path := filepath.Join("..", "..", "config", "crd", "bases", "inferbraid.com_resources.yaml")
 	file, err := os.Open(path)
 	if err != nil {
@@ -84,6 +84,24 @@ func TestEntryCRDDefaultsReleaseGroup(t *testing.T) {
 	releaseGroup := specProperties["releaseGroup"].(map[string]any)
 	if got := releaseGroup["default"]; got != "default" {
 		t.Fatalf("releaseGroup default = %#v", got)
+	}
+	mode, ok := specProperties["authMode"].(map[string]any)
+	if !ok {
+		t.Fatal("Entry CRD is missing spec.authMode")
+	}
+	if mode["type"] != "string" {
+		t.Errorf("authMode type = %v, want string", mode["type"])
+	}
+	enum, _, err := unstructured.NestedStringSlice(mode, "enum")
+	if err != nil || !slices.Equal(enum, []string{"public", "trusted"}) {
+		t.Errorf("authMode enum = %v, want [public trusted] (%v)", enum, err)
+	}
+	required, _, err := unstructured.NestedStringSlice(spec, "required")
+	if err != nil || slices.Contains(required, "authMode") {
+		t.Errorf("authMode must remain optional, required = %v (%v)", required, err)
+	}
+	if _, defaulted := mode["default"]; defaulted {
+		t.Error("authMode must not have a default")
 	}
 }
 

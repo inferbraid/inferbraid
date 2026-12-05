@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/control/admin"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
@@ -21,6 +23,65 @@ import (
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
 	dprev "github.com/inferbraid/inferbraid/internal/dataplane/revocations"
 )
+
+func TestSplitWarmupWaitsForAuthoritativePluginRevocationView(t *testing.T) {
+	const group, generation = "split-revocations", "generation-1"
+	runtime, err := newSplitDataPlane(ServeOptions{ServiceID: "dp", ReleaseGroup: group}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		runtime.client.Close()
+		_ = runtime.engine.host.Close(t.Context())
+	})
+	runtime.session = runtime.client.BeginSession()
+	plan, err := (planv1.Plan{
+		SchemaVersion: planv1.SchemaVersion, ReleaseGroup: group, Revision: "revision",
+		PluginVersions: []planv1.PinnedPluginVersion{{Name: "healthy", Version: "builtin-v1"}},
+	}).WithDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.plans["release"] = plan
+	prepare := syncv1.ControlMessage{Prepare: &syncv1.Prepare{
+		ReleaseID: "release", ReleaseGroup: group, SessionGeneration: generation,
+		CandidateRevision: plan.Revision, PlanDigest: plan.Digest,
+	}}
+	replies, err := runtime.process(t.Context(), []syncv1.ControlMessage{
+		{HelloAck: &syncv1.HelloAck{
+			ReleaseGroup: group, SessionGeneration: generation, SelectedSyncVersion: "sync/v1",
+		}},
+		prepare,
+	})
+	if err != nil || len(replies) != 1 || replies[0].Refresh == nil {
+		t.Fatalf("warmup ran before the initial authority refresh: %+v, %v", replies, err)
+	}
+	refresh := replies[0].Refresh
+	payload, err := json.Marshal(syncv1.RevocationSnapshot{
+		ReleaseGroup: group, Watermark: 1,
+		Records: []syncv1.RevocationRecord{{
+			RequestID: "revoked-plugin", ReleaseGroup: group, Kind: syncv1.RevocationKindPlugin,
+			VersionID: "default/healthy@builtin-v1", Watermark: 1,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := runtime.process(t.Context(), []syncv1.ControlMessage{
+		prepare, // CP reissues the current command alongside the refresh.
+		{RefreshResult: &syncv1.RefreshResult{
+			Scope: refresh.Scope, RefreshID: refresh.RefreshID, SessionGeneration: generation,
+			Version: "1", Digest: syncv1.Digest(payload), Snapshot: payload,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared) != 1 || prepared[0].Nack == nil ||
+		!strings.Contains(prepared[0].Nack.Reason, "version revoked") {
+		t.Fatalf("warmup result = %+v, want revoked dependency", prepared)
+	}
+}
 
 func TestSplitDataPlaneProcessesRevocationPush(t *testing.T) {
 	const (
@@ -88,13 +149,63 @@ func TestSplitDataPlaneProcessesRevocationPush(t *testing.T) {
 	}
 }
 
+func TestSplitActivationRetainsApplyWhenEarlierAdmissionIsPending(t *testing.T) {
+	const group, generation = "split-admission", "generation-1"
+	runtime, err := newSplitDataPlane(ServeOptions{ServiceID: "dp", ReleaseGroup: group}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		runtime.client.Close()
+		_ = runtime.engine.host.Close(context.Background())
+	})
+	runtime.session = runtime.client.BeginSession()
+	hello, err := runtime.process(t.Context(), []syncv1.ControlMessage{{HelloAck: &syncv1.HelloAck{
+		ReleaseGroup: group, SessionGeneration: generation, SelectedSyncVersion: "sync/v1",
+	}}})
+	if err != nil || len(hello) != 1 || hello[0].Refresh == nil {
+		t.Fatalf("hello: %+v, %v", hello, err)
+	}
+	plan, err := (planv1.Plan{SchemaVersion: planv1.SchemaVersion, ReleaseGroup: group, Revision: "new"}).WithDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.plans["new-release"] = plan
+	payload, err := json.Marshal(syncv1.RevocationSnapshot{ReleaseGroup: group})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh := hello[0].Refresh
+	replies, err := runtime.process(t.Context(), []syncv1.ControlMessage{
+		{Nack: &syncv1.Nack{Stage: "admission", Reason: "warming_in_progress"}},
+		{RefreshResult: &syncv1.RefreshResult{
+			Scope: refresh.Scope, RefreshID: refresh.RefreshID, SessionGeneration: generation,
+			Version: "0", Digest: syncv1.Digest(payload), Snapshot: payload,
+		}},
+		{Activate: &syncv1.Activate{
+			ReleaseID: "new-release", ReleaseGroup: group, SessionGeneration: generation,
+			Revision: plan.Revision, PlanDigest: plan.Digest,
+		}},
+	})
+	if err != nil || len(replies) != 2 || replies[0].Applied == nil || replies[1].RequestAdmission == nil {
+		t.Fatalf("lost activation acknowledgments after transient admission NACK: %+v, %v", replies, err)
+	}
+}
+
 func TestSplitControlPlaneAdminRevocationPushRejectsNewUse(t *testing.T) {
+	t.Run("serving CP", func(t *testing.T) { testSplitControlPlaneRevocation(t, false) })
+	t.Run("other CP sharing Store", func(t *testing.T) { testSplitControlPlaneRevocation(t, true) })
+}
+
+func testSplitControlPlaneRevocation(t *testing.T, otherCP bool) {
+	t.Helper()
 	const (
 		group     = "split-revocations"
 		instance  = "split-dp"
 		versionID = "default/upstream@v1"
 	)
-	st, err := sqlite.Open(filepath.Join(t.TempDir(), "split-revocations.db"))
+	path := filepath.Join(t.TempDir(), "split-revocations.db")
+	st, err := sqlite.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,11 +285,31 @@ func TestSplitControlPlaneAdminRevocationPushRejectsNewUse(t *testing.T) {
 		t.Fatalf("fresh loaded credential was rejected before revocation: %v", err)
 	}
 
-	adminServer := admin.New(st, nil)
-	adminServer.Revocations = authority
+	attempt, releaseAttempt := dataPlane.client.TrackStream(t.Context(), syncv1.RevocationKindCredential, versionID)
+	defer releaseAttempt()
+	writeAuthority := authority
+	writeStore := st
+	writeCoordinator := coordinator
+	if otherCP {
+		writeStore, err = sqlite.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = writeStore.Close(context.Background()) })
+		writeCoordinator, err = release.OpenCoordinator(t.Context(), group, writeStore, []string{"sync/v1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeAuthority = controlrev.NewAuthority(writeStore)
+		// Its in-memory publisher has no connection to the DP on the serving CP.
+		_ = newSplitRevocationHub(writeStore, writeAuthority)
+	}
+	writeAuthority.SetWatermarkAdvancer(writeCoordinator.AdvanceRevocationWatermarkTx)
+	adminServer := admin.New(writeStore, nil)
+	adminServer.Revocations = writeAuthority
 	adminRequest := httptest.NewRequestWithContext(
 		t.Context(), http.MethodPost, "/admin/v1/revocations",
-		bytes.NewBufferString(`{"requestId":"revoke-1","releaseGroup":"split-revocations","kind":"credential","versionId":"default/upstream@v1"}`),
+		bytes.NewBufferString(`{"requestId":"revoke-1","releaseGroup":"split-revocations","kind":"credential","versionId":"default/upstream@v1","cancelInFlight":true}`),
 	)
 	adminRequest.Header.Set("Content-Type", "application/json")
 	adminRequest.Header.Set("Authorization", "Bearer test-token")
@@ -204,6 +335,12 @@ func TestSplitControlPlaneAdminRevocationPushRejectsNewUse(t *testing.T) {
 	}
 	if _, err := dataPlane.process(t.Context(), push.Messages); err != nil {
 		t.Fatal(err)
+	}
+	if !errors.Is(context.Cause(attempt), dprev.ErrRevoked) {
+		t.Fatal("ordinary push did not cancel its tracked attempt")
+	}
+	if repeat := exchange(first.ConnectionID); len(repeat.Messages) != 0 {
+		t.Fatalf("unchanged revocation watermark sent another push: %+v", repeat.Messages)
 	}
 	if err := dataPlane.client.CheckNewUse(syncv1.RevocationKindCredential, versionID); !errors.Is(err, dprev.ErrRevoked) {
 		t.Fatalf("admin-revoked loaded credential new use = %v", err)

@@ -31,8 +31,9 @@ func (r *Reconciler) upsertEntry(ctx context.Context, snapshot DeclarationSnapsh
 	ref := snapshot.Ref
 	desired := translate.Entry(snapshot.Entry)
 	existing, err := r.Admin.GetEntry(ctx, ref.Namespace, ref.Name)
-	return r.project(snapshot, existing.Meta, err, sameSpec(existing.Spec, desired.Spec), func(match string) (adminv1.ResourceMeta, error) {
-		written, err := r.Admin.PutEntry(ctx, ref.Namespace, ref.Name, match, desired.Spec)
+	unchanged := existing.AuthMode == desired.AuthMode && sameSpec(existing.Spec, desired.Spec)
+	return r.project(snapshot, existing.Meta, err, unchanged, func(match string) (adminv1.ResourceMeta, error) {
+		written, err := r.Admin.PutEntryWithAuthMode(ctx, ref.Namespace, ref.Name, match, desired.Spec, desired.AuthMode)
 		return written.Meta, err
 	})
 }

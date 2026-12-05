@@ -21,10 +21,9 @@ INFERBRAID_REQUIRE_KIND=1 go test ./tests/...
 
 The opt-in test described in the [Operator README](../README.md) runs the
 controller against a local envtest API server with all five CRDs, the deployed
-Kubernetes Role, a merged Core, and a mock upstream. It is separate from the
-root kind suite.
+Kubernetes Role, a merged Core in production mode, and a mock upstream. It is
+separate from the root kind suite.
 
-Remaining: kind and multi-member status coverage, authoritative dynamic
-inventory and binding handoff once Core exposes those endpoints, and Admin
-ownership-aware deletion/recreate. Gateway API Inference Extension and EPP
-remain out of scope.
+Remaining: kind and multi-member status coverage, live-cluster verification of
+authoritative dynamic inventory and binding handoff, and Admin ownership-aware
+deletion/recreate. Gateway API Inference Extension and EPP remain out of scope.

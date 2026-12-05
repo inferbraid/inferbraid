@@ -21,25 +21,29 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// Plan is the immutable data-plane execution plan. It never contains draft
-// declarations, runtime health, dynamic inventory, or credential material.
+// Plan is a non-live Protobuf projection of the immutable data-plane plan.
+// plan.schema.json defines the live JSON shape. Neither Protobuf binary nor
+// ProtoJSON is used for runtime delivery or the canonical plan digest.
 type Plan struct {
-	state                protoimpl.MessageState     `protogen:"open.v1"`
-	SchemaVersion        string                     `protobuf:"bytes,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
-	ReleaseGroup         string                     `protobuf:"bytes,2,opt,name=release_group,json=releaseGroup,proto3" json:"release_group,omitempty"`
-	Revision             string                     `protobuf:"bytes,3,opt,name=revision,proto3" json:"revision,omitempty"`
-	Digest               string                     `protobuf:"bytes,4,opt,name=digest,proto3" json:"digest,omitempty"`
-	SelectedDeclarations []*ResourceVersion         `protobuf:"bytes,5,rep,name=selected_declarations,json=selectedDeclarations,proto3" json:"selected_declarations,omitempty"`
-	EntryMatches         []*EntryMatch              `protobuf:"bytes,6,rep,name=entry_matches,json=entryMatches,proto3" json:"entry_matches,omitempty"`
-	AuthorizedRoutes     []*AuthorizedRoute         `protobuf:"bytes,7,rep,name=authorized_routes,json=authorizedRoutes,proto3" json:"authorized_routes,omitempty"`
-	Pools                []*BackendPool             `protobuf:"bytes,8,rep,name=pools,proto3" json:"pools,omitempty"`
-	DiscoveryBindings    []*DiscoveryBinding        `protobuf:"bytes,9,rep,name=discovery_bindings,json=discoveryBindings,proto3" json:"discovery_bindings,omitempty"`
-	Stages               []*Stage                   `protobuf:"bytes,10,rep,name=stages,proto3" json:"stages,omitempty"`
-	PluginVersions       []*PinnedPluginVersion     `protobuf:"bytes,11,rep,name=plugin_versions,json=pluginVersions,proto3" json:"plugin_versions,omitempty"`
-	CredentialVersions   []*PinnedCredentialVersion `protobuf:"bytes,12,rep,name=credential_versions,json=credentialVersions,proto3" json:"credential_versions,omitempty"`
-	RequiredCapabilities []*CapabilityRequirement   `protobuf:"bytes,13,rep,name=required_capabilities,json=requiredCapabilities,proto3" json:"required_capabilities,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state                 protoimpl.MessageState     `protogen:"open.v1"`
+	SchemaVersion         string                     `protobuf:"bytes,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	ReleaseGroup          string                     `protobuf:"bytes,2,opt,name=release_group,json=releaseGroup,proto3" json:"release_group,omitempty"`
+	Revision              string                     `protobuf:"bytes,3,opt,name=revision,proto3" json:"revision,omitempty"`
+	Digest                string                     `protobuf:"bytes,4,opt,name=digest,proto3" json:"digest,omitempty"`
+	SelectedDeclarations  []*ResourceVersion         `protobuf:"bytes,5,rep,name=selected_declarations,json=selectedDeclarations,proto3" json:"selected_declarations,omitempty"`
+	EntryMatches          []*EntryMatch              `protobuf:"bytes,6,rep,name=entry_matches,json=entryMatches,proto3" json:"entry_matches,omitempty"`
+	AuthorizedRoutes      []*AuthorizedRoute         `protobuf:"bytes,7,rep,name=authorized_routes,json=authorizedRoutes,proto3" json:"authorized_routes,omitempty"`
+	Pools                 []*BackendPool             `protobuf:"bytes,8,rep,name=pools,proto3" json:"pools,omitempty"`
+	DiscoveryBindings     []*DiscoveryBinding        `protobuf:"bytes,9,rep,name=discovery_bindings,json=discoveryBindings,proto3" json:"discovery_bindings,omitempty"`
+	Stages                []*Stage                   `protobuf:"bytes,10,rep,name=stages,proto3" json:"stages,omitempty"`
+	PluginVersions        []*PinnedPluginVersion     `protobuf:"bytes,11,rep,name=plugin_versions,json=pluginVersions,proto3" json:"plugin_versions,omitempty"`
+	CredentialVersions    []*PinnedCredentialVersion `protobuf:"bytes,12,rep,name=credential_versions,json=credentialVersions,proto3" json:"credential_versions,omitempty"`
+	RequiredCapabilities  []*CapabilityRequirement   `protobuf:"bytes,13,rep,name=required_capabilities,json=requiredCapabilities,proto3" json:"required_capabilities,omitempty"`
+	PluginContractVersion string                     `protobuf:"bytes,16,opt,name=plugin_contract_version,json=pluginContractVersion,proto3" json:"plugin_contract_version,omitempty"`
+	Capabilities          []string                   `protobuf:"bytes,17,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	Bindings              map[string]string          `protobuf:"bytes,18,rep,name=bindings,proto3" json:"bindings,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *Plan) Reset() {
@@ -163,6 +167,27 @@ func (x *Plan) GetRequiredCapabilities() []*CapabilityRequirement {
 	return nil
 }
 
+func (x *Plan) GetPluginContractVersion() string {
+	if x != nil {
+		return x.PluginContractVersion
+	}
+	return ""
+}
+
+func (x *Plan) GetCapabilities() []string {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
+func (x *Plan) GetBindings() map[string]string {
+	if x != nil {
+		return x.Bindings
+	}
+	return nil
+}
+
 type ResourceVersion struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Namespace     string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
@@ -241,6 +266,7 @@ type EntryMatch struct {
 	MatchMode       string                 `protobuf:"bytes,6,opt,name=match_mode,json=matchMode,proto3" json:"match_mode,omitempty"`
 	ProtocolMountId string                 `protobuf:"bytes,7,opt,name=protocol_mount_id,json=protocolMountId,proto3" json:"protocol_mount_id,omitempty"`
 	AuthMountId     string                 `protobuf:"bytes,8,opt,name=auth_mount_id,json=authMountId,proto3" json:"auth_mount_id,omitempty"`
+	AuthMode        string                 `protobuf:"bytes,9,opt,name=auth_mode,json=authMode,proto3" json:"auth_mode,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -331,6 +357,13 @@ func (x *EntryMatch) GetAuthMountId() string {
 	return ""
 }
 
+func (x *EntryMatch) GetAuthMode() string {
+	if x != nil {
+		return x.AuthMode
+	}
+	return ""
+}
+
 type AuthorizedRoute struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
 	EntryId              string                 `protobuf:"bytes,1,opt,name=entry_id,json=entryId,proto3" json:"entry_id,omitempty"`
@@ -338,6 +371,7 @@ type AuthorizedRoute struct {
 	OperationId          string                 `protobuf:"bytes,3,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
 	PoolTargets          []*PoolTarget          `protobuf:"bytes,4,rep,name=pool_targets,json=poolTargets,proto3" json:"pool_targets,omitempty"`
 	RequiredCapabilities []string               `protobuf:"bytes,5,rep,name=required_capabilities,json=requiredCapabilities,proto3" json:"required_capabilities,omitempty"`
+	Namespace            string                 `protobuf:"bytes,6,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -407,10 +441,18 @@ func (x *AuthorizedRoute) GetRequiredCapabilities() []string {
 	return nil
 }
 
+func (x *AuthorizedRoute) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
 type PoolTarget struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PoolId        string                 `protobuf:"bytes,1,opt,name=pool_id,json=poolId,proto3" json:"pool_id,omitempty"`
 	Weight        int32                  `protobuf:"varint,2,opt,name=weight,proto3" json:"weight,omitempty"`
+	Namespace     string                 `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -457,6 +499,13 @@ func (x *PoolTarget) GetWeight() int32 {
 		return x.Weight
 	}
 	return 0
+}
+
+func (x *PoolTarget) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
 }
 
 type BackendPool struct {
@@ -720,17 +769,25 @@ func (x *DiscoveryBinding) GetBindingId() string {
 }
 
 type Stage struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	MountId       string                 `protobuf:"bytes,1,opt,name=mount_id,json=mountId,proto3" json:"mount_id,omitempty"`
-	Scope         string                 `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`
-	Category      string                 `protobuf:"bytes,3,opt,name=category,proto3" json:"category,omitempty"`
-	Stage         string                 `protobuf:"bytes,4,opt,name=stage,proto3" json:"stage,omitempty"`
-	PluginName    string                 `protobuf:"bytes,5,opt,name=plugin_name,json=pluginName,proto3" json:"plugin_name,omitempty"`
-	PluginVersion string                 `protobuf:"bytes,6,opt,name=plugin_version,json=pluginVersion,proto3" json:"plugin_version,omitempty"`
-	Carrier       string                 `protobuf:"bytes,7,opt,name=carrier,proto3" json:"carrier,omitempty"`
-	ConfigJson    []byte                 `protobuf:"bytes,8,opt,name=config_json,json=configJson,proto3" json:"config_json,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	MountId               string                 `protobuf:"bytes,1,opt,name=mount_id,json=mountId,proto3" json:"mount_id,omitempty"`
+	Scope                 string                 `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`
+	Category              string                 `protobuf:"bytes,3,opt,name=category,proto3" json:"category,omitempty"`
+	Stage                 string                 `protobuf:"bytes,4,opt,name=stage,proto3" json:"stage,omitempty"`
+	PluginName            string                 `protobuf:"bytes,5,opt,name=plugin_name,json=pluginName,proto3" json:"plugin_name,omitempty"`
+	PluginVersion         string                 `protobuf:"bytes,6,opt,name=plugin_version,json=pluginVersion,proto3" json:"plugin_version,omitempty"`
+	Carrier               string                 `protobuf:"bytes,7,opt,name=carrier,proto3" json:"carrier,omitempty"`
+	ConfigJson            []byte                 `protobuf:"bytes,8,opt,name=config_json,json=configJson,proto3" json:"config_json,omitempty"`
+	Namespace             string                 `protobuf:"bytes,10,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	PluginContractVersion string                 `protobuf:"bytes,11,opt,name=plugin_contract_version,json=pluginContractVersion,proto3" json:"plugin_contract_version,omitempty"`
+	FailurePolicy         string                 `protobuf:"bytes,12,opt,name=failure_policy,json=failurePolicy,proto3" json:"failure_policy,omitempty"`
+	TimeoutMillis         int64                  `protobuf:"varint,13,opt,name=timeout_millis,json=timeoutMillis,proto3" json:"timeout_millis,omitempty"`
+	ScoreWeight           float64                `protobuf:"fixed64,14,opt,name=score_weight,json=scoreWeight,proto3" json:"score_weight,omitempty"`
+	Optional              bool                   `protobuf:"varint,15,opt,name=optional,proto3" json:"optional,omitempty"`
+	AllowedPools          []string               `protobuf:"bytes,16,rep,name=allowed_pools,json=allowedPools,proto3" json:"allowed_pools,omitempty"`
+	Config                []byte                 `protobuf:"bytes,17,opt,name=config,proto3" json:"config,omitempty"` // Raw JSON bytes for the live plan's inline config value.
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *Stage) Reset() {
@@ -815,6 +872,62 @@ func (x *Stage) GetCarrier() string {
 func (x *Stage) GetConfigJson() []byte {
 	if x != nil {
 		return x.ConfigJson
+	}
+	return nil
+}
+
+func (x *Stage) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *Stage) GetPluginContractVersion() string {
+	if x != nil {
+		return x.PluginContractVersion
+	}
+	return ""
+}
+
+func (x *Stage) GetFailurePolicy() string {
+	if x != nil {
+		return x.FailurePolicy
+	}
+	return ""
+}
+
+func (x *Stage) GetTimeoutMillis() int64 {
+	if x != nil {
+		return x.TimeoutMillis
+	}
+	return 0
+}
+
+func (x *Stage) GetScoreWeight() float64 {
+	if x != nil {
+		return x.ScoreWeight
+	}
+	return 0
+}
+
+func (x *Stage) GetOptional() bool {
+	if x != nil {
+		return x.Optional
+	}
+	return false
+}
+
+func (x *Stage) GetAllowedPools() []string {
+	if x != nil {
+		return x.AllowedPools
+	}
+	return nil
+}
+
+func (x *Stage) GetConfig() []byte {
+	if x != nil {
+		return x.Config
 	}
 	return nil
 }
@@ -1003,7 +1116,7 @@ var File_plan_v1_plan_proto protoreflect.FileDescriptor
 
 const file_plan_v1_plan_proto_rawDesc = "" +
 	"\n" +
-	"\x12plan/v1/plan.proto\x12\x12inferbraid.plan.v1\"\xd2\x06\n" +
+	"\x12plan/v1/plan.proto\x12\x12inferbraid.plan.v1\"\xaf\b\n" +
 	"\x04Plan\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\tR\rschemaVersion\x12#\n" +
 	"\rrelease_group\x18\x02 \x01(\tR\freleaseGroup\x12\x1a\n" +
@@ -1018,12 +1131,18 @@ const file_plan_v1_plan_proto_rawDesc = "" +
 	" \x03(\v2\x19.inferbraid.plan.v1.StageR\x06stages\x12P\n" +
 	"\x0fplugin_versions\x18\v \x03(\v2'.inferbraid.plan.v1.PinnedPluginVersionR\x0epluginVersions\x12\\\n" +
 	"\x13credential_versions\x18\f \x03(\v2+.inferbraid.plan.v1.PinnedCredentialVersionR\x12credentialVersions\x12^\n" +
-	"\x15required_capabilities\x18\r \x03(\v2).inferbraid.plan.v1.CapabilityRequirementR\x14requiredCapabilitiesJ\x04\b\x0e\x10\x0fJ\x04\b\x0f\x10\x10\"s\n" +
+	"\x15required_capabilities\x18\r \x03(\v2).inferbraid.plan.v1.CapabilityRequirementR\x14requiredCapabilities\x126\n" +
+	"\x17plugin_contract_version\x18\x10 \x01(\tR\x15pluginContractVersion\x12\"\n" +
+	"\fcapabilities\x18\x11 \x03(\tR\fcapabilities\x12B\n" +
+	"\bbindings\x18\x12 \x03(\v2&.inferbraid.plan.v1.Plan.BindingsEntryR\bbindings\x1a;\n" +
+	"\rBindingsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x0e\x10\x0fJ\x04\b\x0f\x10\x10\"s\n" +
 	"\x0fResourceVersion\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1a\n" +
-	"\brevision\x18\x04 \x01(\tR\brevision\"\x85\x02\n" +
+	"\brevision\x18\x04 \x01(\tR\brevision\"\xa2\x02\n" +
 	"\n" +
 	"EntryMatch\x12\x19\n" +
 	"\bentry_id\x18\x01 \x01(\tR\aentryId\x12\x1c\n" +
@@ -1035,17 +1154,20 @@ const file_plan_v1_plan_proto_rawDesc = "" +
 	"\n" +
 	"match_mode\x18\x06 \x01(\tR\tmatchMode\x12*\n" +
 	"\x11protocol_mount_id\x18\a \x01(\tR\x0fprotocolMountId\x12\"\n" +
-	"\rauth_mount_id\x18\b \x01(\tR\vauthMountId\"\xe4\x01\n" +
+	"\rauth_mount_id\x18\b \x01(\tR\vauthMountId\x12\x1b\n" +
+	"\tauth_mode\x18\t \x01(\tR\bauthMode\"\x82\x02\n" +
 	"\x0fAuthorizedRoute\x12\x19\n" +
 	"\bentry_id\x18\x01 \x01(\tR\aentryId\x12\x1b\n" +
 	"\troute_key\x18\x02 \x01(\tR\brouteKey\x12!\n" +
 	"\foperation_id\x18\x03 \x01(\tR\voperationId\x12A\n" +
 	"\fpool_targets\x18\x04 \x03(\v2\x1e.inferbraid.plan.v1.PoolTargetR\vpoolTargets\x123\n" +
-	"\x15required_capabilities\x18\x05 \x03(\tR\x14requiredCapabilities\"=\n" +
+	"\x15required_capabilities\x18\x05 \x03(\tR\x14requiredCapabilities\x12\x1c\n" +
+	"\tnamespace\x18\x06 \x01(\tR\tnamespace\"[\n" +
 	"\n" +
 	"PoolTarget\x12\x17\n" +
 	"\apool_id\x18\x01 \x01(\tR\x06poolId\x12\x16\n" +
-	"\x06weight\x18\x02 \x01(\x05R\x06weight\"\xa6\x04\n" +
+	"\x06weight\x18\x02 \x01(\x05R\x06weight\x12\x1c\n" +
+	"\tnamespace\x18\x03 \x01(\tR\tnamespace\"\xa6\x04\n" +
 	"\vBackendPool\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x10\n" +
@@ -1079,7 +1201,7 @@ const file_plan_v1_plan_proto_rawDesc = "" +
 	"\x10DiscoveryBinding\x12\x19\n" +
 	"\bpool_uid\x18\x01 \x01(\tR\apoolUid\x12\x1d\n" +
 	"\n" +
-	"binding_id\x18\x02 \x01(\tR\tbindingId\"\xf3\x01\n" +
+	"binding_id\x18\x02 \x01(\tR\tbindingId\"\x93\x04\n" +
 	"\x05Stage\x12\x19\n" +
 	"\bmount_id\x18\x01 \x01(\tR\amountId\x12\x14\n" +
 	"\x05scope\x18\x02 \x01(\tR\x05scope\x12\x1a\n" +
@@ -1090,7 +1212,16 @@ const file_plan_v1_plan_proto_rawDesc = "" +
 	"\x0eplugin_version\x18\x06 \x01(\tR\rpluginVersion\x12\x18\n" +
 	"\acarrier\x18\a \x01(\tR\acarrier\x12\x1f\n" +
 	"\vconfig_json\x18\b \x01(\fR\n" +
-	"configJsonJ\x04\b\t\x10\n" +
+	"configJson\x12\x1c\n" +
+	"\tnamespace\x18\n" +
+	" \x01(\tR\tnamespace\x126\n" +
+	"\x17plugin_contract_version\x18\v \x01(\tR\x15pluginContractVersion\x12%\n" +
+	"\x0efailure_policy\x18\f \x01(\tR\rfailurePolicy\x12%\n" +
+	"\x0etimeout_millis\x18\r \x01(\x03R\rtimeoutMillis\x12!\n" +
+	"\fscore_weight\x18\x0e \x01(\x01R\vscoreWeight\x12\x1a\n" +
+	"\boptional\x18\x0f \x01(\bR\boptional\x12#\n" +
+	"\rallowed_pools\x18\x10 \x03(\tR\fallowedPools\x12\x16\n" +
+	"\x06config\x18\x11 \x01(\fR\x06configJ\x04\b\t\x10\n" +
 	"\"\x8e\x01\n" +
 	"\x13PinnedPluginVersion\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
@@ -1118,7 +1249,7 @@ func file_plan_v1_plan_proto_rawDescGZIP() []byte {
 	return file_plan_v1_plan_proto_rawDescData
 }
 
-var file_plan_v1_plan_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_plan_v1_plan_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_plan_v1_plan_proto_goTypes = []any{
 	(*Plan)(nil),                    // 0: inferbraid.plan.v1.Plan
 	(*ResourceVersion)(nil),         // 1: inferbraid.plan.v1.ResourceVersion
@@ -1132,8 +1263,9 @@ var file_plan_v1_plan_proto_goTypes = []any{
 	(*PinnedPluginVersion)(nil),     // 9: inferbraid.plan.v1.PinnedPluginVersion
 	(*PinnedCredentialVersion)(nil), // 10: inferbraid.plan.v1.PinnedCredentialVersion
 	(*CapabilityRequirement)(nil),   // 11: inferbraid.plan.v1.CapabilityRequirement
-	nil,                             // 12: inferbraid.plan.v1.BackendPool.CapabilitiesEntry
-	nil,                             // 13: inferbraid.plan.v1.StaticEndpoint.CapabilitiesEntry
+	nil,                             // 12: inferbraid.plan.v1.Plan.BindingsEntry
+	nil,                             // 13: inferbraid.plan.v1.BackendPool.CapabilitiesEntry
+	nil,                             // 14: inferbraid.plan.v1.StaticEndpoint.CapabilitiesEntry
 }
 var file_plan_v1_plan_proto_depIdxs = []int32{
 	1,  // 0: inferbraid.plan.v1.Plan.selected_declarations:type_name -> inferbraid.plan.v1.ResourceVersion
@@ -1145,15 +1277,16 @@ var file_plan_v1_plan_proto_depIdxs = []int32{
 	9,  // 6: inferbraid.plan.v1.Plan.plugin_versions:type_name -> inferbraid.plan.v1.PinnedPluginVersion
 	10, // 7: inferbraid.plan.v1.Plan.credential_versions:type_name -> inferbraid.plan.v1.PinnedCredentialVersion
 	11, // 8: inferbraid.plan.v1.Plan.required_capabilities:type_name -> inferbraid.plan.v1.CapabilityRequirement
-	4,  // 9: inferbraid.plan.v1.AuthorizedRoute.pool_targets:type_name -> inferbraid.plan.v1.PoolTarget
-	6,  // 10: inferbraid.plan.v1.BackendPool.static_endpoints:type_name -> inferbraid.plan.v1.StaticEndpoint
-	12, // 11: inferbraid.plan.v1.BackendPool.capabilities:type_name -> inferbraid.plan.v1.BackendPool.CapabilitiesEntry
-	13, // 12: inferbraid.plan.v1.StaticEndpoint.capabilities:type_name -> inferbraid.plan.v1.StaticEndpoint.CapabilitiesEntry
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	12, // 9: inferbraid.plan.v1.Plan.bindings:type_name -> inferbraid.plan.v1.Plan.BindingsEntry
+	4,  // 10: inferbraid.plan.v1.AuthorizedRoute.pool_targets:type_name -> inferbraid.plan.v1.PoolTarget
+	6,  // 11: inferbraid.plan.v1.BackendPool.static_endpoints:type_name -> inferbraid.plan.v1.StaticEndpoint
+	13, // 12: inferbraid.plan.v1.BackendPool.capabilities:type_name -> inferbraid.plan.v1.BackendPool.CapabilitiesEntry
+	14, // 13: inferbraid.plan.v1.StaticEndpoint.capabilities:type_name -> inferbraid.plan.v1.StaticEndpoint.CapabilitiesEntry
+	14, // [14:14] is the sub-list for method output_type
+	14, // [14:14] is the sub-list for method input_type
+	14, // [14:14] is the sub-list for extension type_name
+	14, // [14:14] is the sub-list for extension extendee
+	0,  // [0:14] is the sub-list for field type_name
 }
 
 func init() { file_plan_v1_plan_proto_init() }
@@ -1167,7 +1300,7 @@ func file_plan_v1_plan_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_plan_v1_plan_proto_rawDesc), len(file_plan_v1_plan_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

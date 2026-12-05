@@ -38,6 +38,22 @@ type CredentialSpec struct {
 	Metadata  map[string]string  `json:"metadata,omitempty"`
 }
 
+// EntryAuthMode is the caller trust mode declared for an Entry.
+type EntryAuthMode string
+
+const (
+	EntryAuthModePublic  EntryAuthMode = "public"
+	EntryAuthModeTrusted EntryAuthMode = "trusted"
+)
+
+type EntrySpec struct {
+	adminv1.EntrySpec `json:",inline"`
+	// AuthMode is optional for existing objects. Production Core requires a mode.
+	// +optional
+	// +kubebuilder:validation:Enum=public;trusted
+	AuthMode EntryAuthMode `json:"authMode,omitempty"`
+}
+
 type ModelRouteSpec struct {
 	EntryRef               string `json:"entryRef"`
 	adminv1.ModelRouteSpec `json:",inline"`
@@ -48,7 +64,7 @@ type ModelRouteSpec struct {
 type Entry struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              adminv1.EntrySpec `json:"spec"`
+	Spec              EntrySpec         `json:"spec"`
 	Status            DeclarationStatus `json:"status,omitempty"`
 }
 

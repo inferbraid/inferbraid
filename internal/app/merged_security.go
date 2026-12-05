@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 
@@ -23,15 +25,50 @@ import (
 
 const localAdminToken = "test-token"
 
-// strictAdminSecurity is set explicitly by the CLI. Development defaults keep
-// the historical behavior so existing local tests and fixtures remain usable.
-var strictAdminSecurity atomic.Bool
+// DefaultAdminListen returns the default Admin address for a process role.
+func DefaultAdminListen(mode string) string {
+	if mode == "cp" {
+		return ":9090" // Split CP requires mTLS on this listener.
+	}
+	return "127.0.0.1:9090"
+}
 
-// ConfigureProductionSecurity enables production guards for the Admin surface
-// and for explicit Entry auth modes.
-func ConfigureProductionSecurity(enabled bool) {
-	strictAdminSecurity.Store(enabled)
-	admin.SetStrictEntryAuth(enabled)
+func configureAdminSecurity(opt *ServeOptions) error {
+	if opt.AdminListen == "" {
+		opt.AdminListen = DefaultAdminListen(opt.Mode)
+	}
+	merged := opt.Mode == "" || opt.Mode == "merged"
+	if opt.AllowInsecureAdmin && (opt.Production || !merged) {
+		return errors.New("--allow-insecure-admin is only supported in merged development mode and cannot be combined with --production")
+	}
+	if opt.AdminTokenFile != "" {
+		token, err := ReadAdminTokenFile(opt.AdminTokenFile)
+		if err != nil {
+			return err
+		}
+		opt.AdminToken = token
+	}
+	if opt.AdminToken == "" && !opt.Production {
+		opt.AdminToken = localAdminToken
+	}
+	if opt.Mode != "dp" || strings.TrimSpace(opt.MetricsAddr) != "" {
+		if err := ValidateAdminToken(opt.AdminToken, opt.Production); err != nil {
+			return err
+		}
+	}
+	if merged {
+		host, _, err := net.SplitHostPort(opt.AdminListen)
+		if err != nil {
+			return fmt.Errorf("invalid --admin-listen: %w", err)
+		}
+		address, err := netip.ParseAddr(host)
+		loopback := err == nil && address.Unmap().IsLoopback()
+		productionConfig := opt.Production && opt.AdminTokenFile != ""
+		if !loopback && !opt.AllowInsecureAdmin && !productionConfig {
+			return errors.New("non-loopback merged --admin-listen requires --production with --admin-token-file, or --allow-insecure-admin for development")
+		}
+	}
+	return nil
 }
 
 // ReadAdminTokenFile reads a bearer token from a file. The token never appears
@@ -64,6 +101,9 @@ func ValidateAdminToken(token string, strict bool) error {
 	if strings.TrimSpace(token) == "" {
 		return errors.New("admin token is required")
 	}
+	if strings.ContainsAny(token, " \t\r\n") {
+		return errors.New("admin token must contain one bearer token")
+	}
 	if strict && strings.TrimSpace(token) == localAdminToken {
 		return errors.New("production mode rejects the development admin token; use --admin-token-file")
 	}
@@ -93,13 +133,17 @@ func registerOperatorToken(server *admin.Server, token string) {
 	}
 }
 
-func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token string) http.Handler {
-	strict := strictAdminSecurity.Load()
-	if server != nil && token != "" && token != localAdminToken {
+func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token string, strict bool) http.Handler {
+	if strict && token == localAdminToken {
+		token = ""
+	}
+	if server != nil && (strict || (token != "" && token != localAdminToken)) {
 		if server.Tokens == nil {
 			server.Tokens = make(map[string]admin.TokenGrant)
 		}
-		server.Tokens[token] = server.Tokens[localAdminToken]
+		if token != "" {
+			server.Tokens[token] = server.Tokens[localAdminToken]
+		}
 		delete(server.Tokens, localAdminToken)
 	}
 
@@ -120,7 +164,8 @@ func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token 
 			writeAppJSON(w, http.StatusOK, map[string]string{"status": status})
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/admin/") {
+		path := pathpkg.Clean("/" + r.URL.Path)
+		if path == "/admin" || strings.HasPrefix(path, "/admin/") || (strict && path == "/statusz") {
 			if grant := crdSourceGrant(server, bearerFromRequest(r)); grant.AllowCRDSource {
 				if !operatorAdminRoute(server, r, grant) {
 					writeAppJSON(w, http.StatusForbidden, &adminv1.APIError{

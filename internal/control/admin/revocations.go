@@ -13,6 +13,7 @@ import (
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	controlrev "github.com/inferbraid/inferbraid/internal/control/revocations"
+	"github.com/inferbraid/inferbraid/internal/revocationref"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
@@ -41,7 +42,7 @@ func (s *Server) handleCreateRevocation(w http.ResponseWriter, r *http.Request) 
 		writeAPIError(w, invalidArgumentError("requestId, kind and versionId are required"))
 		return
 	}
-	namespace, ok := revocationNamespace(request.VersionID)
+	namespace, ok := revocationref.Namespace(request.VersionID)
 	if !ok {
 		writeAPIError(w, invalidArgumentError("versionId must use namespace/name@version"))
 		return
@@ -98,11 +99,6 @@ func parseRevocationKind(value string) (controlrev.Kind, error) {
 	default:
 		return "", fmt.Errorf("unsupported revocation kind %q", value)
 	}
-}
-
-func revocationNamespace(versionID string) (string, bool) {
-	namespace, _, found := strings.Cut(versionID, "/")
-	return namespace, found && namespace != ""
 }
 
 type revocationAuditRecord struct {

@@ -14,6 +14,7 @@ import (
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/backendpool"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -136,8 +137,9 @@ type Input struct {
 	Pools           []adminv1.BackendPool
 	Plugins         []adminv1.PluginVersion
 	Credentials     []adminv1.Credential
-	// HostCapabilities are the capabilities available to prepare the plan.
-	// Plugin-required capabilities not present here reject compilation.
+	// HostCapabilities is the live Core wire inventory. External plugins
+	// are checked against their carrier's narrower set, not this map.
+	// Nil omits the inventory check for implicit compiler requirements.
 	HostCapabilities map[string]string
 }
 
@@ -336,7 +338,7 @@ func (s *compileState) selectEntries() {
 			if authOK {
 				authMountID = auth.MountID
 				s.plan.Stages = append(s.plan.Stages, auth)
-				s.required["plugin.auth"] = "1"
+				s.required[capabilities.PluginAuth] = capabilities.PlanVersion1
 			}
 		}
 		for i, mount := range entry.Spec.AuthPipeline {
@@ -395,6 +397,10 @@ func (s *compileState) compileRoutes() {
 		if route.Meta.Name == "" || route.Meta.Revision == "" {
 			s.addIssue(IssueInvalidDeclaration, resource, "meta", "route name and revision are required")
 			continue
+		}
+		if route.Spec.OperationID == "openai.responses" {
+			s.addIssue(IssueUnpublishableCapability, resource, "spec.operationId",
+				"OpenAI Responses requires shared state ownership and registration before downstream delivery")
 		}
 		routeKey := route.Spec.RouteKey
 		if routeKey == "" {
@@ -500,8 +506,8 @@ func (s *compileState) compileRoutes() {
 		}
 
 		required := append([]string(nil), route.Spec.RequiredCapabilities...)
-		if route.Spec.OperationID == "openai.chat" && !contains(required, "chat.v1") {
-			required = append(required, "chat.v1")
+		if route.Spec.OperationID == "openai.chat" && !contains(required, capabilities.Chat) {
+			required = append(required, capabilities.Chat)
 		}
 		if allTargetsSupport(targets, s.pools, ns, "streaming") && !contains(required, "streaming") {
 			required = append(required, "streaming")
@@ -565,18 +571,15 @@ func (s *compileState) compilePools() {
 		if pool.Meta.Revision == "" || pool.Meta.UID == "" {
 			s.addIssue(IssueInvalidDeclaration, resource, "meta", "pool revision and UID are required")
 		}
-		if pool.Spec.Kind != "self_hosted" && pool.Spec.Kind != "external" {
+		if pool.Spec.Kind != "self_hosted" && pool.Spec.Kind != backendpool.External {
 			s.addIssue(IssueUnsupportedPoolKind, resource, "spec.kind", "pool kind must be self_hosted or external")
 		}
-		if pool.Spec.Kind == "external" && len(pool.Spec.L2Pipeline.Filter)+len(pool.Spec.L2Pipeline.Score)+
-			len(pool.Spec.L2Pipeline.Pick)+len(pool.Spec.L2Pipeline.PostSchedule) != 0 {
-			s.addIssue(IssueStageConflict, resource, "spec.l2Pipeline", "external pools cannot configure L2 stages")
+		if pool.Spec.Kind == backendpool.External {
+			s.issues = append(s.issues, ValidateExternalPoolSpec(ns, pool.Meta.Name, pool.Spec)...)
+		} else {
+			s.validateDiscovery(resource, pool)
+			s.validateEndpoints(resource, pool)
 		}
-		if pool.Spec.Kind == "external" && pool.Spec.Discovery != nil {
-			s.addIssue(IssueInvalidDeclaration, resource, "spec.discovery", "external pools cannot configure dynamic discovery")
-		}
-		s.validateDiscovery(resource, pool)
-		s.validateEndpoints(resource, pool)
 		if pool.Spec.CredentialRef == "" && pool.Spec.UpstreamAuth != "none" {
 			s.addIssue(
 				IssueCredentialUnavailable,
@@ -669,10 +672,10 @@ func (s *compileState) compilePools() {
 			s.plan.DiscoveryBindings = append(s.plan.DiscoveryBindings, planv1.DiscoveryBinding{
 				PoolUID: pool.Meta.UID, BindingID: bindingID,
 			})
-			s.required["dynamic-discovery"] = "1"
+			s.required[capabilities.DynamicDiscovery] = capabilities.PlanVersion1
 		}
 		if len(staticEndpoints) != 0 {
-			s.required["static-endpoints"] = "1"
+			s.required[capabilities.StaticEndpoints] = capabilities.PlanVersion1
 		}
 		s.plan.Pools = append(s.plan.Pools, planv1.BackendPool{
 			ID:                  pool.Meta.Name,
@@ -878,22 +881,8 @@ func (s *compileState) compileMount(
 		ImplementationID: resolved.implementationID,
 	}
 	s.pinned[pluginKey(namespace, pinned.Name, pinned.Version)] = pinned
-	for _, capability := range resolved.requiredCaps {
-		name, version := splitCapability(capability)
-		availableVersion, exists := s.input.HostCapabilities[name]
-		if !exists {
-			availableVersion, exists = s.input.HostCapabilities[capability]
-		}
-		if !exists || (version != "" && availableVersion != "" && availableVersion != version) {
-			s.addIssue(
-				IssueUnsupportedCapability,
-				where.resource,
-				where.field,
-				fmt.Sprintf("plugin %q requires unavailable capability %q", mount.Active, capability),
-			)
-			return planv1.Stage{}, false
-		}
-		s.required[name] = version
+	if !s.requireMountCapabilities(resolved, mount, where) {
+		return planv1.Stage{}, false
 	}
 	if resolved.declaration != nil {
 		s.selectDeclaration(resolved.declaration.Meta, "PluginVersion", resolved.declaration.Meta.Name+"@"+resolved.version)
@@ -945,6 +934,38 @@ func (s *compileState) compileMount(
 		AllowedPools:          append([]string(nil), where.allowedPools...),
 		Config:                config,
 	}, true
+}
+
+func (s *compileState) requireMountCapabilities(resolved resolvedPlugin, mount adminv1.PluginMount, where mountContext) bool {
+	if resolved.carrier != string(plugin.RuntimeBuiltin) {
+		// The live external carrier has a narrower, separate host surface.
+		// Other external carriers are not executable in Core.
+		if len(resolved.requiredCaps) != 0 &&
+			(resolved.carrier != string(plugin.RuntimeGRPC) || capabilities.CheckGRPCPrivileges(resolved.requiredCaps, nil) != nil) {
+			s.addIssue(IssueUnsupportedCapability, where.resource, where.field,
+				fmt.Sprintf("plugin %q requires unavailable carrier capabilities %q", mount.Active, resolved.requiredCaps))
+			return false
+		}
+		return true
+	}
+
+	required := slices.Clone(resolved.requiredCaps)
+	if s.registry != nil {
+		if factory, ok := s.registry.Get(resolved.name + "@builtin"); ok {
+			required = append(required, factory.Manifest().RequiredCapabilities...)
+		}
+	}
+	for _, capability := range required {
+		name, version := splitCapability(capability)
+		availableVersion, exists := capabilities.Resolve(s.input.HostCapabilities, name, version)
+		if !exists {
+			s.addIssue(IssueUnsupportedCapability, where.resource, where.field,
+				fmt.Sprintf("plugin %q requires unavailable capability %q", mount.Active, capability))
+			return false
+		}
+		s.required[name] = availableVersion
+	}
+	return true
 }
 
 // validateExplicitRestrictions rejects known unwired combinations before the
@@ -1150,7 +1171,7 @@ func (s *compileState) executableExternalDeclaration(key string, spec adminv1.Pl
 		spec.Carrier == string(manifest.Runtime) && spec.Category == string(manifest.Category) &&
 		spec.ImplementationID == manifest.ImplementationID &&
 		(spec.CarrierProtocol == "" || spec.CarrierProtocol == manifest.CarrierVersion) &&
-		len(spec.Permissions) == 0 && len(spec.RequiredCapabilities) == 0 &&
+		capabilities.CheckGRPCPrivileges(spec.RequiredCapabilities, spec.Permissions) == nil &&
 		stagesAreSubset(spec.Stages, manifest.Stages)
 }
 
@@ -1276,11 +1297,7 @@ func (s *compileState) validateEndpoints(resource string, pool adminv1.BackendPo
 				"endpoint must be an absolute URL without credentials, query, or fragment")
 			continue
 		}
-		switch {
-		case pool.Spec.Kind == "external" && parsed.Scheme != "https":
-			s.addIssue(IssueInvalidEndpoint, resource, fmt.Sprintf("spec.staticEndpoints[%d].address", i),
-				"external pools require an absolute HTTPS endpoint")
-		case pool.Spec.Kind != "external" && parsed.Scheme != "http" && parsed.Scheme != "https":
+		if parsed.Scheme != "http" && parsed.Scheme != "https" {
 			s.addIssue(IssueInvalidEndpoint, resource, fmt.Sprintf("spec.staticEndpoints[%d].address", i),
 				"self-hosted pools require an absolute HTTP or HTTPS endpoint")
 		}
@@ -1305,9 +1322,17 @@ func (s *compileState) finishPlan() {
 		s.plan.CredentialVersions = append(s.plan.CredentialVersions, credential)
 	}
 	if containsPlugin(s.plan.PluginVersions, "openai-chat") {
-		s.required["chat.v1"] = "1"
+		s.required[capabilities.Chat] = capabilities.PlanVersion1
 	}
-	for name, version := range s.required {
+	for _, name := range slices.Sorted(maps.Keys(s.required)) {
+		version := s.required[name]
+		if s.input.HostCapabilities != nil {
+			if _, ok := capabilities.Resolve(s.input.HostCapabilities, name, version); !ok {
+				s.addIssue(IssueUnsupportedCapability, "release", "requiredCapabilities",
+					fmt.Sprintf("Core does not support required plan capability %q (version %q)", name, version))
+				continue
+			}
+		}
 		s.plan.RequiredCapabilities = append(s.plan.RequiredCapabilities, planv1.CapabilityRequirement{
 			Name: name, Version: version,
 		})
@@ -1421,6 +1446,8 @@ var catalogOnlyPlugins = []CapabilityEntry{
 	{Name: "session-sticky", Version: "builtin", Category: "l2", Carrier: "builtin", Stages: []string{"Score"}, State: CapabilityRegistered},
 	{Name: "header-match", Version: "builtin", Category: "l1", Carrier: "builtin", Stages: []string{"Match"}, State: CapabilityPreheatable},
 	{Name: "quota", Version: "builtin", Category: "l1", Carrier: "builtin", Stages: []string{"RequestAdmit"}, State: CapabilityPreheatable},
+	{Name: "openai-responses", Version: "builtin", Category: "protocol", Carrier: "builtin", Stages: []string{"Identify", "Decode", "Encode", "EncodeUpstream", "DecodeUpstream"}, State: CapabilityRegistered,
+		Note: "OpenAI Responses requires shared state ownership and registration before downstream delivery"},
 }
 
 var catalogRestrictions = []CapabilityRestriction{

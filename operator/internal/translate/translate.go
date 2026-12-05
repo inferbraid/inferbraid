@@ -32,7 +32,11 @@ type CredentialTranslator struct {
 }
 
 func Entry(object *operatorv1alpha1.Entry) adminv1.Entry {
-	return adminv1.Entry{Meta: resourceMeta(object.ObjectMeta), Spec: object.Spec}
+	return adminv1.Entry{
+		Meta:     resourceMeta(object.ObjectMeta),
+		Spec:     object.Spec.EntrySpec,
+		AuthMode: string(object.Spec.AuthMode),
+	}
 }
 
 func ModelRoute(object *operatorv1alpha1.ModelRoute) adminv1.ModelRoute {

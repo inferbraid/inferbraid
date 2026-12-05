@@ -21,10 +21,9 @@ import (
 
 const maxAdminBodyBytes = 4 << 20
 
-// AuthorizeFunc is supplied by the Admin server. It must enforce bearer-token
-// identity, permission, namespace and release-group scope before any handler
-// reads or mutates authoritative discovery state.
-type AuthorizeFunc func(w http.ResponseWriter, r *http.Request, permission, namespace string) bool
+// AuthorizeFunc authenticates the Admin grant and verifies its permission and
+// namespace. The handler applies its release-group scope to the stored binding.
+type AuthorizeFunc func(w http.ResponseWriter, r *http.Request, permission, namespace string) (AdminGrant, bool)
 
 // AdminHandlers implements the HTTP-facing discovery surface.
 type AdminHandlers struct {
@@ -49,7 +48,8 @@ type AdminObservationResult struct {
 // optional pool UID or pool name filter.
 func (h *AdminHandlers) HandleListBindings(w http.ResponseWriter, r *http.Request) {
 	namespace := normalizedNamespace(r.PathValue("ns"))
-	if !h.authorized(w, r, adminv1.PermissionDiscoveryRead, namespace) {
+	grant, ok := h.authorized(w, r, adminv1.PermissionDiscoveryRead, namespace)
+	if !ok {
 		return
 	}
 	poolUID := strings.TrimSpace(r.URL.Query().Get("poolUid"))
@@ -71,6 +71,12 @@ func (h *AdminHandlers) HandleListBindings(w http.ResponseWriter, r *http.Reques
 	}
 	out := make([]adminv1.DiscoveryBinding, 0, len(snapshots))
 	for _, snapshot := range snapshots {
+		if err := h.checkBindingScope(r.Context(), snapshot, grant); errors.Is(err, errReleaseGroupForbidden) {
+			continue
+		} else if err != nil {
+			writeDiscoveryError(w, err)
+			return
+		}
 		out = append(out, adminv1.DiscoveryBinding{
 			Namespace:        snapshot.Key.Namespace,
 			PoolUID:          snapshot.Key.PoolUID,
@@ -84,14 +90,15 @@ func (h *AdminHandlers) HandleListBindings(w http.ResponseWriter, r *http.Reques
 // HandleSetWriter advances one binding's trusted writer generation.
 func (h *AdminHandlers) HandleSetWriter(w http.ResponseWriter, r *http.Request) {
 	namespace := normalizedNamespace(r.PathValue("ns"))
-	if !h.authorized(w, r, adminv1.PermissionDiscoveryWrite, namespace) {
+	grant, ok := h.authorized(w, r, adminv1.PermissionDiscoveryWrite, namespace)
+	if !ok {
 		return
 	}
 	var in adminv1.SetWriterRequest
 	if !decodeDiscoveryJSON(w, r, &in) {
 		return
 	}
-	key, err := h.resolveBinding(r.Context(), namespace, r.PathValue("bindingId"), in.PoolUID)
+	ctx, key, err := h.authorizeMutation(r.Context(), namespace, r.PathValue("bindingId"), in.PoolUID, grant)
 	if err != nil {
 		writeDiscoveryError(w, err)
 		return
@@ -101,7 +108,11 @@ func (h *AdminHandlers) HandleSetWriter(w http.ResponseWriter, r *http.Request) 
 		writeDiscoveryError(w, invalidDiscoveryArgument("invalid expectedGeneration"))
 		return
 	}
-	lease, err := h.Authority.HandoffWriter(r.Context(), key, HandoffWriterRequest{
+	if strings.TrimSpace(in.WriterID) == "" {
+		writeDiscoveryError(w, invalidDiscoveryArgument("writerId is required"))
+		return
+	}
+	lease, err := h.Authority.HandoffWriter(ctx, key, HandoffWriterRequest{
 		ExpectedGeneration: expected, WriterID: in.WriterID,
 	})
 	if err != nil {
@@ -119,14 +130,20 @@ func (h *AdminHandlers) HandleSetWriter(w http.ResponseWriter, r *http.Request) 
 // transaction; stale or mismatched rounds never extend the DP view.
 func (h *AdminHandlers) HandleReplaceEndpoints(w http.ResponseWriter, r *http.Request) {
 	namespace := normalizedNamespace(r.PathValue("ns"))
-	if !h.authorized(w, r, adminv1.PermissionDiscoveryWrite, namespace) {
+	grant, ok := h.authorized(w, r, adminv1.PermissionDiscoveryWrite, namespace)
+	if !ok {
 		return
 	}
 	var in adminv1.ReplaceEndpointsRequest
 	if !decodeDiscoveryJSON(w, r, &in) {
 		return
 	}
-	key, err := h.resolveBinding(r.Context(), namespace, r.PathValue("bindingId"), in.PoolUID)
+	if in.ObservationRoundID != "" {
+		if _, ok := h.authorized(w, r, adminv1.PermissionObservationClaim, namespace); !ok {
+			return
+		}
+	}
+	ctx, key, err := h.authorizeMutation(r.Context(), namespace, r.PathValue("bindingId"), in.PoolUID, grant)
 	if err != nil {
 		writeDiscoveryError(w, err)
 		return
@@ -155,8 +172,8 @@ func (h *AdminHandlers) HandleReplaceEndpoints(w http.ResponseWriter, r *http.Re
 			writeDiscoveryError(w, buildErr)
 			return
 		}
-		ack, ackErr := h.Authority.AcknowledgeObservation(r.Context(), key, ObservationResult{
-			RoundID: in.ObservationRoundID, WriterID: writerIDForGeneration(r.Context(), h.Authority, key, generation),
+		ack, ackErr := h.Authority.AcknowledgeObservation(ctx, key, ObservationResult{
+			RoundID:          in.ObservationRoundID,
 			WriterGeneration: generation, InventoryVersion: version,
 			InventoryDigest: candidate.Digest, FullInventory: true,
 			Endpoints: fromAdminEndpoints(in.Endpoints),
@@ -167,8 +184,7 @@ func (h *AdminHandlers) HandleReplaceEndpoints(w http.ResponseWriter, r *http.Re
 		}
 		inventory = ack.Inventory
 	} else {
-		inventory, err = h.Authority.ReplaceInventory(r.Context(), key, ReplaceInventoryRequest{
-			WriterID:         writerIDForGeneration(r.Context(), h.Authority, key, generation),
+		inventory, err = h.Authority.ReplaceInventory(ctx, key, ReplaceInventoryRequest{
 			WriterGeneration: generation, Version: version,
 			Endpoints: fromAdminEndpoints(in.Endpoints),
 		})
@@ -188,14 +204,15 @@ func (h *AdminHandlers) HandleReplaceEndpoints(w http.ResponseWriter, r *http.Re
 // HandleClaimObservation freezes one batch of pending DP refreshes.
 func (h *AdminHandlers) HandleClaimObservation(w http.ResponseWriter, r *http.Request) {
 	namespace := normalizedNamespace(r.PathValue("ns"))
-	if !h.authorized(w, r, adminv1.PermissionObservationClaim, namespace) {
+	grant, ok := h.authorized(w, r, adminv1.PermissionObservationClaim, namespace)
+	if !ok {
 		return
 	}
 	var in adminv1.ClaimObservationRequest
 	if !decodeDiscoveryJSON(w, r, &in) {
 		return
 	}
-	key, err := h.resolveBinding(r.Context(), namespace, r.PathValue("bindingId"), in.PoolUID)
+	ctx, key, err := h.authorizeMutation(r.Context(), namespace, r.PathValue("bindingId"), in.PoolUID, grant)
 	if err != nil {
 		writeDiscoveryError(w, err)
 		return
@@ -205,8 +222,8 @@ func (h *AdminHandlers) HandleClaimObservation(w http.ResponseWriter, r *http.Re
 		writeDiscoveryError(w, invalidDiscoveryArgument("invalid writerGeneration"))
 		return
 	}
-	round, err := h.Authority.ClaimObservation(r.Context(), key, ClaimObservationRequest{
-		ClaimID: in.RequestID, WriterID: writerIDForGeneration(r.Context(), h.Authority, key, generation),
+	round, err := h.Authority.ClaimObservation(ctx, key, ClaimObservationRequest{
+		ClaimID:          in.RequestID,
 		WriterGeneration: generation,
 	})
 	if err != nil {
@@ -232,14 +249,20 @@ func (h *AdminHandlers) HandleClaimObservation(w http.ResponseWriter, r *http.Re
 // the inventory that the DP may apply for the frozen refresh set.
 func (h *AdminHandlers) HandleAcknowledgeObservation(w http.ResponseWriter, r *http.Request) {
 	namespace := normalizedNamespace(r.PathValue("ns"))
-	if !h.authorized(w, r, adminv1.PermissionObservationClaim, namespace) {
+	grant, ok := h.authorized(w, r, adminv1.PermissionObservationClaim, namespace)
+	if !ok {
 		return
 	}
 	var in AdminObservationResult
 	if !decodeDiscoveryJSON(w, r, &in) {
 		return
 	}
-	key, err := h.resolveBinding(r.Context(), namespace, r.PathValue("bindingId"), in.PoolUID)
+	if in.FullInventory {
+		if _, ok := h.authorized(w, r, adminv1.PermissionDiscoveryWrite, namespace); !ok {
+			return
+		}
+	}
+	ctx, key, err := h.authorizeMutation(r.Context(), namespace, r.PathValue("bindingId"), in.PoolUID, grant)
 	if err != nil {
 		writeDiscoveryError(w, err)
 		return
@@ -254,8 +277,8 @@ func (h *AdminHandlers) HandleAcknowledgeObservation(w http.ResponseWriter, r *h
 		writeDiscoveryError(w, invalidDiscoveryArgument("invalid inventoryVersion"))
 		return
 	}
-	ack, err := h.Authority.AcknowledgeObservation(r.Context(), key, ObservationResult{
-		RoundID: in.RoundID, WriterID: writerIDForGeneration(r.Context(), h.Authority, key, generation),
+	ack, err := h.Authority.AcknowledgeObservation(ctx, key, ObservationResult{
+		RoundID:          in.RoundID,
 		WriterGeneration: generation, InventoryVersion: version,
 		InventoryDigest: in.InventoryDigest, FullInventory: in.FullInventory,
 		Endpoints: fromAdminEndpoints(in.Endpoints),
@@ -276,10 +299,10 @@ func (h *AdminHandlers) HandleAcknowledgeObservation(w http.ResponseWriter, r *h
 	})
 }
 
-func (h *AdminHandlers) authorized(w http.ResponseWriter, r *http.Request, permission, namespace string) bool {
+func (h *AdminHandlers) authorized(w http.ResponseWriter, r *http.Request, permission, namespace string) (AdminGrant, bool) {
 	if h.Authorize == nil {
 		writeDiscoveryError(w, fmt.Errorf("admin discovery: authorizer is not configured"))
-		return false
+		return AdminGrant{}, false
 	}
 	return h.Authorize(w, r, permission, namespace)
 }
@@ -295,10 +318,17 @@ func (h *AdminHandlers) resolveBinding(ctx context.Context, namespace, bindingID
 	if err != nil {
 		return BindingKey{}, err
 	}
+	var match BindingKey
 	for _, snapshot := range snapshots {
 		if snapshot.Key.BindingID == bindingID {
-			return snapshot.Key, nil
+			if match.PoolUID != "" {
+				return BindingKey{}, invalidDiscoveryArgument("poolUid is required when bindingId is ambiguous")
+			}
+			match = snapshot.Key
 		}
+	}
+	if match.PoolUID != "" {
+		return match, nil
 	}
 	return BindingKey{}, fmt.Errorf("%w: %s", store.ErrNotFound, bindingID)
 }
@@ -397,14 +427,6 @@ func poolUIDFromStore(ctx context.Context, st store.Store, namespace, poolName s
 	return pool.Meta.UID, nil
 }
 
-func writerIDForGeneration(ctx context.Context, authority *Authority, key BindingKey, generation uint64) string {
-	snapshot, err := authority.Snapshot(ctx, key)
-	if err != nil || snapshot.Writer.Generation != generation {
-		return ""
-	}
-	return snapshot.Writer.WriterID
-}
-
 func refreshIDValues(refreshes []RefreshRegistration) []string {
 	out := make([]string, 0, len(refreshes))
 	for _, refresh := range refreshes {
@@ -466,6 +488,8 @@ func invalidDiscoveryArgument(message string) error { return &argumentError{mess
 func writeDiscoveryError(w http.ResponseWriter, err error) {
 	apiErr := &adminv1.APIError{Code: adminv1.ErrorInvalidArgument, Status: http.StatusBadRequest, Message: err.Error()}
 	switch {
+	case errors.Is(err, ErrWriterForbidden), errors.Is(err, errReleaseGroupForbidden):
+		apiErr.Code, apiErr.Status = adminv1.ErrorForbidden, http.StatusForbidden
 	case errors.Is(err, store.ErrNotFound):
 		apiErr.Code, apiErr.Status = adminv1.ErrorNotFound, http.StatusNotFound
 	case errors.Is(err, store.ErrNotSupported):

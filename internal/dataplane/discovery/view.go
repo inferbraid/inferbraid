@@ -184,6 +184,12 @@ func (v *View) BeginRefresh(scope syncv1.StreamScope, refreshID string) (syncv1.
 	}, nil
 }
 
+func (v *View) cancelRefresh(refreshID string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.refreshes, refreshID)
+}
+
 // ApplyRefresh validates and applies an authoritative result, then extends
 // freshness from the recorded local t0 rather than receipt time.
 func (v *View) ApplyRefresh(result syncv1.RefreshResult) error {
@@ -195,6 +201,10 @@ func (v *View) ApplyRefresh(result syncv1.RefreshResult) error {
 		return ErrStaleSession
 	}
 	delete(v.refreshes, result.RefreshID)
+	deadline := attempt.startedAt.Add(v.validityCap)
+	if !v.clock.Now().Before(deadline) {
+		return ErrStaleRefresh
+	}
 	key := scopeKey(result.Scope)
 	current, exists := v.partitions[key]
 	if exists && (current.Version != attempt.version || current.Digest != attempt.digest) &&
@@ -214,7 +224,7 @@ func (v *View) ApplyRefresh(result syncv1.RefreshResult) error {
 	} else if !exists || current.Version != result.Version || current.Digest != result.Digest {
 		return ErrStaleRefresh
 	}
-	current.ValidUntil = attempt.startedAt.Add(v.validityCap)
+	current.ValidUntil = deadline
 	v.partitions[key] = current
 	return nil
 }
@@ -281,7 +291,9 @@ func (v *View) ForNewAttempt(
 	if !known {
 		return AttemptView{}, ErrUnknown
 	}
-	fresh := v.Fresh(scope)
+	// Compute freshness from the same partition copy as the endpoints; a
+	// concurrent refresh must not lend its deadline to an older payload.
+	fresh := !partition.ValidUntil.IsZero() && v.clock.Now().Before(partition.ValidUntil)
 	if !fresh && mode != LastInventory {
 		return AttemptView{}, ErrExpired
 	}

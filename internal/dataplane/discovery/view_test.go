@@ -103,8 +103,8 @@ func TestRefreshUsesLocalAnchorAndRejectsLateOrOldSessionResult(t *testing.T) {
 	if err := view.ApplyRefresh(syncv1.RefreshResult{
 		RefreshID: current.RefreshID, Scope: scope, Version: "7",
 		Digest: discovery.Digest(payload), SessionGeneration: "session-2",
-	}); err != nil {
-		t.Fatal(err)
+	}); !errors.Is(err, discovery.ErrStaleRefresh) {
+		t.Fatalf("expired local refresh = %v", err)
 	}
 	if view.Fresh(scope) {
 		t.Fatal("late refresh extended validity from receipt time")

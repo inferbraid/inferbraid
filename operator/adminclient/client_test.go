@@ -25,13 +25,28 @@ func TestPutEntryUsesAdminContractAndBearerIdentity(t *testing.T) {
 		if got := r.Header.Get("If-Match"); got != "rev-1" {
 			t.Errorf("If-Match = %q", got)
 		}
-		var spec adminv1.EntrySpec
-		if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
+		var input struct {
+			adminv1.EntrySpec
+			AuthMode json.RawMessage `json:"authMode"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
+		var mode string
+		if input.PrimaryAuth == nil {
+			if input.AuthMode != nil {
+				t.Errorf("legacy PutEntry must omit authMode, got %s", input.AuthMode)
+			}
+		} else if err := json.Unmarshal(input.AuthMode, &mode); err != nil || mode != "public" || input.PrimaryAuth.Active != "api-key@builtin" {
+			t.Errorf("public write must include mode and primary authentication: mode=%s, primaryAuth=%+v, err=%v",
+				input.AuthMode, input.PrimaryAuth, err)
+		}
 		_ = json.NewEncoder(w).Encode(adminv1.Entry{
-			Meta: adminv1.ResourceMeta{Namespace: "team a", Name: "chat/prod", Revision: "rev-2"},
-			Spec: spec,
+			Meta:     adminv1.ResourceMeta{Namespace: "team a", Name: "chat/prod", Revision: "rev-2"},
+			Spec:     input.EntrySpec,
+			AuthMode: mode,
 		})
 	}))
 	defer server.Close()
@@ -55,6 +70,12 @@ func TestPutEntryUsesAdminContractAndBearerIdentity(t *testing.T) {
 	}
 	if got.Meta.Revision != "rev-2" || got.Spec.Listener != "public" {
 		t.Fatalf("PutEntry() = %#v", got)
+	}
+	got, err = client.PutEntryWithAuthMode(t.Context(), "team a", "chat/prod", "rev-1", adminv1.EntrySpec{
+		Listener: "public", PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin"},
+	}, "public")
+	if err != nil || got.AuthMode != "public" {
+		t.Fatalf("explicit PutEntry() = %#v, %v", got, err)
 	}
 }
 

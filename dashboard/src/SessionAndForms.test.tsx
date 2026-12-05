@@ -198,6 +198,7 @@ describe('form bug fixes', () => {
     await user.click(await screen.findByTestId('new-caller-key'))
     await user.type(screen.getByTestId('field-ck-name'), 'team-shared')
     await user.type(screen.getByTestId('field-ck-models'), 'demo-model')
+    await user.type(screen.getByTestId('field-ck-expires'), '2099-01-01T00:00:00Z')
     await user.click(screen.getByTestId('save-caller-key'))
 
     const revealed = await screen.findByTestId('revealed-caller-key-value')
@@ -206,7 +207,17 @@ describe('form bug fixes', () => {
 
     const row = await screen.findByTestId('caller-key-row-team-shared')
     expect(row).toHaveTextContent('subject team-shared')
+    expect(row).toHaveTextContent('demo-model')
+    expect(row).toHaveTextContent('2099-01-01T00:00:00Z')
     expect(screen.getByTestId('caller-key-status-team-shared')).toHaveTextContent('Active')
+
+    await user.click(screen.getByTestId('edit-caller-key-team-shared'))
+    await user.clear(screen.getByTestId('field-ck-models'))
+    await user.clear(screen.getByTestId('field-ck-expires'))
+    await user.click(screen.getByTestId('save-caller-key'))
+    await waitFor(() => expect(row).toHaveTextContent('All models'))
+    expect(row).not.toHaveTextContent('2099-01-01T00:00:00Z')
+    await user.click(screen.getByTestId('close-caller-key-dialog'))
 
     await user.click(screen.getByTestId('toggle-caller-key-team-shared'))
     await waitFor(() => expect(screen.getByTestId('caller-key-status-team-shared')).toHaveTextContent('Disabled'))

@@ -161,23 +161,28 @@ func TestFullPluginChainPublishUpgradeRollbackExplain(t *testing.T) {
 	})
 }
 
-func TestExternalPoolSkipsL2AndRequiresHTTPS(t *testing.T) {
+func TestExternalPoolRejectsHTTPDeclaration(t *testing.T) {
 	poolA := mockopenai.New(mockopenai.WithInstanceID("external-a"))
-	poolB := mockopenai.New(mockopenai.WithInstanceID("unused-b"))
 	poolAURL := startMock(t, poolA)
-	poolBURL := startMock(t, poolB)
 
 	process := startFullProcess(t, tempStore(t))
 	t.Cleanup(func() { process.stop(t) })
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	set := putFullDeclarations(t, client, process.admin, poolAURL, poolBURL, "external")
-	// Plain HTTP is rejected before a candidate can be published, so the
-	// external pool never reaches the live proxy path.
-	assertReleaseIssue(t, client, process.admin, adminv1.ReleaseRequest{
-		RequestID: "full-external-http", ReleaseGroup: fullGroup,
-		Selections: selections(set),
-	}, "spec.staticEndpoints[0].address", "invalid_endpoint")
+	response := adminRequest(t, client, http.MethodPut, process.admin+"/admin/v1/namespaces/default/pools/pool-a", "",
+		adminv1.BackendPoolSpec{
+			Kind: "external", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"}, UpstreamAuth: "none",
+			StaticEndpoints: []adminv1.Endpoint{{ID: "one", Generation: "1", Address: poolAURL, Selectable: true}},
+		})
+	defer response.Body.Close()
+	var rejected adminv1.APIError
+	if err := json.NewDecoder(response.Body).Decode(&rejected); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusBadRequest || len(rejected.Issues) != 1 ||
+		rejected.Issues[0].FieldPath != "spec.staticEndpoints[0].address" {
+		t.Fatalf("external pool with HTTP status=%d issues=%+v", response.StatusCode, rejected.Issues)
+	}
 	if poolA.ChatRequests.Load() != 0 {
 		t.Fatal("external pool without HTTPS must not dial")
 	}
@@ -257,7 +262,7 @@ func TestDeferredCapabilitiesExplicitSkip(t *testing.T) {
 		t.Skip("SKIP: Chat↔Messages cross-protocol tool stream needs protocol family combo e2e fixtures beyond mock openai chat; covered by protocol contract tests")
 	})
 	t.Run("cross_DP_response_state", func(t *testing.T) {
-		t.Skip("SKIP: cross-DP Responses state ownership requires shared durable StateStore; process-local MemoryStateStore reject path is covered above")
+		t.Skip("SKIP: Core does not publish Responses routes; cross-DP state ownership and registration before delivery are not wired")
 	})
 	t.Run("request_path_same_pool_reselect", func(t *testing.T) {
 		t.Skip("SKIP: same-pool reselect has attempt-lifecycle unit coverage; cross-pool failover is tested separately")

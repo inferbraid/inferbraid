@@ -28,6 +28,7 @@ for source in deploy/core/*.yaml; do
   target="$out/$(basename "$source")"
   sed "s|IMAGE_PLACEHOLDER|${image}|g" "$source" >"$target"
 done
+cp deploy/core/README.md "$out/README.md"
 
 if grep -R "IMAGE_PLACEHOLDER" "$out" >/dev/null 2>&1; then
   echo "ERROR: rendered manifests still contain IMAGE_PLACEHOLDER" >&2

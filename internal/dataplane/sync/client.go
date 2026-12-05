@@ -12,6 +12,7 @@ import (
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 )
 
 var (
@@ -40,8 +41,11 @@ type RevocationSink interface {
 	BeginRefresh(string) (syncv1.Refresh, error)
 	ApplyRefresh(syncv1.RefreshResult) error
 	ApplySnapshot(syncv1.Snapshot) error
+	FreshForSession(string) bool
+	RejectRefresh(string)
 	CheckNewUse(syncv1.RevocationKind, string) error
 	Track(context.Context, syncv1.RevocationKind, string) (context.Context, func())
+	TrackCancellation(syncv1.RevocationKind, string, context.CancelCauseFunc) func()
 }
 
 // WarmupHook prepares one class of immutable plan dependency.
@@ -64,7 +68,7 @@ type Config struct {
 	BuiltinVersions []syncv1.ImplementationVersion
 	Holder          *plan.Holder
 	Warmup          WarmupHooks
-	PrepareRuntime  func(context.Context, planv1.Plan) (PreparedRuntime, error)
+	PrepareRuntime  func(context.Context, planv1.Plan, bool) (PreparedRuntime, error)
 	Revocations     RevocationSink
 }
 
@@ -84,7 +88,7 @@ type Client struct {
 	builtinVersions []syncv1.ImplementationVersion
 	holder          *plan.Holder
 	warmup          WarmupHooks
-	prepareRuntime  func(context.Context, planv1.Plan) (PreparedRuntime, error)
+	prepareRuntime  func(context.Context, planv1.Plan, bool) (PreparedRuntime, error)
 	revocations     RevocationSink
 
 	transition sync.Mutex
@@ -289,7 +293,8 @@ func (s *Session) HandleRevocationMessage(msg syncv1.ControlMessage) ([]syncv1.C
 	}
 	c := s.client
 	c.mu.Lock()
-	valid := c.currentSession == s.id && c.sessionGeneration != ""
+	generation := c.sessionGeneration
+	valid := c.currentSession == s.id && generation != ""
 	c.mu.Unlock()
 	if !valid {
 		return nil, ErrStaleSession
@@ -308,6 +313,8 @@ func (s *Session) HandleRevocationMessage(msg syncv1.ControlMessage) ([]syncv1.C
 		}
 	case msg.Delta != nil && msg.Delta.Scope.Kind == syncv1.StreamRevocations:
 		return []syncv1.ControlMessage{c.revocationResync("delta_not_supported")}, nil
+	case msg.Nack != nil && msg.Nack.Stage == "refresh":
+		c.revocations.RejectRefresh(generation)
 	}
 	return nil, nil
 }
@@ -349,6 +356,28 @@ func (c *Client) TrackStream(
 	return c.revocations.Track(parent, kind, versionID)
 }
 
+// RevocationsPending reports whether the configured view cannot support warmup yet.
+func (c *Client) RevocationsPending() bool {
+	if c == nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.revocationsReadyLocked()
+}
+
+func (c *Client) revocationsReadyLocked() bool {
+	return c.revocations == nil || c.revocations.FreshForSession(c.sessionGeneration)
+}
+
+// TrackCancellation links one already-owned work context to a revocable version.
+func (c *Client) TrackCancellation(kind syncv1.RevocationKind, versionID string, cancel context.CancelCauseFunc) func() {
+	if c == nil || c.revocations == nil {
+		return func() {}
+	}
+	return c.revocations.TrackCancellation(kind, versionID, cancel)
+}
+
 // Prepare validates and warms a full candidate plan without changing request traffic.
 func (s *Session) Prepare(
 	ctx context.Context,
@@ -383,6 +412,9 @@ func (s *Session) prepare(ctx context.Context, command syncv1.Prepare, candidate
 	}
 	if reason == "" && !committed && c.admitted && command.AdmissionGeneration != c.admissionGeneration {
 		reason = "stale_admission"
+	}
+	if reason == "" && !c.revocationsReadyLocked() {
+		reason = "revocations_refresh_pending"
 	}
 	if reason != "" {
 		c.mu.Unlock()
@@ -424,7 +456,7 @@ func (s *Session) prepare(ctx context.Context, command syncv1.Prepare, candidate
 
 	next := &stagedPlan{command: command, plan: validated, sequence: sequence}
 	if c.prepareRuntime != nil {
-		runtime, err := c.prepareRuntime(ctx, plan.Clone(validated))
+		runtime, err := c.prepareRuntime(ctx, plan.Clone(validated), committed)
 		if err != nil {
 			return nack(command.ReleaseID, "prepare", fmt.Sprintf("warmup_runtime: %v", err))
 		}
@@ -437,6 +469,9 @@ func (s *Session) prepare(ctx context.Context, command syncv1.Prepare, candidate
 	defer c.mu.Unlock()
 	if reason := c.validateCommandLocked(s.id, command.ReleaseGroup, command.SessionGeneration); reason != "" {
 		return nack(command.ReleaseID, "prepare", reason)
+	}
+	if !c.revocationsReadyLocked() {
+		return nack(command.ReleaseID, "prepare", "revocations_refresh_pending")
 	}
 	if sequence != c.prepareSequence {
 		return nack(command.ReleaseID, "prepare", "superseded_prepare")
@@ -474,6 +509,10 @@ func (s *Session) Activate(command syncv1.Activate) []syncv1.ControlMessage {
 	if reason != "" {
 		c.mu.Unlock()
 		return []syncv1.ControlMessage{nack(command.ReleaseID, "activate", reason)}
+	}
+	if !c.revocationsReadyLocked() {
+		c.mu.Unlock()
+		return []syncv1.ControlMessage{nack(command.ReleaseID, "activate", "revocations_refresh_pending")}
 	}
 	current, hasCurrent := c.holder.Load()
 	if hasCurrent && current.Revision == command.Revision && current.Digest == command.PlanDigest {
@@ -599,6 +638,31 @@ func (c *Client) NeedsAdmission() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return !c.closed && !c.admitted && c.draining == nil
+}
+
+// RequestAdmissionIfNeeded retries ingress admission for a local plan after a
+// transient refusal. It does not change ingress state or replace an Apply.
+func (s *Session) RequestAdmissionIfNeeded() *syncv1.RequestAdmission {
+	if s == nil || s.client == nil {
+		return nil
+	}
+	c := s.client
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.admitted || c.draining != nil || c.currentSession != s.id ||
+		c.sessionGeneration == "" || !c.revocationsReadyLocked() {
+		return nil
+	}
+	current, ok := c.holder.Load()
+	if !ok {
+		return nil
+	}
+	return &syncv1.RequestAdmission{
+		ReleaseGroup:      current.ReleaseGroup,
+		Revision:          current.Revision,
+		PlanDigest:        current.Digest,
+		SessionGeneration: c.sessionGeneration,
+	}
 }
 
 // CurrentPlan returns an isolated copy of the applied plan.
@@ -819,11 +883,9 @@ func nack(releaseID, stage, reason string) syncv1.ControlMessage {
 }
 
 func supportsCapability(available []string, requirement planv1.CapabilityRequirement) bool {
-	token := requirement.Name
-	if requirement.Version != "" {
-		token += "@" + requirement.Version
-	}
-	return contains(available, token)
+	return slices.ContainsFunc(available, func(token string) bool {
+		return capabilities.MatchToken(token, requirement)
+	})
 }
 
 func contains(values []string, target string) bool {

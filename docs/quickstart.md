@@ -123,11 +123,12 @@ For SSE, use the same headers, add `"stream": true` to the JSON body, and pass `
 | Flag | Purpose |
 | --- | --- |
 | `--mode merged\|cp\|dp` | Default `merged`; use `cp` for configuration and releases, `dp` for inference in a split deployment. |
-| `--listen` / `--admin-listen` | Inference / Admin and Dashboard listen addresses. Defaults: `:8080` / `:9090`. |
+| `--listen` / `--admin-listen` | Inference / Admin and Dashboard addresses. Merged defaults: `:8080` / `127.0.0.1:9090`. Split CP defaults to `:9090` with mTLS. |
 | `--release-group` | Runtime group targeted by a release. Default: `default`. |
 | `--store` | Configuration Store DSN. The quickstart uses an absolute SQLite path, such as `sqlite:///var/lib/inferbraid/inferbraid.db`. The CLI defaults to `sqlite:///tmp/inferbraid.db`. DP does not use this flag. |
 | `--production` | Enables strict security defaults. Rejects empty tokens and `test-token`; does not add TLS to the merged listeners. |
 | `--admin-token-file` | Reads the Admin token from a file. Prefer this to the development-only `--admin-token` flag. |
+| `--allow-insecure-admin` | Allow non-loopback Admin without production configuration in merged mode. Development only; incompatible with `--production`. |
 | `--operator-token-file` | Optional, separate CRD sync token; merged or CP only. |
 | `--disable-dashboard` / `--dashboard-dir` | Disable the Dashboard, or override embedded assets with a directory containing `index.html`. |
 | `--plugin-catalog-file` | Trusted JSON catalog of installed external versions. See [plugin development](plugins.md). |
@@ -136,10 +137,10 @@ For SSE, use the same headers, add `"stream": true` to the JSON body, and pass `
 | `--stream-idle-timeout` / `--request-timeout` | Stream idle / whole request timeout. Both default to `30s`; review both for long streams. |
 | `--max-concurrent` | Local admitted concurrency limit. `0` disables the limit. |
 | `--service-id`, `--tls-cert`, `--tls-key`, `--tls-ca` | Instance identity and mTLS material for split CP/DP startup. |
-| `--control-listen` / `--control-url` | CP's sync listen address (default `:9091`) / CP's mTLS URL as seen by DP. |
+| `--control-listen` / `--control-url` | CP sync listen address (default `:9091`) / comma-separated CP mTLS URLs as seen by DP. A session uses one CP at a time. |
 | `--wrapping-key-file` | Key used to protect upstream credentials. Required for a standalone CP. With a normal file-backed SQLite path in merged mode, Core uses a sidecar when no file is supplied. |
 
-Run `inferbraid serve -h` for the full list. `--upstream` starts an isolated proxy demo; it does not exercise plan publication or plugins. Use `--allow-loopback` only for local mock backends. For remote deployments, restrict Admin and control sync to the management network and terminate client-facing TLS at a trusted ingress. The single-node examples do not describe an HA topology.
+Run `inferbraid serve -h` for the full list. `--upstream` is a merged development-only proxy demo; it does not exercise plan publication or plugins. Use `--allow-loopback` only for local mock backends. Non-loopback Admin in merged mode requires `--production --admin-token-file` unless the development bypass is explicitly enabled. For remote deployments, restrict Admin and control sync to the management network and terminate client-facing TLS at a trusted ingress. The single-node examples do not describe an HA topology. See [production acceptance](features.md#production-acceptance) and the [split deployment notes](../deploy/core/README.md).
 
 ## Troubleshooting
 

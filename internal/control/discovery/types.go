@@ -14,6 +14,8 @@ var (
 	ErrBindingInUse = errors.New("discovery: binding still referenced")
 	// ErrStaleWriter rejects a writer identity or generation that is no longer trusted.
 	ErrStaleWriter = errors.New("discovery: stale writer")
+	// ErrWriterForbidden means the authenticated subject does not own the writer.
+	ErrWriterForbidden = errors.New("discovery: writer subject denied")
 	// ErrStaleInventory rejects an inventory version older than the authoritative version.
 	ErrStaleInventory = errors.New("discovery: stale inventory")
 	// ErrInventoryMismatch rejects a version/digest pair that is not authoritative.
@@ -47,6 +49,7 @@ type Definition struct {
 // WriterLease identifies the only writer trusted for a binding generation.
 type WriterLease struct {
 	WriterID   string `json:"writerId"`
+	Subject    string `json:"subject,omitempty"`
 	Generation uint64 `json:"generation"`
 }
 
@@ -103,6 +106,7 @@ type Reference struct {
 // current control session.
 type RefreshRegistration struct {
 	RefreshID         string `json:"refreshId"`
+	ReleaseGroup      string `json:"releaseGroup,omitempty"`
 	InstanceID        string `json:"instanceId"`
 	SessionGeneration string `json:"sessionGeneration"`
 }
@@ -149,18 +153,22 @@ type ObservationAck struct {
 
 // Snapshot is the current authoritative partition view.
 type Snapshot struct {
-	Key        BindingKey           `json:"key"`
-	Definition Definition           `json:"definition"`
-	Writer     WriterLease          `json:"writer"`
-	Inventory  Inventory            `json:"inventory"`
-	References map[string]Reference `json:"references"`
-	Retired    bool                 `json:"retired"`
+	Key           BindingKey           `json:"key"`
+	Definition    Definition           `json:"definition"`
+	Writer        WriterLease          `json:"writer"`
+	Inventory     Inventory            `json:"inventory"`
+	References    map[string]Reference `json:"references"`
+	Retired       bool                 `json:"retired"`
+	scopeRevision uint64
 }
 
 // Options bounds observation work and injects a clock for deterministic tests.
 type Options struct {
+	// MaxPendingRefreshes also bounds retained registrations until RefreshTTL.
 	MaxPendingRefreshes int
 	MaxRefreshBatch     int
 	MaxInFlightRounds   int
+	RefreshTTL          time.Duration
+	ClaimTTL            time.Duration
 	Now                 func() time.Time
 }

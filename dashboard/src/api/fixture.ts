@@ -271,7 +271,7 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
           return errorResponse(412, ErrorCodes.PreconditionMismatch, 'If-Match does not match')
         }
         const write = JSON.parse(String(init?.body ?? '{}')) as CallerKeyWrite
-        const resolvedSubject = write.subject?.trim() || name
+        const resolvedSubject = write.subject === undefined ? existing?.spec.subject ?? name : write.subject.trim() || name
         const needSecret = !existing || Boolean(write.rotate) || Boolean(write.secret?.trim())
         const secret = needSecret ? (write.secret?.trim() || `ib-key-fixture-${name}-${Date.now()}`) : undefined
         const nextRev = existing ? String(Number(existing.meta.revision) + 1 || 2) : '1'
@@ -285,13 +285,15 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
           },
           spec: {
             subject: resolvedSubject,
-            attrs: write.attrs,
-            allowedModels: write.allowedModels,
-            allowedEntries: write.allowedEntries,
+            attrs: write.attrs === undefined ? existing?.spec.attrs
+              : Object.keys(write.attrs).length > 0 ? write.attrs : undefined,
+            allowedModels: write.allowedModels === null ? undefined : write.allowedModels ?? existing?.spec.allowedModels,
+            allowedEntries: write.allowedEntries === undefined ? existing?.spec.allowedEntries
+              : write.allowedEntries.length > 0 ? write.allowedEntries : undefined,
             keyPrefix: secret ? `${secret.slice(0, 12)}…` : (existing?.spec.keyPrefix ?? 'ib-key-fixt…'),
             enabled: write.enabled ?? existing?.spec.enabled ?? true,
-            expiresAt: write.expiresAt || undefined,
-            description: write.description?.trim() || undefined,
+            expiresAt: write.expiresAt === undefined ? existing?.spec.expiresAt : write.expiresAt.trim() || undefined,
+            description: write.description === undefined ? existing?.spec.description : write.description.trim() || undefined,
           },
         }
         state.callerKeys[k] = saved

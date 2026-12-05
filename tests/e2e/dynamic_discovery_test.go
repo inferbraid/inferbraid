@@ -114,10 +114,8 @@ func TestDynamicDiscoveryHotSwapE2E(t *testing.T) {
 
 	// 1. Before any endpoints are pushed, requests must fail closed with 503 and zero upstream calls.
 	resp := chat(context.Background(), t, client, proc.dataURL, configuredAPIKey, false)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("before discovery status = %d, want 503", resp.StatusCode)
-	}
+	defer resp.Body.Close()
+	assertDiscoveryUnavailable(t, resp, "discovery_unknown")
 	if podA.ChatRequests.Load() != 0 || podB.ChatRequests.Load() != 0 {
 		t.Fatalf("expected 0 upstream calls before discovery, got a=%d b=%d", podA.ChatRequests.Load(), podB.ChatRequests.Load())
 	}
@@ -243,13 +241,25 @@ func TestDynamicDiscoveryHotSwapE2E(t *testing.T) {
 	})
 	zeroA, zeroB := podA.ChatRequests.Load(), podB.ChatRequests.Load()
 	resp = chat(context.Background(), t, client, proc.dataURL, configuredAPIKey, false)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("scaled-to-zero status = %d, want 503", resp.StatusCode)
-	}
+	defer resp.Body.Close()
+	assertDiscoveryUnavailable(t, resp, "no_eligible_target")
 	if podA.ChatRequests.Load() != zeroA || podB.ChatRequests.Load() != zeroB {
 		t.Fatalf("scaled-to-zero request reached upstream: a=%d->%d b=%d->%d",
 			zeroA, podA.ChatRequests.Load(), zeroB, podB.ChatRequests.Load())
+	}
+}
+
+func assertDiscoveryUnavailable(t *testing.T, resp *http.Response, reason string) {
+	t.Helper()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("discovery status = %d, want 503 (%s)", resp.StatusCode, reason)
+	}
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body["reason"] != reason {
+		t.Fatalf("discovery error = %v, want reason %q", body, reason)
 	}
 }
 

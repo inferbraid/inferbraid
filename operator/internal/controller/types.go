@@ -67,7 +67,7 @@ type StatusWriter interface {
 
 // AdminMirror is the Admin surface used for declaration upsert and release.
 type AdminMirror interface {
-	PutEntry(ctx context.Context, namespace, name, ifMatch string, spec adminv1.EntrySpec) (adminv1.Entry, error)
+	PutEntryWithAuthMode(ctx context.Context, namespace, name, ifMatch string, spec adminv1.EntrySpec, authMode string) (adminv1.Entry, error)
 	GetEntry(ctx context.Context, namespace, name string) (adminv1.Entry, error)
 	DeleteEntry(ctx context.Context, namespace, name, ifMatch string) error
 

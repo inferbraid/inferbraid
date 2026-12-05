@@ -36,6 +36,7 @@ type refreshRecord struct {
 	Registration RefreshRegistration `json:"registration"`
 	Status       refreshStatus       `json:"status"`
 	RoundID      string              `json:"roundId,omitempty"`
+	RegisteredAt time.Time           `json:"registeredAt"`
 }
 
 type observationRoundRecord struct {
@@ -51,6 +52,7 @@ type partitionState struct {
 	StateRevision uint64                             `json:"stateRevision"`
 	Writer        WriterLease                        `json:"writer"`
 	Inventory     Inventory                          `json:"inventory"`
+	ScopeRevision uint64                             `json:"scopeRevision,omitempty"`
 	References    map[string]Reference               `json:"references"`
 	Pending       []string                           `json:"pending"`
 	Refreshes     map[string]*refreshRecord          `json:"refreshes"`
@@ -79,6 +81,12 @@ func NewAuthority(st store.Store, options Options) *Authority {
 	}
 	if options.MaxInFlightRounds <= 0 {
 		options.MaxInFlightRounds = defaultMaxInFlightRounds
+	}
+	if options.RefreshTTL <= 0 {
+		options.RefreshTTL = 2 * time.Minute
+	}
+	if options.ClaimTTL <= 0 {
+		options.ClaimTTL = 20 * time.Second
 	}
 	if options.Now == nil {
 		options.Now = time.Now
@@ -140,6 +148,22 @@ func (a *Authority) AcknowledgedForSession(
 	key BindingKey,
 	instanceID, sessionGeneration string,
 ) ([]ObservationAck, error) {
+	return a.acknowledgedForSession(ctx, key, "", instanceID, sessionGeneration)
+}
+
+// AcknowledgedForRuntime returns refresh results only for the authenticated
+// runtime identity and its current session.
+func (a *Authority) AcknowledgedForRuntime(
+	ctx context.Context,
+	key BindingKey,
+	releaseGroup, instanceID, sessionGeneration string,
+) ([]ObservationAck, error) {
+	return a.acknowledgedForSession(ctx, key, releaseGroup, instanceID, sessionGeneration)
+}
+
+func (a *Authority) acknowledgedForSession(
+	ctx context.Context, key BindingKey, releaseGroup, instanceID, sessionGeneration string,
+) ([]ObservationAck, error) {
 	if err := validateBindingKey(key); err != nil {
 		return nil, err
 	}
@@ -154,6 +178,7 @@ func (a *Authority) AcknowledgedForSession(
 	if err != nil {
 		return nil, err
 	}
+	a.expireObservations(state)
 	var acks []ObservationAck
 	for _, record := range state.Rounds {
 		if record == nil || record.Invalidated || record.Acknowledged == nil {
@@ -161,7 +186,9 @@ func (a *Authority) AcknowledgedForSession(
 		}
 		var matched []RefreshRegistration
 		for _, reg := range record.Acknowledged.Refreshes {
-			if reg.InstanceID == instanceID && reg.SessionGeneration == sessionGeneration {
+			refresh := state.Refreshes[refreshRegistrationKey(reg)]
+			if reg.ReleaseGroup == releaseGroup && reg.InstanceID == instanceID && reg.SessionGeneration == sessionGeneration &&
+				refresh != nil && refresh.Status == refreshAcknowledged && refresh.RoundID == record.Round.RoundID {
 				matched = append(matched, reg)
 			}
 		}
@@ -219,12 +246,29 @@ func (a *Authority) HandoffWriter(
 		if state.Retired {
 			return ErrRetired
 		}
+		subject := ""
+		if grant, ok := adminGrantFrom(ctx); ok {
+			subject = grant.Subject
+			switch {
+			case subject == "", state.Writer.Subject != "" && state.Writer.Subject != subject:
+				return ErrWriterForbidden
+			case state.Writer.Generation != 0 && state.Writer.Subject == "":
+				// Pre-upgrade IDs were client-selected. Only an unscoped
+				// credential can re-register the same legacy writer label.
+				if !grant.CanAdoptLegacyWriter || request.WriterID != state.Writer.WriterID {
+					return ErrWriterForbidden
+				}
+			}
+		} else if state.Writer.Subject != "" {
+			return ErrWriterForbidden
+		}
 		if state.Writer.Generation != request.ExpectedGeneration {
 			return store.ErrConflict
 		}
 		isTakeover := state.Writer.Generation != 0
 		state.Writer = WriterLease{
 			WriterID:   request.WriterID,
+			Subject:    subject,
 			Generation: state.Writer.Generation + 1,
 		}
 		if isTakeover {
@@ -245,7 +289,7 @@ func (a *Authority) ReplaceInventory(
 ) (Inventory, error) {
 	var result Inventory
 	err := a.mutate(ctx, key, func(state *partitionState) error {
-		if err := authorizeWriter(state, request.WriterID, request.WriterGeneration); err != nil {
+		if _, err := authorizeWriter(ctx, state, request.WriterID, request.WriterGeneration); err != nil {
 			return err
 		}
 		if request.Endpoints == nil {
@@ -352,23 +396,22 @@ func (a *Authority) RegisterRefresh(
 		if state.Retired {
 			return ErrRetired
 		}
-		if existing := state.Refreshes[registration.RefreshID]; existing != nil {
-			if existing.Registration != registration {
-				return store.ErrConflict
-			}
-			if existing.Status == refreshPending {
+		id := refreshRegistrationKey(registration)
+		if existing := state.Refreshes[id]; existing != nil {
+			if existing.Status == refreshPending || existing.Status == refreshClaimed || existing.Status == refreshAcknowledged {
 				return nil
 			}
 			return fmt.Errorf("discovery: refresh ID already consumed")
 		}
-		if len(state.Pending) >= a.options.MaxPendingRefreshes {
+		if len(state.Refreshes) >= a.options.MaxPendingRefreshes {
 			return ErrQueueFull
 		}
-		state.Refreshes[registration.RefreshID] = &refreshRecord{
+		state.Refreshes[id] = &refreshRecord{
 			Registration: registration,
 			Status:       refreshPending,
+			RegisteredAt: a.now(),
 		}
-		state.Pending = append(state.Pending, registration.RefreshID)
+		state.Pending = append(state.Pending, id)
 		return nil
 	})
 }
@@ -386,15 +429,17 @@ func (a *Authority) ClaimObservation(
 	}
 	var result ObservationRound
 	err := a.mutate(ctx, key, func(state *partitionState) error {
-		if err := authorizeWriter(state, request.WriterID, request.WriterGeneration); err != nil {
+		writerID, err := authorizeWriter(ctx, state, request.WriterID, request.WriterGeneration)
+		if err != nil {
 			return err
 		}
-		if roundID := state.Claims[request.ClaimID]; roundID != "" {
+		claimKey := observationClaimKey(request.WriterGeneration, request.ClaimID)
+		if roundID := state.Claims[claimKey]; roundID != "" {
 			record := state.Rounds[roundID]
-			if record == nil {
-				return fmt.Errorf("discovery: corrupt claim index")
+			if record == nil || record.Invalidated {
+				return ErrRoundInvalidated
 			}
-			if record.WriterID != request.WriterID ||
+			if record.WriterID != writerID ||
 				record.Round.WriterGeneration != request.WriterGeneration {
 				return ErrStaleWriter
 			}
@@ -430,9 +475,9 @@ func (a *Authority) ClaimObservation(
 		}
 		state.Rounds[roundID] = &observationRoundRecord{
 			Round:    round,
-			WriterID: request.WriterID,
+			WriterID: writerID,
 		}
-		state.Claims[request.ClaimID] = roundID
+		state.Claims[claimKey] = roundID
 		result = cloneRound(round)
 		return nil
 	})
@@ -452,17 +497,18 @@ func (a *Authority) AcknowledgeObservation(
 	}
 	var acknowledgement ObservationAck
 	err := a.mutate(ctx, key, func(state *partitionState) error {
-		if err := authorizeWriter(state, result.WriterID, result.WriterGeneration); err != nil {
+		writerID, err := authorizeWriter(ctx, state, result.WriterID, result.WriterGeneration)
+		if err != nil {
 			return err
 		}
 		round := state.Rounds[result.RoundID]
 		if round == nil {
-			return fmt.Errorf("discovery: unknown observation round")
+			return ErrRoundInvalidated
 		}
 		if round.Invalidated {
 			return ErrRoundInvalidated
 		}
-		if round.WriterID != result.WriterID ||
+		if round.WriterID != writerID ||
 			round.Round.WriterGeneration != result.WriterGeneration {
 			return ErrStaleWriter
 		}
@@ -507,7 +553,7 @@ func (a *Authority) AcknowledgeObservation(
 		}
 		round.Acknowledged = cloneAckPointer(acknowledgement)
 		for _, registration := range round.Round.Refreshes {
-			if refresh := state.Refreshes[registration.RefreshID]; refresh != nil {
+			if refresh := state.Refreshes[refreshRegistrationKey(registration)]; refresh != nil {
 				refresh.Status = refreshAcknowledged
 			}
 		}
@@ -536,6 +582,10 @@ func (a *Authority) mutate(
 		if err != nil {
 			return err
 		}
+		if grant, ok := adminGrantFrom(ctx); ok && len(grant.ReleaseGroups) != 0 && grant.scopeRevision != state.ScopeRevision {
+			return store.ErrConflict // Publication made the scope proof obsolete; retry authorization.
+		}
+		a.expireObservations(state)
 		if err := fn(state); err != nil {
 			return err
 		}
@@ -556,17 +606,31 @@ func (a *Authority) now() time.Time {
 	return a.options.Now().UTC().Round(0)
 }
 
-func authorizeWriter(state *partitionState, writerID string, generation uint64) error {
+// RefreshTTL is the maximum time a refresh can remain routable.
+func (a *Authority) RefreshTTL() time.Duration { return a.options.RefreshTTL }
+
+func authorizeWriter(ctx context.Context, state *partitionState, writerID string, generation uint64) (string, error) {
 	if state.Retired {
-		return ErrRetired
+		return "", ErrRetired
+	}
+	if grant, ok := adminGrantFrom(ctx); ok {
+		if grant.Subject == "" || (state.Writer.Subject != "" && grant.Subject != state.Writer.Subject) {
+			return "", ErrWriterForbidden
+		}
+		if state.Writer.Subject == "" {
+			return "", ErrStaleWriter // Explicit, authorized handoff is required after upgrade.
+		}
+		writerID = state.Writer.WriterID
+	} else if state.Writer.Subject != "" {
+		return "", ErrWriterForbidden
 	}
 	if writerID == "" ||
 		writerID != state.Writer.WriterID ||
 		generation == 0 ||
 		generation != state.Writer.Generation {
-		return ErrStaleWriter
+		return "", ErrStaleWriter
 	}
-	return nil
+	return writerID, nil
 }
 
 func invalidateRefreshAssociations(state *partitionState) {
@@ -722,12 +786,13 @@ func snapshotOf(state *partitionState) Snapshot {
 	definition := state.Definition
 	definition.Selector = maps.Clone(state.Definition.Selector)
 	return Snapshot{
-		Key:        state.Key,
-		Definition: definition,
-		Writer:     state.Writer,
-		Inventory:  cloneInventory(state.Inventory),
-		References: references,
-		Retired:    state.Retired,
+		Key:           state.Key,
+		Definition:    definition,
+		Writer:        state.Writer,
+		Inventory:     cloneInventory(state.Inventory),
+		References:    references,
+		Retired:       state.Retired,
+		scopeRevision: state.ScopeRevision,
 	}
 }
 

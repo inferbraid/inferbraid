@@ -100,6 +100,30 @@ func TestCreateRevocationAuthorizesScopesAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestCreateRevocationRejectsNoncanonicalVersionIDs(t *testing.T) {
+	st := openStore(t)
+	authority := controlrev.NewAuthority(st)
+	server := admin.New(st, nil)
+	server.Revocations = authority
+	for _, id := range []string{
+		"weighted@v1", "default/weighted", "default/@v1", "default/weighted@",
+		"default/nested/weighted@v1", "default/weighted@v1@alias", "default/weighted@v1 ",
+	} {
+		payload, err := json.Marshal(adminv1.RevocationRequest{
+			RequestID: "invalid", Kind: "plugin", VersionID: id,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response := postRevocation(t, server, "test-token", string(payload)); response.Code != http.StatusBadRequest {
+			t.Errorf("version %q HTTP %d = %s", id, response.Code, response.Body)
+		}
+	}
+	if snapshot, err := authority.Snapshot(t.Context(), "default"); err != nil || snapshot.Watermark != 0 {
+		t.Fatalf("malformed IDs wrote a revocation: %+v, %v", snapshot, err)
+	}
+}
+
 func postRevocation(t *testing.T, server *admin.Server, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/admin/v1/revocations", strings.NewReader(body))

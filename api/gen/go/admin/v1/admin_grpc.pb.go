@@ -29,8 +29,9 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Services are category-split so authorization is attached to concrete
-// methods. REST adapters use the paths in openapi.yaml.
+// The Admin gRPC services in this file are reserved projections. No Admin
+// gRPC server is wired. The live Admin contract is REST; see openapi.yaml.
+// The split control plane's HTTP /admin/v1/grpc-status returns 501.
 type CredentialsClient interface {
 	PutCredential(ctx context.Context, in *PutCredentialRequest, opts ...grpc.CallOption) (*Credential, error)
 	GetCredential(ctx context.Context, in *GetCredentialRequest, opts ...grpc.CallOption) (*Credential, error)
@@ -79,8 +80,9 @@ func (c *credentialsClient) DeleteCredential(ctx context.Context, in *DeleteCred
 // All implementations must embed UnimplementedCredentialsServer
 // for forward compatibility.
 //
-// Services are category-split so authorization is attached to concrete
-// methods. REST adapters use the paths in openapi.yaml.
+// The Admin gRPC services in this file are reserved projections. No Admin
+// gRPC server is wired. The live Admin contract is REST; see openapi.yaml.
+// The split control plane's HTTP /admin/v1/grpc-status returns 501.
 type CredentialsServer interface {
 	PutCredential(context.Context, *PutCredentialRequest) (*Credential, error)
 	GetCredential(context.Context, *GetCredentialRequest) (*Credential, error)
@@ -1078,10 +1080,8 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// CallerKeys is the public contract for the caller-key REST API.
-// REST paths are /admin/v1/namespaces/{ns}/caller-keys and
-// /admin/v1/namespaces/{ns}/caller-keys/{name}. Secret material is returned
-// only by PutCallerKey when the server generates or accepts a new secret.
+// CallerKeys is a reserved service projection, not the live CallerKey REST
+// contract. See openapi.yaml for REST paths and secret response semantics.
 type CallerKeysClient interface {
 	ListCallerKeys(ctx context.Context, in *ListCallerKeysRequest, opts ...grpc.CallOption) (*ListCallerKeysResponse, error)
 	PutCallerKey(ctx context.Context, in *PutCallerKeyRequest, opts ...grpc.CallOption) (*CallerKeyWriteResponse, error)
@@ -1141,10 +1141,8 @@ func (c *callerKeysClient) DeleteCallerKey(ctx context.Context, in *DeleteCaller
 // All implementations must embed UnimplementedCallerKeysServer
 // for forward compatibility.
 //
-// CallerKeys is the public contract for the caller-key REST API.
-// REST paths are /admin/v1/namespaces/{ns}/caller-keys and
-// /admin/v1/namespaces/{ns}/caller-keys/{name}. Secret material is returned
-// only by PutCallerKey when the server generates or accepts a new secret.
+// CallerKeys is a reserved service projection, not the live CallerKey REST
+// contract. See openapi.yaml for REST paths and secret response semantics.
 type CallerKeysServer interface {
 	ListCallerKeys(context.Context, *ListCallerKeysRequest) (*ListCallerKeysResponse, error)
 	PutCallerKey(context.Context, *PutCallerKeyRequest) (*CallerKeyWriteResponse, error)

@@ -55,8 +55,23 @@ func (c *Client) PutEntry(
 	namespace, name, ifMatch string,
 	spec adminv1.EntrySpec,
 ) (adminv1.Entry, error) {
+	return c.PutEntryWithAuthMode(ctx, namespace, name, ifMatch, spec, "")
+}
+
+// PutEntryWithAuthMode writes the flat Admin Entry body. An empty authMode
+// remains omitted for legacy callers; production Core requires an explicit mode.
+func (c *Client) PutEntryWithAuthMode(
+	ctx context.Context,
+	namespace, name, ifMatch string,
+	spec adminv1.EntrySpec,
+	authMode string,
+) (adminv1.Entry, error) {
+	input := struct {
+		adminv1.EntrySpec
+		AuthMode string `json:"authMode,omitempty"`
+	}{EntrySpec: spec, AuthMode: authMode}
 	var output adminv1.Entry
-	err := c.doJSON(ctx, http.MethodPut, resourcePath(namespace, "entries", name), ifMatch, spec, &output)
+	err := c.doJSON(ctx, http.MethodPut, resourcePath(namespace, "entries", name), ifMatch, input, &output)
 	return output, err
 }
 

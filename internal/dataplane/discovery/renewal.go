@@ -21,20 +21,22 @@ const (
 
 // RenewalConfig bounds refresh batching, jitter, and failure backoff.
 type RenewalConfig struct {
-	MaxBatch     int
-	MinRetry     time.Duration
-	MaxRetry     time.Duration
-	RefreshAhead time.Duration
-	MaxJitter    time.Duration
+	MaxBatch       int
+	MinRetry       time.Duration
+	MaxRetry       time.Duration
+	RefreshAhead   time.Duration
+	MaxJitter      time.Duration
+	RequestTimeout time.Duration
 }
 
 type renewalState struct {
-	scope      syncv1.StreamScope
-	reasons    NeedReason
-	nextDue    time.Time
-	retryDelay time.Duration
-	failures   uint
-	pendingID  string
+	scope        syncv1.StreamScope
+	reasons      NeedReason
+	nextDue      time.Time
+	retryDelay   time.Duration
+	failures     uint
+	pendingID    string
+	pendingUntil time.Time
 }
 
 // RenewalPlanner emits bounded refresh batches only for required partitions.
@@ -65,6 +67,12 @@ func NewRenewalPlanner(view *View, clock Clock, config RenewalConfig) *RenewalPl
 	if config.MaxJitter < 0 {
 		config.MaxJitter = 0
 	}
+	if config.RequestTimeout <= 0 {
+		config.RequestTimeout = 30 * time.Second
+		if view != nil && view.validityCap > 0 {
+			config.RequestTimeout = min(config.RequestTimeout, view.validityCap)
+		}
+	}
 	return &RenewalPlanner{
 		view: view, clock: clock, config: config,
 		entries: make(map[string]*renewalState),
@@ -93,6 +101,9 @@ func (p *RenewalPlanner) SetNeeded(scope syncv1.StreamScope, reason NeedReason, 
 	}
 	entry.reasons &^= reason
 	if entry.reasons == 0 {
+		if p.view != nil {
+			p.view.cancelRefresh(entry.pendingID)
+		}
 		delete(p.entries, key)
 	}
 }
@@ -104,6 +115,9 @@ func (p *RenewalPlanner) SessionRotated() {
 	defer p.mu.Unlock()
 	now := p.clock.Now()
 	for _, entry := range p.entries {
+		if p.view != nil {
+			p.view.cancelRefresh(entry.pendingID)
+		}
 		entry.pendingID = ""
 		entry.nextDue = now
 		entry.retryDelay = 0
@@ -130,6 +144,9 @@ func (p *RenewalPlanner) Due() []syncv1.Refresh {
 			break
 		}
 		entry := p.entries[key]
+		if entry.pendingID != "" && !now.Before(entry.pendingUntil) {
+			p.fail(entry, now)
+		}
 		if entry.reasons == 0 || entry.pendingID != "" || now.Before(entry.nextDue) {
 			continue
 		}
@@ -142,6 +159,7 @@ func (p *RenewalPlanner) Due() []syncv1.Refresh {
 			continue
 		}
 		entry.pendingID = id
+		entry.pendingUntil = now.Add(p.config.RequestTimeout)
 		output = append(output, refresh)
 	}
 	return output
@@ -174,6 +192,11 @@ func (p *RenewalPlanner) Failed(refreshID string) {
 	if entry == nil {
 		return
 	}
+	p.fail(entry, p.clock.Now())
+}
+
+func (p *RenewalPlanner) fail(entry *renewalState, now time.Time) {
+	p.view.cancelRefresh(entry.pendingID)
 	entry.pendingID = ""
 	entry.failures++
 	delay := p.config.MinRetry
@@ -184,7 +207,7 @@ func (p *RenewalPlanner) Failed(refreshID string) {
 		delay = p.config.MaxRetry
 	}
 	entry.retryDelay = delay
-	entry.nextDue = p.clock.Now().Add(delay)
+	entry.nextDue = now.Add(delay)
 }
 
 // Pending returns the active refresh ID for a partition.

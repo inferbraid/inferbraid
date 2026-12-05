@@ -102,7 +102,14 @@ func (r *Runner) Explain(ctx context.Context, in DecisionRequest) (ExplainResult
 		})
 	}
 
-	endpoints := r.poolEndpoints(in.Plan.ReleaseGroup, pool)
+	endpoints, err := r.poolEndpoints(in.Plan.ReleaseGroup, pool)
+	if err != nil {
+		result.Trace = append(result.Trace, TraceEvent{
+			Stage: plugin.StagePick, Status: "unavailable",
+			Detail: map[string]string{"reason": RoutingFailureReason(err)},
+		})
+		return result, nil
+	}
 	if len(endpoints) == 0 {
 		result.Trace = append(result.Trace, TraceEvent{Stage: plugin.StagePick, Status: "no_eligible_target"})
 		return result, nil

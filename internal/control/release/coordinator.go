@@ -14,7 +14,9 @@ import (
 	"sync"
 	"time"
 
+	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
+	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
@@ -43,10 +45,13 @@ const (
 
 // MemberRecord is the durable registry entry for one runtime instance.
 type MemberRecord struct {
-	InstanceID          string      `json:"instanceId"`
-	SessionGeneration   string      `json:"sessionGeneration"`
-	AppliedRevision     string      `json:"appliedRevision"`
-	AppliedPlanDigest   string      `json:"appliedPlanDigest"`
+	InstanceID        string `json:"instanceId"`
+	SessionGeneration string `json:"sessionGeneration"`
+	AppliedRevision   string `json:"appliedRevision"`
+	AppliedPlanDigest string `json:"appliedPlanDigest"`
+	// AwaitingApply marks a session without the last confirmed local plan.
+	// Keep the last applied revision for old traffic and retention accounting.
+	AwaitingApply       bool        `json:"awaitingApply,omitempty"`
 	AdmissionGeneration string      `json:"admissionGeneration"`
 	AdmissionRevision   string      `json:"admissionRevision"`
 	State               MemberState `json:"state"`
@@ -66,6 +71,8 @@ type ReleaseRequest struct { //nolint:revive // Preserve the established exporte
 	Plan                []byte
 	WarmDeadline        time.Time
 	RevocationWatermark uint64
+	// FenceBindings runs only for a new candidate, inside the acceptance transaction.
+	FenceBindings func(context.Context, store.Txn) error
 }
 
 // StatusEvent preserves the state transition history for Admin status.
@@ -263,6 +270,7 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 	if err := validateReleaseRequest(c.ReleaseGroup, req); err != nil {
 		return ReleaseRecord{}, err
 	}
+	checkedWatermark, checkErr := c.checkCandidateRevocations(ctx, req.Plan)
 	var result ReleaseRecord
 	var dispatchIDs []string
 	err := c.mutate(ctx, func(state *groupState, tx store.Txn) error {
@@ -272,6 +280,12 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 			}
 			result = cloneReleaseRecord(existing)
 			return nil
+		}
+		if checkErr != nil {
+			return checkErr
+		}
+		if checkedWatermark != nil && *checkedWatermark != state.RevocationWatermark {
+			return fmt.Errorf("release: revocation changed during submission: %w", store.ErrConflict)
 		}
 		if req.RevocationWatermark == 0 {
 			req.RevocationWatermark = state.RevocationWatermark
@@ -286,6 +300,11 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 		}
 		if req.BaseRevision != state.DesiredRevision {
 			return store.ErrConflict
+		}
+		if req.FenceBindings != nil {
+			if err := req.FenceBindings(ctx, tx); err != nil {
+				return err
+			}
 		}
 		if err := putImmutablePlan(ctx, tx, c.ReleaseGroup, req); err != nil {
 			return err
@@ -340,6 +359,19 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 	return result, nil
 }
 
+func (c *Coordinator) checkCandidateRevocations(ctx context.Context, data []byte) (*uint64, error) {
+	if c.Store == nil || len(data) == 0 {
+		return nil, nil
+	}
+	var plan planv1.Plan
+	if err := json.Unmarshal(data, &plan); err != nil {
+		return nil, fmt.Errorf("release: decode candidate plan: %w", err)
+	}
+	// The revocation writer locks its facts before the group state. Read the
+	// facts outside mutate so submission does not take those locks in reverse.
+	return revocations.NewAuthority(c.Store).CheckPlan(ctx, c.ReleaseGroup, plan)
+}
+
 // StartPrepare is the compatibility entry point for callers that already
 // constructed the sync Prepare message.
 func (c *Coordinator) StartPrepare(p syncv1.Prepare) error {
@@ -389,15 +421,12 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 		}
 		member.SessionGeneration = session
 		member.SelectedSyncVersion = selected
-		if h.AppliedRevision != "" {
-			member.AppliedRevision = h.AppliedRevision
-			if h.AppliedRevision == state.DesiredRevision {
-				member.AppliedPlanDigest = state.DesiredPlanDigest
-			}
-		}
+		member.AwaitingApply = h.AppliedRevision == "" ||
+			h.AppliedRevision != member.AppliedRevision || member.AppliedPlanDigest == ""
 		if member.State == MemberUnknown &&
 			member.AdmissionGeneration != "" &&
-			member.AppliedRevision == state.DesiredRevision {
+			!member.AwaitingApply && member.AppliedRevision == state.DesiredRevision &&
+			member.AppliedPlanDigest == state.DesiredPlanDigest {
 			member.State = MemberReady
 		}
 		if warming := state.Releases[state.WarmingReleaseID]; warming != nil {
@@ -445,7 +474,7 @@ func (c *Coordinator) CommandsForMember(instanceID string) []syncv1.ControlMessa
 		}})
 	}
 	if c.state.DesiredRevision != "" &&
-		(member.AppliedRevision != c.state.DesiredRevision ||
+		(member.AwaitingApply || member.AppliedRevision != c.state.DesiredRevision ||
 			member.AppliedPlanDigest != c.state.DesiredPlanDigest) {
 		messages = append(messages, syncv1.ControlMessage{Activate: &syncv1.Activate{
 			ReleaseID:         c.state.DesiredReleaseID,
@@ -696,6 +725,7 @@ func (c *Coordinator) HandleAppliedForSession(ctx context.Context, instanceID st
 		}
 		member.AppliedRevision = applied.Revision
 		member.AppliedPlanDigest = applied.PlanDigest
+		member.AwaitingApply = false
 		if member.State == MemberReady && member.AdmissionGeneration != "" {
 			member.AdmissionRevision = applied.Revision
 		}
@@ -703,22 +733,6 @@ func (c *Coordinator) HandleAppliedForSession(ctx context.Context, instanceID st
 		return nil
 	})
 	return nack, err
-}
-
-// HandleApplied is the compatibility helper for direct in-process callers.
-func (c *Coordinator) HandleApplied(instanceID string, applied syncv1.Applied) *syncv1.Nack {
-	if applied.SessionGeneration == "" {
-		c.mu.Lock()
-		if member := c.state.Members[instanceID]; member != nil {
-			applied.SessionGeneration = member.SessionGeneration
-		}
-		c.mu.Unlock()
-	}
-	nack, err := c.HandleAppliedForSession(context.Background(), instanceID, applied)
-	if err != nil {
-		return &syncv1.Nack{Stage: "applied", Reason: err.Error()}
-	}
-	return nack
 }
 
 // HandleRequestAdmissionForSession atomically serializes admission with warming.
@@ -772,7 +786,7 @@ func (c *Coordinator) HandleGuardedAdmission(
 			nack = &syncv1.Nack{Stage: "admission", Reason: "plan_mismatch"}
 			return nil
 		}
-		if member.AppliedRevision != request.Revision || member.AppliedPlanDigest != request.PlanDigest {
+		if member.AwaitingApply || member.AppliedRevision != request.Revision || member.AppliedPlanDigest != request.PlanDigest {
 			nack = &syncv1.Nack{Stage: "admission", Reason: "apply_first"}
 			return nil
 		}
@@ -789,22 +803,6 @@ func (c *Coordinator) HandleGuardedAdmission(
 		return nil
 	})
 	return grant, nack, err
-}
-
-// HandleRequestAdmission is the compatibility helper for direct callers.
-func (c *Coordinator) HandleRequestAdmission(instanceID string, request syncv1.RequestAdmission) (*syncv1.AdmissionGranted, *syncv1.Nack) {
-	if request.SessionGeneration == "" {
-		c.mu.Lock()
-		if member := c.state.Members[instanceID]; member != nil {
-			request.SessionGeneration = member.SessionGeneration
-		}
-		c.mu.Unlock()
-	}
-	grant, nack, err := c.HandleRequestAdmissionForSession(context.Background(), instanceID, request)
-	if err != nil {
-		return nil, &syncv1.Nack{Stage: "admission", Reason: err.Error()}
-	}
-	return grant, nack
 }
 
 // HandleSessionLoss marks an abnormally lost admitted member Unknown and fails
@@ -826,17 +824,6 @@ func (c *Coordinator) HandleSessionLoss(ctx context.Context, instanceID, session
 		}
 		return nil
 	})
-}
-
-// MarkUnknown is the compatibility helper for callers without a session handle.
-func (c *Coordinator) MarkUnknown(instanceID string) {
-	c.mu.Lock()
-	session := ""
-	if member := c.state.Members[instanceID]; member != nil {
-		session = member.SessionGeneration
-	}
-	c.mu.Unlock()
-	_ = c.HandleSessionLoss(context.Background(), instanceID, session)
 }
 
 // HandleDrainedForSession releases one member's old-plan reference.
@@ -1061,7 +1048,7 @@ func updateConvergenceLocked(state *groupState, now time.Time) {
 		if member.State != MemberReady || member.AdmissionGeneration == "" {
 			continue
 		}
-		if member.AppliedRevision != state.DesiredRevision ||
+		if member.AwaitingApply || member.AppliedRevision != state.DesiredRevision ||
 			member.AppliedPlanDigest != state.DesiredPlanDigest {
 			return
 		}

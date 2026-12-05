@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "InferBraid split-runtime control exchange",
+  "description": "JSON request and successful response for POST /internal/control-sync/v1/exchange. Validate against $defs/request or $defs/response.",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectionId": { "type": "string" },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/controlMessage" } },
+        "callerKeyVersion": { "$ref": "#/$defs/uint64", "description": "Unordered content identity paired with the currently applied generation." },
+        "callerKeyGeneration": { "$ref": "#/$defs/uint64", "description": "Latest applied ordered generation. Zero requests a baseline; omission negotiates ordered support and does not request verification records." }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connectionId"],
+      "properties": {
+        "connectionId": { "type": "string" },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/controlMessage" } },
+        "planShards": { "type": "array", "items": { "$ref": "#/$defs/planShard" } },
+        "callerKeys": { "$ref": "#/$defs/callerKeySnapshot" },
+        "callerKeyAuthority": { "$ref": "#/$defs/callerKeyAuthority" }
+      },
+      "dependentSchemas": {
+        "callerKeyAuthority": {
+          "if": { "properties": { "callerKeyAuthority": { "properties": { "status": { "const": "snapshot" } } } } },
+          "then": {
+            "required": ["callerKeys"],
+            "properties": {
+              "callerKeys": { "required": ["generation"], "properties": { "generation": { "minimum": 1 } } }
+            }
+          },
+          "else": { "not": { "required": ["callerKeys"] } }
+        }
+      }
+    },
+    "controlMessage": {
+      "description": "Logical body selector; nested body fields and state-dependent checks are defined in messages.go and enforced by the runtime.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "propertyNames": {
+        "enum": [
+          "hello", "helloAck", "prepare", "prepared", "nack", "activate", "applied",
+          "requestAdmission", "admissionGranted", "drain", "draining", "instanceDrained",
+          "refresh", "refreshResult", "drained", "snapshot", "delta", "resync"
+        ]
+      },
+      "additionalProperties": { "type": "object" }
+    },
+    "planShard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["releaseId", "index", "total", "digest", "payload"],
+      "properties": {
+        "releaseId": { "type": "string" },
+        "index": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 1 },
+        "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "payload": { "type": "string", "contentEncoding": "base64" }
+      }
+    },
+    "uint64": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+    "callerKeyAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "status"],
+      "properties": {
+        "protocol": { "const": "ordered/v1" },
+        "status": { "enum": ["required", "snapshot", "unchanged", "unavailable", "conflict"] },
+        "generation": { "$ref": "#/$defs/uint64" },
+        "version": { "$ref": "#/$defs/uint64" }
+      },
+      "if": { "properties": { "status": { "enum": ["snapshot", "unchanged", "conflict"] } } },
+      "then": {
+        "required": ["generation", "version"],
+        "properties": { "generation": { "minimum": 1 }, "version": { "minimum": 1 } }
+      },
+      "else": {
+        "properties": { "generation": { "const": 0 }, "version": { "const": 0 } }
+      }
+    },
+    "callerKeySnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "keys"],
+      "properties": {
+        "version": { "$ref": "#/$defs/uint64", "description": "Unordered content version; it can repeat at a newer generation." },
+        "generation": { "$ref": "#/$defs/uint64", "description": "Authoritative Store generation. Omitted or zero indicates a legacy unordered snapshot." },
+        "keys": { "type": ["array", "null"], "items": { "$ref": "#/$defs/callerKeyEntry" } }
+      }
+    },
+    "callerKeyEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "name", "revision", "algorithm", "salt", "hash", "subject", "enabled"],
+      "properties": {
+        "namespace": { "type": "string" },
+        "name": { "type": "string" },
+        "revision": { "type": "string" },
+        "algorithm": { "type": "string" },
+        "salt": { "type": "string" },
+        "hash": { "type": "string" },
+        "subject": { "type": "string" },
+        "attrs": { "type": "object", "additionalProperties": { "type": "string" } },
+        "allowedModels": { "type": ["array", "null"], "items": { "type": "string" } },
+        "allowedEntries": { "type": "array", "items": { "type": "string" } },
+        "enabled": { "type": "boolean" },
+        "expiresAt": { "type": "string" }
+      }
+    }
+  }
+}

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ import (
 	ctrlsync "github.com/inferbraid/inferbraid/internal/control/sync"
 	"github.com/inferbraid/inferbraid/internal/control/withdrawal"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin"
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	storeapi "github.com/inferbraid/inferbraid/sdk/go/store"
 )
@@ -41,16 +43,18 @@ const (
 )
 
 type controlExchangeRequest struct {
-	ConnectionID     string                  `json:"connectionId,omitempty"`
-	Messages         []syncv1.ControlMessage `json:"messages,omitempty"`
-	CallerKeyVersion uint64                  `json:"callerKeyVersion,omitempty"`
+	ConnectionID        string                  `json:"connectionId,omitempty"`
+	Messages            []syncv1.ControlMessage `json:"messages,omitempty"`
+	CallerKeyVersion    uint64                  `json:"callerKeyVersion,omitempty"`
+	CallerKeyGeneration *uint64                 `json:"callerKeyGeneration,omitempty"`
 }
 
 type controlExchangeResponse struct {
-	ConnectionID string                    `json:"connectionId"`
-	Messages     []syncv1.ControlMessage   `json:"messages,omitempty"`
-	PlanShards   []planShard               `json:"planShards,omitempty"`
-	CallerKeys   *syncv1.CallerKeySnapshot `json:"callerKeys,omitempty"`
+	ConnectionID       string                     `json:"connectionId"`
+	Messages           []syncv1.ControlMessage    `json:"messages,omitempty"`
+	PlanShards         []planShard                `json:"planShards,omitempty"`
+	CallerKeys         *syncv1.CallerKeySnapshot  `json:"callerKeys,omitempty"`
+	CallerKeyAuthority *syncv1.CallerKeyAuthority `json:"callerKeyAuthority,omitempty"`
 }
 
 type planShard struct {
@@ -72,12 +76,14 @@ type remoteSession struct {
 	pending          []planShard
 	queuedPlans      map[string]bool
 	discoveryTracker *discoverySessionTracker
+	revocationSent   uint64
 }
 
 type controlPlaneRuntime struct {
 	store         storeapi.Store
 	group         string
 	serviceID     string
+	strictPeers   bool
 	adminToken    string
 	operatorToken string
 	bindings      *credentials.MemoryBindings
@@ -150,7 +156,8 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	discoveryAuthority := discovery.NewAuthority(st, discovery.Options{})
 	runtime := &controlPlaneRuntime{
 		store: st, group: opt.ReleaseGroup, serviceID: opt.ServiceID,
-		adminToken: opt.AdminToken, operatorToken: opt.operatorToken,
+		strictPeers: opt.Production,
+		adminToken:  opt.AdminToken, operatorToken: opt.operatorToken,
 		bindings: bindings, delivery: delivery,
 		submitter: submitter, withdrawals: withdrawalSvc,
 		revocations: revocationHub, callerKeys: callerKeyAuthority,
@@ -159,6 +166,8 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	}
 
 	adminServer := admin.New(st, reg)
+	adminServer.HostCapabilities = capabilities.NewCore(reg.List(), runtime.discovery != nil).Plan()
+	adminServer.StrictEntryAuth = opt.Production
 	registerOperatorToken(adminServer, opt.operatorToken)
 	adminServer.Coordinator = coordinator
 	adminServer.Revocations = revocationAuthority
@@ -171,6 +180,7 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	adminServer.Credentials = credentialStore
 	adminServer.ReleaseSubmitter = submitter
 	adminServer.Withdrawals = withdrawalSvc
+	adminServer.ExplainUnavailableReason = splitExplainUnavailableReason
 
 	adminTLS, err := loadServerTLSConfig(opt.TLSCertFile, opt.TLSKeyFile, opt.TLSCAFile)
 	if err != nil {
@@ -180,15 +190,16 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	if err != nil {
 		return err
 	}
+	adminHandler := newAdminSurfaceWithOptions(
+		adminServer, cpAdminHandler(adminServer.Handler(), runtime, versions),
+		opt.AdminToken, opt.DashboardDir, opt.DisableDashboard, opt.Production,
+	)
+	if opt.Production {
+		adminHandler = splitAdminPeerHandler(adminHandler, opt.operatorToken)
+	}
 	adminHTTP := &http.Server{
-		Addr: opt.AdminListen,
-		Handler: newAdminSurfaceWithOptions(
-			adminServer,
-			cpAdminHandler(adminServer.Handler(), runtime, versions),
-			opt.AdminToken,
-			opt.DashboardDir,
-			opt.DisableDashboard,
-		),
+		Addr:         opt.AdminListen,
+		Handler:      adminHandler,
 		TLSConfig:    adminTLS,
 		ReadTimeout:  opt.ReadTimeout,
 		WriteTimeout: opt.WriteTimeout,
@@ -197,7 +208,11 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	controlMux := http.NewServeMux()
 	controlMux.HandleFunc("POST "+controlExchangePath, runtime.handleExchange)
 	controlMux.HandleFunc("POST "+credentialDeliveryPath, runtime.handleCredentialDelivery)
-	controlMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	controlMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if opt.Production && verifiedPeerIdentity(r.TLS) != peerProbe {
+			writeAppJSON(w, http.StatusForbidden, map[string]string{"error": "probe_peer_identity_denied"})
+			return
+		}
 		writeAppJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	controlHTTP := &http.Server{
@@ -212,9 +227,6 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 }
 
 func setSplitDefaults(opt *ServeOptions) {
-	if opt.AdminListen == "" {
-		opt.AdminListen = ":9090"
-	}
 	if opt.ControlListen == "" {
 		opt.ControlListen = ":9091"
 	}
@@ -227,9 +239,6 @@ func setSplitDefaults(opt *ServeOptions) {
 	if opt.ReleaseGroup == "" {
 		opt.ReleaseGroup = "default"
 	}
-	if opt.AdminToken == "" {
-		opt.AdminToken = "test-token"
-	}
 	if opt.ReadTimeout == 0 {
 		opt.ReadTimeout = 30 * time.Second
 	}
@@ -239,7 +248,7 @@ func setSplitDefaults(opt *ServeOptions) {
 }
 
 func validateSplitOptions(opt ServeOptions, controlPlane bool) error {
-	if err := validateServiceCertificate(opt.ServiceID, opt.TLSCertFile); err != nil {
+	if err := validateServiceCertificate(opt, controlPlane); err != nil {
 		return err
 	}
 	if opt.TLSKeyFile == "" || opt.TLSCAFile == "" {
@@ -417,8 +426,10 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 	if member, ok := snapshot.Members[session.instanceID]; ok && member.SessionGeneration == session.generation {
 		output = append(output, coordinator.CommandsForMember(session.instanceID)...)
 	}
-	if c.revocations != nil {
-		output = append(output, c.revocations.PendingMessages(c.group, session.instanceID)...)
+	output, err = c.appendRevocationUpdates(r.Context(), session, snapshot.RevocationWatermark, output)
+	if err != nil {
+		writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "revocations_unavailable"})
+		return
 	}
 	if c.discovery != nil && session.generation != "" {
 		output = append(output, pendingDiscoveryMessages(
@@ -428,19 +439,70 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 	}
 	output = prioritizeControlMessages(output)
 	c.queueCommandPlans(session, snapshot, output)
-	var callerKeySnap *syncv1.CallerKeySnapshot
-	if c.callerKeys != nil {
-		if snap, snapErr := c.callerKeys.Snapshot(r.Context()); snapErr == nil && snap.Version != request.CallerKeyVersion {
-			callerKeySnap = &snap
-		}
-	}
+	member, sessionKnown := snapshot.Members[session.instanceID]
+	sessionBound := sessionKnown && session.generation != "" && member.SessionGeneration == session.generation
+	callerKeyProof, callerKeySnap := c.callerKeyUpdate(r.Context(), request, sessionBound)
 	response := controlExchangeResponse{
-		ConnectionID: session.connectionID,
-		Messages:     output,
-		PlanShards:   c.popPlanShard(session),
-		CallerKeys:   callerKeySnap,
+		ConnectionID:       session.connectionID,
+		Messages:           output,
+		PlanShards:         c.popPlanShard(session),
+		CallerKeys:         callerKeySnap,
+		CallerKeyAuthority: callerKeyProof,
 	}
 	writeAppJSON(w, http.StatusOK, response)
+}
+
+// appendRevocationUpdates uses the release state already read on each split
+// exchange as the change signal, including writes made by a different CP.
+// Send at most one ordinary push, and avoid rereading unchanged facts.
+func (c *controlPlaneRuntime) appendRevocationUpdates(
+	ctx context.Context,
+	session *remoteSession,
+	authorityWatermark uint64,
+	messages []syncv1.ControlMessage,
+) ([]syncv1.ControlMessage, error) {
+	if c.revocations == nil || session.generation == "" {
+		return messages, nil
+	}
+	sent := session.revocationSent
+	for _, message := range messages {
+		sent = max(sent, revocationMessageWatermark(message))
+	}
+	var push syncv1.ControlMessage
+	for _, message := range c.revocations.PendingMessages(c.group, session.instanceID) {
+		if message.Snapshot != nil && message.Snapshot.SessionGeneration == session.generation &&
+			revocationMessageWatermark(message) > revocationMessageWatermark(push) {
+			push = message
+		}
+	}
+	if authorityWatermark > max(sent, revocationMessageWatermark(push)) {
+		current, err := c.revocations.RevocationSnapshot(ctx, c.group, session.generation)
+		if err != nil {
+			return nil, err
+		}
+		if revocationMessageWatermark(current) < authorityWatermark {
+			return nil, fmt.Errorf("revocation snapshot is behind the release watermark")
+		}
+		push = current
+	}
+	if watermark := revocationMessageWatermark(push); watermark > sent {
+		sent = watermark
+		messages = append(messages, push)
+	}
+	session.revocationSent = sent
+	return messages, nil
+}
+
+func revocationMessageWatermark(message syncv1.ControlMessage) uint64 {
+	var version string
+	switch {
+	case message.Snapshot != nil && message.Snapshot.Scope.Kind == syncv1.StreamRevocations:
+		version = message.Snapshot.Version
+	case message.RefreshResult != nil && message.RefreshResult.Scope.Kind == syncv1.StreamRevocations:
+		version = message.RefreshResult.Version
+	}
+	watermark, _ := strconv.ParseUint(version, 10, 64)
+	return watermark
 }
 
 func (c *controlPlaneRuntime) authenticateRuntime(
@@ -452,7 +514,15 @@ func (c *controlPlaneRuntime) authenticateRuntime(
 		ReleaseGroup: r.Header.Get("X-InferBraid-Release-Group"),
 	}
 	fingerprint := certificateFingerprint(r.TLS)
-	if fingerprint == "" || identity.InstanceID == "" || identity.ReleaseGroup != c.group {
+	verified := true
+	if c.strictPeers {
+		certificateIdentity, ok := dataPlanePeerIdentity(verifiedPeerIdentity(r.TLS))
+		verified = ok && identity == certificateIdentity &&
+			len(r.Header.Values("X-InferBraid-Service-ID")) == 1 &&
+			len(r.Header.Values("X-InferBraid-Release-Group")) == 1
+		identity = certificateIdentity
+	}
+	if !verified || fingerprint == "" || identity.InstanceID == "" || identity.ReleaseGroup != c.group {
 		writeAppJSON(w, http.StatusForbidden, map[string]string{"error": "runtime_identity_denied"})
 		return credentials.DeliveryIdentity{}, "", false
 	}
@@ -764,7 +834,7 @@ func (c *controlPlaneRuntime) status(ctx context.Context) (map[string]any, error
 	}
 	converged := snapshot.CommittedRevision != ""
 	for _, member := range members {
-		if member.AppliedRevision != snapshot.CommittedRevision ||
+		if member.AwaitingApply || member.AppliedRevision != snapshot.CommittedRevision ||
 			member.AppliedPlanDigest != snapshot.CommittedPlanDigest {
 			converged = false
 			break
@@ -867,6 +937,11 @@ func controlPriority(message syncv1.ControlMessage) int {
 	case message.Drain != nil:
 		return 0
 	case message.RefreshResult != nil && message.RefreshResult.Scope.Kind != syncv1.StreamEndpoints:
+		return 0
+	case message.Snapshot != nil && message.Snapshot.Scope.Kind == syncv1.StreamRevocations,
+		message.Delta != nil && message.Delta.Scope.Kind == syncv1.StreamRevocations:
+		return 0
+	case message.Nack != nil && message.Nack.Stage == "refresh":
 		return 0
 	case message.Activate != nil, message.AdmissionGranted != nil:
 		return 1

@@ -167,10 +167,18 @@ func TestRealModelProductionCandidate(t *testing.T) {
 			revokedSample.Err, proxyACalls.Load()-beforeRevokedA, proxyBCalls.Load()-beforeRevokedB)
 	}
 
-	// Rollback as a new revision must not revive the revoked credential.
-	rollback := publishWithSelections(t, client, process.admin, "real-model-rollback",
-		switched.CandidateRevision, append(selections(set), credentialSelection))
-	waitAdmitted(t, client, process.admin, rollback.CandidateRevision)
+	// Rollback as a new revision must reject the revoked credential before warmup.
+	rollback := adminRequest(t, client, http.MethodPost, process.admin+"/admin/v1/releases", "",
+		adminv1.ReleaseRequest{
+			RequestID: "real-model-rollback", ReleaseGroup: perfGroup,
+			BaseRevision: switched.CandidateRevision, Selections: append(selections(set), credentialSelection),
+		})
+	rollbackBody, _ := io.ReadAll(rollback.Body)
+	_ = rollback.Body.Close()
+	if rollback.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("revoked rollback status=%d body=%s", rollback.StatusCode, rollbackBody)
+	}
+	waitAdmitted(t, client, process.admin, switched.CandidateRevision)
 	beforeRollbackA, beforeRollbackB := proxyACalls.Load(), proxyBCalls.Load()
 	rollbackSample := candidateChat(context.Background(), client, process.dataURL, model, false, 16, 16)
 	rollbackOK := rollbackSample.Err != nil &&

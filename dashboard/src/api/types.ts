@@ -181,7 +181,7 @@ export interface CallerKey {
 export interface CallerKeyWrite {
   subject?: string
   attrs?: Record<string, string>
-  allowedModels?: string[]
+  allowedModels?: string[] | null
   allowedEntries?: string[]
   enabled?: boolean
   expiresAt?: string

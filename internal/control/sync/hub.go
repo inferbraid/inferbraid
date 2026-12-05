@@ -22,8 +22,10 @@ type Session struct {
 	Generation   string
 	hub          *Hub
 
-	mu      sync.Mutex
-	pending []syncv1.ControlMessage
+	mu                  sync.Mutex
+	pending             []syncv1.ControlMessage
+	revocationPush      *syncv1.Snapshot
+	revocationWatermark uint64
 }
 
 // RevocationAuthority is the authoritative read boundary used by ControlSync.
@@ -75,8 +77,10 @@ func (h *Hub) PublishRevocations(snapshot syncv1.RevocationSnapshot) {
 			continue
 		}
 		session.mu.Lock()
-		session.pending = append(session.pending,
-			revocationSnapshotMessage(snapshot, session.Generation))
+		if snapshot.Watermark > session.revocationWatermark {
+			session.revocationPush = revocationSnapshotMessage(snapshot, session.Generation).Snapshot
+			session.revocationWatermark = snapshot.Watermark
+		}
 		session.mu.Unlock()
 	}
 }
@@ -149,7 +153,11 @@ func (h *Hub) Drain(s *Session) []syncv1.ControlMessage {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := append([]syncv1.ControlMessage(nil), s.pending...)
+	out := s.pending
+	if s.revocationPush != nil {
+		out = append(out, syncv1.ControlMessage{Snapshot: s.revocationPush})
+		s.revocationPush = nil
+	}
 	s.pending = nil
 	return out
 }
@@ -200,7 +208,7 @@ func (h *Hub) Handle(ctx context.Context, s *Session, msg syncv1.ControlMessage)
 			h.setCurrentSession(s)
 			out = append(out, syncv1.ControlMessage{HelloAck: &ack})
 			out = append(out, c.CommandsForMember(s.InstanceID)...)
-			if snapshot, err := h.revocationSnapshotMessage(ctx, s.ReleaseGroup, s.Generation); err == nil {
+			if snapshot, err := h.RevocationSnapshot(ctx, s.ReleaseGroup, s.Generation); err == nil {
 				out = append(out, snapshot)
 			}
 		}
@@ -217,8 +225,9 @@ func (h *Hub) Handle(ctx context.Context, s *Session, msg syncv1.ControlMessage)
 			return nil, err
 		}
 	case msg.Applied != nil:
-		if msg.Applied.SessionGeneration == "" {
-			msg.Applied.SessionGeneration = s.Generation
+		if !s.matchesGeneration(msg.Applied.SessionGeneration) {
+			out = append(out, syncv1.ControlMessage{Nack: &syncv1.Nack{Stage: "applied", Reason: "stale_session"}})
+			break
 		}
 		nack, err := c.HandleAppliedForSession(ctx, s.InstanceID, *msg.Applied)
 		if err != nil {
@@ -228,8 +237,9 @@ func (h *Hub) Handle(ctx context.Context, s *Session, msg syncv1.ControlMessage)
 			out = append(out, syncv1.ControlMessage{Nack: nack})
 		}
 	case msg.RequestAdmission != nil:
-		if msg.RequestAdmission.SessionGeneration == "" {
-			msg.RequestAdmission.SessionGeneration = s.Generation
+		if !s.matchesGeneration(msg.RequestAdmission.SessionGeneration) {
+			out = append(out, syncv1.ControlMessage{Nack: &syncv1.Nack{Stage: "admission", Reason: "stale_session"}})
+			break
 		}
 		granted, nack, err := c.HandleRequestAdmissionForSession(ctx, s.InstanceID, *msg.RequestAdmission)
 		if err != nil {
@@ -241,8 +251,9 @@ func (h *Hub) Handle(ctx context.Context, s *Session, msg syncv1.ControlMessage)
 			out = append(out, syncv1.ControlMessage{AdmissionGranted: granted})
 		}
 	case msg.Drained != nil:
-		if msg.Drained.SessionGeneration == "" {
-			msg.Drained.SessionGeneration = s.Generation
+		if !s.matchesGeneration(msg.Drained.SessionGeneration) {
+			out = append(out, syncv1.ControlMessage{Nack: &syncv1.Nack{Stage: "drained", Reason: "stale_session"}})
+			break
 		}
 		nack, err := c.HandleDrainedForSession(ctx, s.InstanceID, *msg.Drained)
 		if err != nil {
@@ -285,6 +296,10 @@ func (h *Hub) Handle(ctx context.Context, s *Session, msg syncv1.ControlMessage)
 	}
 	out = append(out, h.Drain(s)...)
 	return out, nil
+}
+
+func (s *Session) matchesGeneration(generation string) bool {
+	return generation != "" && generation == s.Generation
 }
 
 // HandleForGroup runs Handle with an ephemeral session (instance id from Hello when present).
@@ -368,14 +383,15 @@ func (h *Hub) handleRevocationResync(
 	if nack := validateRevocationScope(s, resync.Scope, resync.SessionGeneration, "resync"); nack != nil {
 		return syncv1.ControlMessage{}, nack
 	}
-	message, err := h.revocationSnapshotMessage(ctx, s.ReleaseGroup, s.Generation)
+	message, err := h.RevocationSnapshot(ctx, s.ReleaseGroup, s.Generation)
 	if err != nil {
 		return syncv1.ControlMessage{}, revocationNack("resync", "revocations_unavailable")
 	}
 	return message, nil
 }
 
-func (h *Hub) revocationSnapshotMessage(
+// RevocationSnapshot returns an ordinary (non-renewing) authoritative push.
+func (h *Hub) RevocationSnapshot(
 	ctx context.Context,
 	group, generation string,
 ) (syncv1.ControlMessage, error) {

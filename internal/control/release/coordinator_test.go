@@ -132,7 +132,7 @@ func TestPrepareActivateHappyPath(t *testing.T) {
 	st := newMemStore()
 	c := release.NewCoordinator("default", st, nil)
 
-	_, _, err := c.HandleHello(ctx, syncv1.Hello{InstanceID: "dp-1", SyncVersions: []string{"sync/v1"}})
+	hello, _, err := c.HandleHello(ctx, syncv1.Hello{InstanceID: "dp-1", SyncVersions: []string{"sync/v1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,8 +163,9 @@ func TestPrepareActivateHappyPath(t *testing.T) {
 	if act.Revision != "rev-1" || act.PlanDigest != "digest-abc" {
 		t.Fatalf("activate = %+v", act)
 	}
-	if nack := c.HandleApplied("dp-1", syncv1.Applied(act)); nack != nil {
-		t.Fatalf("applied nack: %+v", nack)
+	act.SessionGeneration = hello.SessionGeneration
+	if nack, err := c.HandleAppliedForSession(ctx, "dp-1", syncv1.Applied(act)); err != nil || nack != nil {
+		t.Fatalf("applied nack: %+v, error: %v", nack, err)
 	}
 }
 
@@ -208,7 +209,7 @@ func TestAdmissionGrant(t *testing.T) {
 	ctx := context.Background()
 	c := release.NewCoordinator("default", newMemStore(), nil)
 
-	_, _, err := c.HandleHello(ctx, syncv1.Hello{InstanceID: "dp-1", SyncVersions: []string{"sync/v1"}})
+	hello, _, err := c.HandleHello(ctx, syncv1.Hello{InstanceID: "dp-1", SyncVersions: []string{"sync/v1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +222,7 @@ func TestAdmissionGrant(t *testing.T) {
 		ReleaseID:         "rel-1",
 		CandidateRevision: "rev-1",
 		PlanDigest:        "digest-abc",
-		SessionGeneration: "1",
+		SessionGeneration: hello.SessionGeneration,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -230,12 +231,13 @@ func TestAdmissionGrant(t *testing.T) {
 	if !ok {
 		t.Fatal("expected activate")
 	}
-	if nack := c.HandleApplied("dp-1", syncv1.Applied(act)); nack != nil {
-		t.Fatal(nack)
+	act.SessionGeneration = hello.SessionGeneration
+	if nack, err := c.HandleAppliedForSession(ctx, "dp-1", syncv1.Applied(act)); err != nil || nack != nil {
+		t.Fatalf("applied nack: %+v, error: %v", nack, err)
 	}
-	granted, nack := c.HandleRequestAdmission("dp-1", syncv1.RequestAdmission(act))
-	if nack != nil {
-		t.Fatalf("admission nack: %+v", nack)
+	granted, nack, err := c.HandleRequestAdmissionForSession(ctx, "dp-1", syncv1.RequestAdmission(act))
+	if err != nil || nack != nil {
+		t.Fatalf("admission nack: %+v, error: %v", nack, err)
 	}
 	if granted.AdmissionGeneration != "1" {
 		t.Fatalf("admission gen = %q", granted.AdmissionGeneration)

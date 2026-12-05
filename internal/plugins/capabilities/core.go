@@ -1,0 +1,92 @@
+package capabilities
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/sdk/go/plugin"
+)
+
+const (
+	Chat             = "chat.v1"
+	PluginAuth       = "plugin.auth"
+	StaticEndpoints  = "static-endpoints"
+	DynamicDiscovery = "dynamic-discovery"
+	PlanVersion1     = "1"
+)
+
+// Core is the wire capability inventory of one live Core configuration.
+// Registering a factory or a declaration alone does not make its capabilities
+// executable. Only the manifests of wired builtins are used here.
+type Core struct {
+	plan map[string]string
+}
+
+func NewCore(manifests []plugin.Manifest, dynamicDiscovery bool) Core {
+	// Static endpoint resolution is intrinsic to the Core request pipeline.
+	plan := map[string]string{StaticEndpoints: PlanVersion1}
+	if dynamicDiscovery {
+		plan[DynamicDiscovery] = PlanVersion1
+	}
+	for _, m := range manifests {
+		if m.Runtime != plugin.RuntimeBuiltin || m.Version != "builtin" {
+			continue
+		}
+		switch {
+		case m.Name == "openai-chat" && m.Category == plugin.CategoryProtocol &&
+			slices.Contains(m.Capabilities, Chat) && slices.Contains(m.Stages, plugin.StageDecode) &&
+			slices.Contains(m.Stages, plugin.StageEncodeUpstream):
+			plan[Chat] = PlanVersion1
+		case m.Name == "api-key" && m.Category == plugin.CategoryAuth &&
+			slices.Contains(m.Stages, plugin.StageAuthenticate):
+			plan[PluginAuth] = PlanVersion1
+		}
+	}
+	return Core{plan: plan}
+}
+
+func (c Core) Plan() map[string]string { return maps.Clone(c.plan) }
+
+func (c Core) Hello() []string {
+	tokens := make([]string, 0, len(c.plan))
+	for _, name := range slices.Sorted(maps.Keys(c.plan)) {
+		tokens = append(tokens, name+"@"+c.plan[name])
+	}
+	return tokens
+}
+
+func (c Core) CheckPlan(requirements []planv1.CapabilityRequirement) error {
+	for _, r := range requirements {
+		if _, ok := Resolve(c.plan, r.Name, r.Version); !ok {
+			return fmt.Errorf("unavailable required plan capability %q (version %q)", r.Name, r.Version)
+		}
+	}
+	return nil
+}
+
+// BuiltinHost exposes Core facts to builtins only. Capability metadata is
+// separate from privileges carried on an installed manifest or host handle.
+func (c Core) BuiltinHost() plugin.CapabilitySet {
+	host := make(plugin.CapabilitySet, len(c.plan)*2)
+	for name, version := range c.plan {
+		host[name] = version
+		host[name+"@"+version] = version
+	}
+	return host
+}
+
+// Resolve finds the installed version satisfying an optional version pin.
+func Resolve(available map[string]string, name, version string) (string, bool) {
+	got, ok := available[name]
+	return got, ok && name != "" && (version == "" || got == version)
+}
+
+// MatchToken matches a wire requirement against a Hello capability.
+func MatchToken(token string, requirement planv1.CapabilityRequirement) bool {
+	name, version, _ := strings.Cut(token, "@")
+	return name != "" && name == requirement.Name &&
+		(requirement.Version == "" || version == requirement.Version)
+}

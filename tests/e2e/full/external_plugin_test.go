@@ -28,6 +28,7 @@ type testScorer struct {
 	pluginv1.UnimplementedL2Server
 	invalidScore  atomic.Bool
 	wrongIdentity atomic.Bool
+	requiresHost  atomic.Bool
 	filterCalls   atomic.Int32
 	calls         atomic.Int32
 }
@@ -73,11 +74,16 @@ func (s *testScorer) Describe(context.Context, *pluginv1.DescribeRequest) (*plug
 	if s.wrongIdentity.Load() {
 		id = "example/scorer/unexpected"
 	}
-	return &pluginv1.DescribeResponse{
+	desc := &pluginv1.DescribeResponse{
 		Name: "demo-score", Version: "v1", ImplementationId: id,
 		Category: "l2", Runtime: "grpc", Stages: []string{"Filter", "Score"},
 		ContractVersion: "inferbraid.plugin.v1",
-	}, nil
+	}
+	if s.requiresHost.Load() {
+		// This is supported by Core's wire plans, but is not a scorer privilege.
+		desc.RequiredCapabilities = []string{"chat.v1"}
+	}
+	return desc, nil
 }
 
 func (*testScorer) ValidateConfig(_ context.Context, req *pluginv1.ValidateConfigRequest) (*pluginv1.ValidateConfigResponse, error) {
@@ -244,6 +250,14 @@ func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
 	}
 	rev = putDeclaration(t, client, pluginURL, rev, adminv1.PluginVersionSpec{
 		Category: "l2", Carrier: "grpc", ImplementationID: "example/scorer/1", Stages: []string{"Filter", "Score"},
+		RequiredCapabilities: []string{"chat.v1@1"},
+	})
+	assertReleaseIssue(t, client, process.admin, adminv1.ReleaseRequest{
+		RequestID: "grpc-score-privilege", ReleaseGroup: fullGroup,
+		BaseRevision: baseline.CandidateRevision, Selections: selected(),
+	}, "spec.l2Pipeline.filter[0]", "unsupported_capability")
+	rev = putDeclaration(t, client, pluginURL, rev, adminv1.PluginVersionSpec{
+		Category: "l2", Carrier: "grpc", ImplementationID: "example/scorer/1", Stages: []string{"Filter", "Score"},
 	})
 
 	submit := func(id, base string) adminv1.Release {
@@ -264,28 +278,37 @@ func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
 		return release
 	}
 
-	scorer.wrongIdentity.Store(true)
-	failed := submit("grpc-score-mismatch", baseline.CandidateRevision)
-	deadline := time.Now().Add(5 * time.Second)
-	for failed.State != "Failed" {
-		if time.Now().After(deadline) {
-			t.Fatalf("release with mismatched plugin identity did not fail: %+v", failed)
+	for _, tt := range []struct {
+		requestID string
+		fault     *atomic.Bool
+	}{
+		{"grpc-score-mismatch", &scorer.wrongIdentity},
+		{"grpc-score-unsupported-host", &scorer.requiresHost},
+	} {
+		tt.fault.Store(true)
+		failed := submit(tt.requestID, baseline.CandidateRevision)
+		deadline := time.Now().Add(5 * time.Second)
+		for failed.State != "Failed" {
+			if time.Now().After(deadline) {
+				t.Fatalf("release %q did not fail: %+v", tt.requestID, failed)
+			}
+			response := adminRequest(t, client, http.MethodGet, process.admin+"/admin/v1/releases/"+failed.ID, "", nil)
+			err := json.NewDecoder(response.Body).Decode(&failed)
+			_ = response.Body.Close()
+			if err != nil || response.StatusCode != http.StatusOK {
+				t.Fatalf("read candidate: %s, %v", response.Status, err)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		response := adminRequest(t, client, http.MethodGet, process.admin+"/admin/v1/releases/"+failed.ID, "", nil)
-		err := json.NewDecoder(response.Body).Decode(&failed)
-		_ = response.Body.Close()
-		if err != nil || response.StatusCode != http.StatusOK {
-			t.Fatalf("read candidate: %s, %v", response.Status, err)
-		}
-		time.Sleep(10 * time.Millisecond)
+		tt.fault.Store(false)
 	}
 	response := chat(t, client, process.dataURL)
 	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK || first.ChatRequests.Load() != 1 || scorer.calls.Load() != 0 {
+	if response.StatusCode != http.StatusOK || first.ChatRequests.Load() != 1 ||
+		preferred.ChatRequests.Load() != 0 || scorer.calls.Load() != 0 {
 		t.Fatalf("failed warmup replaced the baseline: status=%s first=%d plugin=%d",
 			response.Status, first.ChatRequests.Load(), scorer.calls.Load())
 	}
-	scorer.wrongIdentity.Store(false)
 	active := submit("grpc-score-active", baseline.CandidateRevision)
 	waitAdmitted(t, client, process.admin, active.CandidateRevision)
 	response = chat(t, client, process.dataURL)

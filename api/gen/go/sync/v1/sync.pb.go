@@ -73,6 +73,9 @@ func (StreamKind) EnumDescriptor() ([]byte, []int) {
 	return file_sync_v1_sync_proto_rawDescGZIP(), []int{0}
 }
 
+// ControlMessage projects logical message bodies only. The live HTTP
+// connection ID, plan shards, and caller-key snapshot are envelope fields,
+// not alternatives in this oneof.
 type ControlMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Body:

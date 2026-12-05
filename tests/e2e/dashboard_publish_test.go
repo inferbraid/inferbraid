@@ -74,20 +74,7 @@ func TestDashboardPublishContract(t *testing.T) {
 	// Dashboard-facing negative cases share the same Admin preview validation.
 	// Keep the positive-weight pool-a and the route target names unchanged;
 	// only the zero-weight pool-b revision below carries the endpoint defect.
-	externalHTTP := putDeclaration(t, client, process.adminURL+"/admin/v1/namespaces/default/pools/pool-b", revisions.poolB,
-		adminv1.BackendPoolSpec{
-			Kind: "external", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
-			UpstreamModel: "mock-b", UpstreamAuth: "none",
-			Capabilities: map[string]string{"operation": "openai.chat", "streaming": "true"},
-			StaticEndpoints: []adminv1.Endpoint{{
-				ID: "external-1", Generation: "1", Address: "http://models.example.test", Selectable: true,
-			}},
-		})
-	httpPreview := preview
-	httpPreview.Selections = replaceSelectionRevision(preview.Selections, "pool-b", externalHTTP)
-	assertPreviewIssue(t, client, process.adminURL, httpPreview, "spec.staticEndpoints[0].address", "invalid_endpoint")
-
-	duplicateID := putDeclaration(t, client, process.adminURL+"/admin/v1/namespaces/default/pools/pool-b", externalHTTP,
+	duplicateID := putDeclaration(t, client, process.adminURL+"/admin/v1/namespaces/default/pools/pool-b", revisions.poolB,
 		adminv1.BackendPoolSpec{
 			Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
 			UpstreamModel: "mock-b", UpstreamAuth: "none",

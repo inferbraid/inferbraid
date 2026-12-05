@@ -26,11 +26,15 @@ type Server struct {
 	Compiler            DeclarationCompiler
 	DeclarationVersions DeclarationVersionReader
 	HostCapabilities    map[string]string
+	StrictEntryAuth     bool
 	Credentials         CredentialService
 	ReleaseSubmitter    ReleaseSubmitter
 	// AppliedPlan and Explainer are optional I-03 diagnostics hooks.
 	AppliedPlan AppliedPlanProvider
 	Explainer   Explainer
+	// ExplainUnavailableReason is reported when this deployment cannot supply
+	// the local applied runtime needed by Explain.
+	ExplainUnavailableReason string
 	// Withdrawals is the optional R-01 withdrawal authority.
 	Withdrawals WithdrawalService
 	// Revocations is the authoritative revocation writer wired by PR-02.
@@ -287,15 +291,19 @@ func (s *Server) discoveryHandlers() *discovery.AdminHandlers {
 	}
 }
 
-func (s *Server) authorizeDiscovery(w http.ResponseWriter, r *http.Request, permission, namespace string) bool {
-	if _, ok := s.authorize(w, r, permission, namespace, ""); !ok {
-		return false
+func (s *Server) authorizeDiscovery(w http.ResponseWriter, r *http.Request, permission, namespace string) (discovery.AdminGrant, bool) {
+	grant, ok := s.authorize(w, r, permission, namespace, "")
+	if !ok {
+		return discovery.AdminGrant{}, false
 	}
 	if s.DiscoveryAuthority == nil {
 		writeAPIError(w, unavailableError("discovery authority is not configured"))
-		return false
+		return discovery.AdminGrant{}, false
 	}
-	return true
+	return discovery.AdminGrant{
+		Subject: grant.Subject, ReleaseGroups: grant.ReleaseGroups,
+		CanAdoptLegacyWriter: len(grant.Namespaces) == 0 && len(grant.ReleaseGroups) == 0,
+	}, true
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

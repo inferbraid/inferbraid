@@ -63,7 +63,8 @@ func runServe(args []string) error {
 	serviceID := fs.String("service-id", "", "stable service identity (required for cp/dp)")
 	storeDSN := fs.String("store", "sqlite:///tmp/inferbraid.db", "store DSN (ignored by dp)")
 	listen := fs.String("listen", ":8080", "data plane listen address")
-	adminListen := fs.String("admin-listen", ":9090", "admin API listen address")
+	adminListen := fs.String("admin-listen", "", "Admin API listen address (default 127.0.0.1:9090 in merged, :9090 with mTLS in cp)")
+	allowInsecureAdmin := fs.Bool("allow-insecure-admin", false, "allow a non-loopback merged Admin listener in development")
 	controlListen := fs.String("control-listen", ":9091", "control sync and credential delivery address")
 	controlURL := fs.String("control-url", "", "control plane mTLS URL (required by dp)")
 	releaseGroup := fs.String("release-group", "default", "release group for this process")
@@ -71,7 +72,7 @@ func runServe(args []string) error {
 	tlsKey := fs.String("tls-key", "", "PEM service private key (required for cp/dp)")
 	tlsCA := fs.String("tls-ca", "", "PEM trusted CA bundle (required for cp/dp)")
 	wrappingKey := fs.String("wrapping-key-file", "", "credential wrapping key file (required by cp)")
-	adminToken := fs.String("admin-token", "test-token", "Admin bearer token (development only)")
+	adminToken := fs.String("admin-token", "", "Admin bearer token (development default: test-token)")
 	adminTokenFile := fs.String("admin-token-file", "", "file containing the Admin bearer token; whitespace is trimmed")
 	operatorTokenFile := fs.String("operator-token-file", "", "file containing the dedicated CRD sync bearer token (merged/cp only)")
 	pluginCatalogFile := fs.String("plugin-catalog-file", "", "trusted JSON registry of external plugin versions and Unix sockets")
@@ -89,18 +90,9 @@ func runServe(args []string) error {
 		}
 		return err
 	}
-	resolvedAdminToken := *adminToken
-	if *adminTokenFile != "" {
-		token, err := app.ReadAdminTokenFile(*adminTokenFile)
-		if err != nil {
-			return err
-		}
-		resolvedAdminToken = token
+	if *adminListen == "" {
+		*adminListen = app.DefaultAdminListen(*mode)
 	}
-	if err := app.ValidateAdminToken(resolvedAdminToken, *production); err != nil {
-		return err
-	}
-	app.ConfigureProductionSecurity(*production)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	fmt.Fprintf(os.Stderr, "inferbraid %s mode=%s service=%s releaseGroup=%s data=%s admin=%s control=%s\n",
@@ -111,6 +103,7 @@ func runServe(args []string) error {
 		StoreDSN:            *storeDSN,
 		Listen:              *listen,
 		AdminListen:         *adminListen,
+		AllowInsecureAdmin:  *allowInsecureAdmin,
 		ControlListen:       *controlListen,
 		ControlURL:          *controlURL,
 		ReleaseGroup:        *releaseGroup,
@@ -118,7 +111,7 @@ func runServe(args []string) error {
 		TLSKeyFile:          *tlsKey,
 		TLSCAFile:           *tlsCA,
 		WrappingKeyFile:     *wrappingKey,
-		AdminToken:          resolvedAdminToken,
+		AdminToken:          *adminToken,
 		Production:          *production,
 		AdminTokenFile:      *adminTokenFile,
 		OperatorTokenFile:   *operatorTokenFile,
@@ -149,7 +142,8 @@ Flags for serve:
   --service-id string      stable service identity (required for cp/dp)
   --store string           store DSN (ignored by dp)
   --listen string          data plane address (default :8080)
-  --admin-listen string    admin API address (default :9090)
+  --admin-listen string    Admin API address (defaults to 127.0.0.1:9090 in merged, :9090 with mTLS in cp)
+  --allow-insecure-admin   allow a non-loopback merged Admin listener in development
   --control-listen string  control sync address (default :9091)
   --control-url string     control plane mTLS URL (required by dp)
   --release-group string   release group (default default)
@@ -157,7 +151,7 @@ Flags for serve:
   --tls-key string         PEM service private key (required for cp/dp)
   --tls-ca string          PEM trusted CA bundle (required for cp/dp)
   --wrapping-key-file      credential wrapping key file (required by cp)
-  --admin-token string     Admin bearer token (development only; default test-token)
+  --admin-token string     Admin bearer token (development default: test-token)
   --admin-token-file       file containing the Admin bearer token; whitespace is trimmed
   --operator-token-file    file containing the dedicated CRD sync bearer token (merged/cp only)
   --plugin-catalog-file    trusted JSON registry of external plugin versions and Unix sockets

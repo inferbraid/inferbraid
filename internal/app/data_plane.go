@@ -32,6 +32,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin"
 	observerprom "github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/prometheus"
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
 )
@@ -48,7 +49,15 @@ type dataPlaneRuntime struct {
 	host        *pluginruntime.Host
 	runner      *pipeline.Runner
 	signalStore *dpsignals.Store
-	useGuard    httpserver.UseGuard
+	useGuard    revocationUseGuard
+	caps        capabilities.Core
+}
+
+func newDataPlaneRuntime(host *pluginruntime.Host, runner *pipeline.Runner, signalStore *dpsignals.Store) *dataPlaneRuntime {
+	return &dataPlaneRuntime{
+		host: host, runner: runner, signalStore: signalStore,
+		caps: capabilities.NewCore(host.RegisteredManifests(), runner != nil && runner.Endpoints != nil),
+	}
 }
 
 type splitDataPlane struct {
@@ -69,9 +78,9 @@ type splitDataPlane struct {
 	nextURL         int
 	sessionGen      string
 	lastErr         error
+	callerKeySync   string
 	assemblies      map[string]*planAssembly
 	plans           map[string]planv1.Plan
-	pending         []syncv1.ControlMessage
 	partitionMarks  map[string]string
 	activeDiscovery map[string]syncv1.StreamScope
 }
@@ -131,7 +140,7 @@ func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 	})
 	dataHTTP := &http.Server{
 		Addr:        opt.Listen,
-		Handler:     proxy.WithWriteBudget(splitDataHandler(dataServer.Handler(), runtime), opt.WriteTimeout),
+		Handler:     proxy.WithWriteBudget(splitDataHandler(dataServer.Handler(), runtime, opt.Production), opt.WriteTimeout),
 		ReadTimeout: opt.ReadTimeout,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
@@ -188,7 +197,7 @@ func newSplitDataPlane(
 		RequestTimeout: opt.RequestTimeout,
 		AllowLoopback:  opt.AllowLoopback,
 	})
-	engine := &dataPlaneRuntime{host: host, runner: runner, signalStore: signalStore}
+	engine := newDataPlaneRuntime(host, runner, signalStore)
 	runtime := &splitDataPlane{
 		options: opt, urls: append([]string(nil), urls...), engine: engine,
 		view:            bridge.View,
@@ -205,10 +214,10 @@ func newSplitDataPlane(
 		InstanceID:   opt.ServiceID,
 		SyncVersions: []string{"sync/v1"},
 		PlanVersions: []string{planv1.SchemaVersion},
-		Capabilities: []string{"chat.v1@1", "plugin.auth@1", "static-endpoints@1", "dynamic-discovery@1"},
+		Capabilities: engine.caps.Hello(),
 		Revocations:  dprev.NewView(opt.ReleaseGroup, nil, 2*time.Minute),
-		PrepareRuntime: func(ctx context.Context, plan planv1.Plan) (dpsync.PreparedRuntime, error) {
-			return engine.prepareRuntime(ctx, plan, runtime.warmCredentials)
+		PrepareRuntime: func(ctx context.Context, plan planv1.Plan, restoring bool) (dpsync.PreparedRuntime, error) {
+			return engine.prepareRuntime(ctx, plan, runtime.warmCredentials, restoring)
 		},
 	})
 	if err != nil {
@@ -241,39 +250,66 @@ func (d *splitDataPlane) runSession(ctx context.Context) error {
 	d.mu.Lock()
 	d.connectionID = ""
 	d.sessionGen = ""
-	d.pending = nil
+	d.callerKeySync = "awaiting_authority"
 	d.activeURL = d.urls[d.nextURL%len(d.urls)]
 	d.nextURL++
 	d.mu.Unlock()
 	hello := d.session.Hello()
 	outbound := []syncv1.ControlMessage{{Hello: &hello}}
+	var orderedCallerKeys bool
+	var legacyCallerKeyVersion uint64
+	var lastAdmissionRequest time.Time
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		response, err := d.exchange(ctx, outbound)
+		callerKeyVersion := legacyCallerKeyVersion
+		var callerKeyGeneration *uint64
+		if orderedCallerKeys {
+			version, generation := d.callerKeys.Versions()
+			callerKeyVersion, callerKeyGeneration = version, &generation
+		}
+		// A delayed response cannot extend authorization past the freshness
+		// window measured from the start of this local check.
+		checkedAt := time.Now()
+		response, err := d.exchange(ctx, outbound, callerKeyVersion, callerKeyGeneration)
 		if err != nil {
 			d.client.RetryRetiredReports(outbound)
 			return err
 		}
 		outbound = nil
-		if response.CallerKeys != nil {
-			d.callerKeys.Replace(*response.CallerKeys)
+		var callerKeyStatus string
+		orderedCallerKeys, callerKeyStatus = applyCallerKeyUpdate(d.callerKeys, response, checkedAt, orderedCallerKeys)
+		if !orderedCallerKeys && response.CallerKeys != nil {
+			// Suppress legacy retransmits without installing or acknowledging
+			// them as an ordered authorization view.
+			legacyCallerKeyVersion = response.CallerKeys.Version
 		}
 		if err := d.acceptShards(response.PlanShards); err != nil {
 			return err
 		}
 		d.mu.Lock()
 		d.connectionID = response.ConnectionID
+		d.callerKeySync = callerKeyStatus
 		d.mu.Unlock()
 		replies, err := d.process(ctx, response.Messages)
 		if err != nil {
 			return err
 		}
 		outbound = append(outbound, replies...)
-		outbound = append(outbound, d.client.DrainReports()...)
-		if pending := d.processPending(ctx); len(pending) != 0 {
-			outbound = append(outbound, pending...)
+		admissionSent := false
+		for _, reply := range replies {
+			admissionSent = admissionSent || reply.RequestAdmission != nil
 		}
+		if !admissionSent && time.Since(lastAdmissionRequest) >= 250*time.Millisecond {
+			if request := d.session.RequestAdmissionIfNeeded(); request != nil {
+				outbound = append(outbound, syncv1.ControlMessage{RequestAdmission: request})
+				admissionSent = true
+			}
+		}
+		if admissionSent {
+			lastAdmissionRequest = time.Now()
+		}
+		outbound = append(outbound, d.client.DrainReports()...)
 		refresh, refreshErr := d.session.BeginRevocationRefreshIfNeeded(30 * time.Second)
 		if refreshErr != nil {
 			return refreshErr
@@ -296,14 +332,17 @@ func (d *splitDataPlane) runSession(ctx context.Context) error {
 func (d *splitDataPlane) exchange(
 	ctx context.Context,
 	messages []syncv1.ControlMessage,
+	callerKeyVersion uint64,
+	callerKeyGeneration *uint64,
 ) (controlExchangeResponse, error) {
 	d.mu.RLock()
 	connectionID := d.connectionID
 	d.mu.RUnlock()
 	payload, err := json.Marshal(controlExchangeRequest{
-		ConnectionID:     connectionID,
-		Messages:         messages,
-		CallerKeyVersion: d.callerKeys.Version(),
+		ConnectionID:        connectionID,
+		Messages:            messages,
+		CallerKeyVersion:    callerKeyVersion,
+		CallerKeyGeneration: callerKeyGeneration,
 	})
 	if err != nil {
 		return controlExchangeResponse{}, err
@@ -395,28 +434,21 @@ func (d *splitDataPlane) process(
 			d.lastErr = nil
 			d.mu.Unlock()
 			replies = append(replies, d.session.RevocationMessages()...)
-			if current, ok := d.client.CurrentPlan(); ok && d.client.NeedsAdmission() {
-				replies = append(replies, syncv1.ControlMessage{
-					RequestAdmission: &syncv1.RequestAdmission{
-						ReleaseGroup:      current.ReleaseGroup,
-						Revision:          current.Revision,
-						PlanDigest:        current.Digest,
-						SessionGeneration: message.HelloAck.SessionGeneration,
-					},
-				})
-			}
 		case message.Prepare != nil:
 			plan, ok := d.planFor(message.Prepare.ReleaseID)
-			if !ok {
-				d.deferMessage(message)
+			if !ok || d.client.RevocationsPending() {
+				// Split exchanges resend current commands. Do not retain
+				// one that may be superseded before refresh or shard delivery.
 				continue
 			}
 			d.trackWarmupDiscovery(plan)
 			replies = append(replies, d.session.Prepare(ctx, *message.Prepare, plan))
 		case message.Activate != nil:
+			if d.client.RevocationsPending() {
+				continue
+			}
 			next, err := d.activate(ctx, *message.Activate)
 			if errors.Is(err, errPlanPending) {
-				d.deferMessage(message)
 				continue
 			}
 			if err != nil {
@@ -440,7 +472,8 @@ func (d *splitDataPlane) process(
 			replies = append(replies, d.session.Drain(*message.Drain)...)
 		case message.Snapshot != nil && message.Snapshot.Scope.Kind == syncv1.StreamRevocations,
 			message.RefreshResult != nil && message.RefreshResult.Scope.Kind == syncv1.StreamRevocations,
-			message.Delta != nil && message.Delta.Scope.Kind == syncv1.StreamRevocations:
+			message.Delta != nil && message.Delta.Scope.Kind == syncv1.StreamRevocations,
+			message.Nack != nil && (message.Nack.Stage == "refresh" || message.Nack.Stage == "resync"):
 			next, err := d.session.HandleRevocationMessage(message)
 			if err != nil {
 				return nil, fmt.Errorf("split revocation update: %w", err)
@@ -500,13 +533,22 @@ func (d *splitDataPlane) process(
 				continue
 			}
 			if message.Nack.Stage == "admission" &&
-				(message.Nack.Reason == "withdrawal_pending" || !d.client.NeedsAdmission()) {
+				(admissionPending(message.Nack.Reason) || !d.client.NeedsAdmission()) {
 				continue
 			}
 			return nil, fmt.Errorf("control %s rejected: %s", message.Nack.Stage, message.Nack.Reason)
 		}
 	}
 	return replies, nil
+}
+
+func admissionPending(reason string) bool {
+	switch reason {
+	case "warming_in_progress", "apply_first", "plan_mismatch", "withdrawal_pending":
+		return true
+	default:
+		return false
+	}
 }
 
 var errPlanPending = errors.New("plan snapshot is pending")
@@ -642,43 +684,6 @@ func (d *splitDataPlane) planFor(releaseID string) (planv1.Plan, bool) {
 	return plan, ok
 }
 
-func (d *splitDataPlane) deferMessage(message syncv1.ControlMessage) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, current := range d.pending {
-		if sameDeferred(current, message) {
-			return
-		}
-	}
-	d.pending = append(d.pending, message)
-}
-
-func (d *splitDataPlane) processPending(ctx context.Context) []syncv1.ControlMessage {
-	d.mu.Lock()
-	pending := d.pending
-	d.pending = nil
-	d.mu.Unlock()
-	if len(pending) == 0 {
-		return nil
-	}
-	replies, err := d.process(ctx, pending)
-	if err != nil {
-		d.setError(err)
-	}
-	return replies
-}
-
-func sameDeferred(left, right syncv1.ControlMessage) bool {
-	switch {
-	case left.Prepare != nil && right.Prepare != nil:
-		return left.Prepare.ReleaseID == right.Prepare.ReleaseID
-	case left.Activate != nil && right.Activate != nil:
-		return left.Activate.ReleaseID == right.Activate.ReleaseID
-	default:
-		return false
-	}
-}
-
 func (d *splitDataPlane) recordPartition(scope syncv1.StreamScope, version string) {
 	key := string(scope.Kind) + "/" + scope.ReleaseGroup + "/" + scope.PoolUID + "/" + scope.BindingID
 	d.mu.Lock()
@@ -727,6 +732,7 @@ func (d *splitDataPlane) status() map[string]any {
 	lastErr := d.lastErr
 	connectionID := d.connectionID
 	generation := d.sessionGen
+	callerKeySync := d.callerKeySync
 	partitions := make(map[string]string, len(d.partitionMarks))
 	maps.Copy(partitions, d.partitionMarks)
 	d.mu.RUnlock()
@@ -742,6 +748,8 @@ func (d *splitDataPlane) status() map[string]any {
 		"appliedRevision":      "",
 		"admitted":             d.client.IsAdmitted(),
 		"partitionWatermarks":  partitions,
+		"callerKeySync":        callerKeySync,
+		"callerKeysFresh":      d.callerKeys.Fresh(),
 	}
 	if applied {
 		status["appliedRevision"] = current.Revision
@@ -752,13 +760,13 @@ func (d *splitDataPlane) status() map[string]any {
 	return status
 }
 
-func splitDataHandler(base http.Handler, runtime *splitDataPlane) http.Handler {
+func splitDataHandler(base http.Handler, runtime *splitDataPlane, strict bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/readyz":
 			status := runtime.status()
 			ready, _ := status["ready"].(bool)
-			if strictAdminSecurity.Load() {
+			if strict {
 				if !ready {
 					writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
 					return
@@ -772,7 +780,7 @@ func splitDataHandler(base http.Handler, runtime *splitDataPlane) http.Handler {
 			}
 			writeAppJSON(w, code, status)
 		case r.Method == http.MethodGet && r.URL.Path == "/statusz":
-			if strictAdminSecurity.Load() {
+			if strict {
 				http.NotFound(w, r)
 				return
 			}

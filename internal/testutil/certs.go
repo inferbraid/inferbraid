@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,6 +31,8 @@ type TestCertificates struct {
 	ServerKeyPath  string
 	ClientCertPath string
 	ClientKeyPath  string
+	caTemplate     *x509.Certificate
+	caKey          *ecdsa.PrivateKey
 }
 
 // NewTestCertificates creates short-lived certificates for localhost tests.
@@ -77,7 +80,40 @@ func NewTestCertificates(t testing.TB) *TestCertificates {
 		ServerKeyPath:  keyPath,
 		ClientCertPath: clientCertPath,
 		ClientKeyPath:  clientKeyPath,
+		caTemplate:     caTemplate,
+		caKey:          caKey,
 	}
+}
+
+// ClientTLSConfigWithURIs issues a separate client certificate under this test CA.
+func (c *TestCertificates) ClientTLSConfigWithURIs(t testing.TB, identities ...string) *tls.Config {
+	t.Helper()
+	certificate, _, _ := c.clientWithURIs(t, identities...)
+	cfg := c.ClientTLSConfig()
+	cfg.Certificates = []tls.Certificate{certificate}
+	return cfg
+}
+
+// ClientFilesWithURI writes one client identity's certificate and key for
+// tests that start the service from its normal file configuration.
+func (c *TestCertificates) ClientFilesWithURI(t testing.TB, identity string) (certPath, keyPath string) {
+	t.Helper()
+	_, cert, key := c.clientWithURIs(t, identity)
+	dir := t.TempDir()
+	return writePrivateTestFile(t, dir, "client.pem", cert), writePrivateTestFile(t, dir, "client.key", key)
+}
+
+func (c *TestCertificates) clientWithURIs(t testing.TB, identities ...string) (cert tls.Certificate, certPEM, keyPEM []byte) {
+	t.Helper()
+	uris := make([]*url.URL, 0, len(identities))
+	for _, identity := range identities {
+		uri, err := url.Parse(identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uris = append(uris, uri)
+	}
+	return newLeafCertificate(t, c.caTemplate, c.caKey, time.Now(), false, uris...)
 }
 
 // ServerTLSConfig returns a mutual-TLS server configuration.
@@ -106,6 +142,7 @@ func newLeafCertificate(
 	caKey *ecdsa.PrivateKey,
 	now time.Time,
 	server bool,
+	uris ...*url.URL,
 ) (result tls.Certificate, certBytes, keyPEMBytes []byte) {
 	t.Helper()
 	key := newTestKey(t)
@@ -116,6 +153,7 @@ func newLeafCertificate(
 		NotAfter:     now.Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:         uris,
 	}
 	if server {
 		template.Subject.CommonName = "localhost"

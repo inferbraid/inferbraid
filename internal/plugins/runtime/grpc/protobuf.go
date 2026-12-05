@@ -76,8 +76,8 @@ func (f *ProtobufFactory) Create(ctx context.Context, config []byte) (plugin.Ins
 		(desc.GetCarrierVersion() != "" && desc.GetCarrierVersion() != m.CarrierVersion) {
 		return nil, fmt.Errorf("external plugin identity or contract differs from registered manifest")
 	}
-	if len(desc.GetPermissions()) != 0 || len(desc.GetRequiredCapabilities()) != 0 {
-		return nil, fmt.Errorf("external plugin requests privileges unavailable to the registered stages")
+	if err := capabilities.CheckGRPCPrivileges(desc.GetRequiredCapabilities(), desc.GetPermissions()); err != nil {
+		return nil, fmt.Errorf("external plugin requests privileges unavailable to the registered stages: %w", err)
 	}
 	for _, stage := range m.Stages {
 		if !slices.Contains(desc.GetStages(), stage) {

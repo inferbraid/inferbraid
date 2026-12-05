@@ -99,10 +99,10 @@ func (Factory) Create(_ context.Context, raw []byte) (plugin.Instance, error) {
 	if cfg.MaxJSONBytes <= 0 {
 		return nil, plugin.NewError(plugin.KindInvalidOutput, "bad_config", "maxJSONBytes must be positive")
 	}
-	return &instance{cfg: cfg, store: protocol.NewMemoryStateStore()}, nil
+	return &instance{cfg: cfg}, nil
 }
 
-// WithStateStore injects a host-owned state store (I-03).
+// WithStateStore injects an explicit store before the adapter is used.
 func (i *instance) WithStateStore(store protocol.StateStore) {
 	i.store = store
 }

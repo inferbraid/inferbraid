@@ -27,8 +27,12 @@ func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = grant
 	if s.Explainer == nil || s.AppliedPlan == nil {
+		message := s.ExplainUnavailableReason
+		if message == "" {
+			message = "explain diagnostics are not wired"
+		}
 		writeAPIError(w, &adminv1.APIError{
-			Code: adminv1.ErrorUnavailable, Message: "explain diagnostics are not wired",
+			Code: adminv1.ErrorUnavailable, Message: message,
 			Status: http.StatusServiceUnavailable,
 		})
 		return

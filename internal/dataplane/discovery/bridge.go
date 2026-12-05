@@ -73,9 +73,6 @@ func (b *Bridge) Endpoints(scope syncv1.StreamScope, mode ExpiryMode) (AttemptVi
 	if b == nil || b.View == nil {
 		return AttemptView{}, ErrUnknown
 	}
-	if _, known := b.View.Partition(scope); !known {
-		return AttemptView{}, ErrUnknown
-	}
 	return b.View.ForNewAttempt(scope, mode, nil)
 }
 

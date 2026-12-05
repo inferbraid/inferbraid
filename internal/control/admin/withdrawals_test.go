@@ -43,6 +43,27 @@ func TestAdminWithdrawalRoutes(t *testing.T) {
 	confirm, _ := json.Marshal(adminv1.Confirmation{
 		Generation: "cov-1", Evidence: withdrawal.EvidenceHandoff,
 	})
+	server.Tokens["scoped-admin"] = admin.TokenGrant{
+		Subject: "scoped-admin",
+		Permissions: map[string]bool{
+			adminv1.PermissionWithdrawalRead: true, adminv1.PermissionWithdrawalConfirm: true,
+		},
+		ReleaseGroups: map[string]bool{"another-group": true},
+	}
+	for _, path := range []string{"", "/ingress-confirmation", "/termination-confirmation"} {
+		method := http.MethodPut
+		if path == "" {
+			method = http.MethodGet
+		}
+		req := httptest.NewRequestWithContext(t.Context(), method, "/admin/v1/withdrawals/w-admin"+path, bytes.NewReader(confirm))
+		req.Header.Set("Authorization", "Bearer scoped-admin")
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s %q outside release group: status=%d, want 403", method, path, rec.Code)
+		}
+	}
+
 	req = httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/admin/v1/withdrawals/w-admin/ingress-confirmation", bytes.NewReader(confirm))
 	req.Header.Set("Authorization", "Bearer test-token")
 	rec = httptest.NewRecorder()
@@ -54,7 +75,7 @@ func TestAdminWithdrawalRoutes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &op); err != nil {
 		t.Fatal(err)
 	}
-	if !op.IngressConfirmed || op.Evidence != withdrawal.EvidenceHandoff {
+	if !op.IngressConfirmed || op.TerminationConfirmed || op.Evidence != withdrawal.EvidenceHandoff {
 		t.Fatalf("op=%+v", op)
 	}
 }

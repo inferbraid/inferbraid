@@ -3,8 +3,8 @@ info:
   title: InferBraid Admin API
   version: 1.0.0
   description: >
-    Admin contract. Permissions apply equally to REST and the protobuf service
-    definitions. REST is the running Admin API. Declaration writes record
+    This document describes the live Admin REST API. Admin gRPC definitions
+    are reserved; they do not have a running server. Declaration writes record
     source on the server. Ordinary Admin writes must omit the source headers.
     Only an authorized Operator credential may send a CRD source, using
     X-InferBraid-Source-Kind=crd, X-InferBraid-Source-External-Id, and the
@@ -45,6 +45,53 @@ paths:
       responses:
         "200":
           description: Status payload
+  /admin/v1/release-groups/{group}/status:
+    get:
+      summary: Read the coordinator snapshot for a release group
+      description: This is the detailed group snapshot, not an item from the aggregate status response.
+      x-inferbraid-permission: status.read
+      parameters:
+        - in: path
+          name: group
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Coordinator snapshot for the served release group
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseGroupSnapshot"
+        "401":
+          description: Valid bearer authentication is required on a protected Admin listener
+        "404":
+          description: Group not served or coordinator snapshot unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                    enum: [release_group_not_found, coordinator_unconfigured, coordinator_status_unavailable]
+  /admin/v1/grpc-status:
+    get:
+      summary: Report that Admin gRPC is not implemented
+      description: This HTTP status endpoint exists on the split control plane only. It never indicates a usable Admin gRPC transport.
+      responses:
+        "401":
+          description: A valid Admin bearer token is required
+        "501":
+          description: Admin gRPC is not implemented
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, note]
+                properties:
+                  status: { type: string, enum: [stub] }
+                  note: { type: string }
   /admin/v1/plugins:
     get:
       summary: List installed plugin versions and their stage capabilities
@@ -80,12 +127,15 @@ paths:
   /admin/v1/diagnostics/explain:
     post:
       summary: Explain a request without executing inference
+      description: Requires an applied local runtime. A standalone control plane does not execute this diagnostic.
       x-inferbraid-permission: diagnostics.explain
       responses:
         "200":
           description: Redacted explanation
         "422":
           $ref: "#/components/responses/DependencyError"
+        "503":
+          description: The local applied runtime is unavailable or the control plane is running separately.
   /admin/v1/namespaces/{ns}/credentials/{name}:
     parameters:
       - $ref: "#/components/parameters/Namespace"
@@ -173,9 +223,21 @@ paths:
         - $ref: "#/components/parameters/SourceKind"
         - $ref: "#/components/parameters/SourceExternalID"
         - $ref: "#/components/parameters/SourceGeneration"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BackendPoolSpec"
       responses:
         "200":
           description: Backend pool
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackendPool"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "412":
           $ref: "#/components/responses/PreconditionFailed"
     get:
@@ -184,6 +246,10 @@ paths:
       responses:
         "200":
           description: Backend pool
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackendPool"
     delete:
       summary: Delete a backend pool draft
       x-inferbraid-permission: pools.delete
@@ -206,9 +272,21 @@ paths:
         - $ref: "#/components/parameters/SourceKind"
         - $ref: "#/components/parameters/SourceExternalID"
         - $ref: "#/components/parameters/SourceGeneration"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EntryWrite"
       responses:
         "200":
           description: Entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entry"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "412":
           $ref: "#/components/responses/PreconditionFailed"
     get:
@@ -217,6 +295,10 @@ paths:
       responses:
         "200":
           description: Entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entry"
     delete:
       summary: Delete an entry draft
       x-inferbraid-permission: entries.delete
@@ -240,9 +322,21 @@ paths:
         - $ref: "#/components/parameters/SourceKind"
         - $ref: "#/components/parameters/SourceExternalID"
         - $ref: "#/components/parameters/SourceGeneration"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelRouteSpec"
       responses:
         "200":
           description: Model route
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelRoute"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "412":
           $ref: "#/components/responses/PreconditionFailed"
     get:
@@ -251,6 +345,10 @@ paths:
       responses:
         "200":
           description: Model route
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelRoute"
     delete:
       summary: Delete a model route draft
       x-inferbraid-permission: routes.delete
@@ -282,8 +380,11 @@ paths:
     put:
       summary: Create, update, or rotate a caller key
       description: >
-        When secret is empty on create, or rotate is true, the server generates
-        a secret and returns it once in the response. Later reads omit it.
+        Omitted metadata and scope fields are preserved on update, including on
+        rotation. Use the documented explicit values to clear a field. Creating
+        a key or setting rotate=true generates a secret if none is supplied.
+        A nonempty supplied secret replaces the existing secret. A new secret
+        is returned only in the write response that generated or accepted it.
       x-inferbraid-permission: callerKeys.write
       parameters:
         - $ref: "#/components/parameters/IfMatch"
@@ -295,11 +396,13 @@ paths:
               $ref: "#/components/schemas/CallerKeyWrite"
       responses:
         "200":
-          description: Caller key, with secret only when this request created or rotated it
+          description: Caller key, with secret only when this request generated or accepted new secret material
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/CallerKeyWriteResponse"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "412":
           $ref: "#/components/responses/PreconditionFailed"
     get:
@@ -383,9 +486,21 @@ paths:
     post:
       summary: Compile and validate without publishing
       x-inferbraid-permission: releases.preview
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewRequest"
       responses:
         "200":
           description: Candidate plan and diff
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreviewResponse"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
@@ -394,9 +509,21 @@ paths:
     post:
       summary: Create an idempotent release
       x-inferbraid-permission: releases.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReleaseRequest"
       responses:
         "202":
-          description: Release accepted
+          description: Release accepted or existing idempotent release returned; not proof of convergence.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
@@ -410,22 +537,47 @@ paths:
       responses:
         "200":
           description: Release
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
   /admin/v1/revocations:
     post:
       summary: Revoke a credential or plugin version
+      description: Rejects new use of this immutable version in the release group. Acceptance records the revocation; it is not proof that every data plane has observed it.
       x-inferbraid-permission: revocations.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevocationRequest"
       responses:
         "202":
           description: Revocation accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocation"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "409":
           $ref: "#/components/responses/Conflict"
   /admin/v1/withdrawals:
     post:
       summary: Create a withdrawal / drain operation
       x-inferbraid-permission: withdrawals.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WithdrawalRequest"
       responses:
         "202":
-          description: Withdrawal created
+          $ref: "#/components/responses/Withdrawal"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
         "409":
           $ref: "#/components/responses/Conflict"
   /admin/v1/withdrawals/{id}:
@@ -436,16 +588,22 @@ paths:
         - $ref: "#/components/parameters/OperationID"
       responses:
         "200":
-          description: Withdrawal
+          $ref: "#/components/responses/Withdrawal"
   /admin/v1/withdrawals/{id}/ingress-confirmation:
     put:
       summary: Confirm trusted ingress isolation
       x-inferbraid-permission: withdrawals.confirm
       parameters:
         - $ref: "#/components/parameters/OperationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WithdrawalConfirmation"
       responses:
         "200":
-          description: Confirmation recorded
+          $ref: "#/components/responses/Withdrawal"
         "409":
           $ref: "#/components/responses/Conflict"
   /admin/v1/withdrawals/{id}/termination-confirmation:
@@ -454,9 +612,15 @@ paths:
       x-inferbraid-permission: withdrawals.confirm
       parameters:
         - $ref: "#/components/parameters/OperationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WithdrawalConfirmation"
       responses:
         "200":
-          description: Confirmation recorded
+          $ref: "#/components/responses/Withdrawal"
         "409":
           $ref: "#/components/responses/Conflict"
 components:
@@ -537,6 +701,417 @@ components:
       schema:
         type: string
   schemas:
+    EntryWrite:
+      description: >
+        Flat PUT body. Set authMode explicitly on new writes. Strict mode rejects
+        omission; legacy development configurations can still accept it.
+      allOf:
+        - $ref: "#/components/schemas/EntrySpec"
+        - type: object
+          required: [authMode]
+          properties:
+            authMode:
+              $ref: "#/components/schemas/EntryAuthMode"
+          anyOf:
+            - properties:
+                authMode: { type: string, enum: [public] }
+                primaryAuth:
+                  type: object
+                  required: [active]
+                  properties:
+                    active: { type: string, pattern: '\S' }
+              required: [primaryAuth]
+            - properties:
+                authMode: { type: string, enum: [trusted] }
+              anyOf:
+                - required: [primaryAuth]
+                - properties:
+                    authPipeline:
+                      type: array
+                      items:
+                        $ref: "#/components/schemas/PluginMount"
+                      maxItems: 0
+    EntryAuthMode:
+      type: string
+      enum: [public, trusted]
+      description: Public requires a primary authentication plugin. Trusted entries may omit primaryAuth, in which case they must not mount an authPipeline.
+    Entry:
+      type: object
+      required: [meta, spec]
+      properties:
+        meta:
+          $ref: "#/components/schemas/ResourceMeta"
+        spec:
+          $ref: "#/components/schemas/EntrySpec"
+        authMode:
+          description: Older declarations without an explicit mode can omit this field.
+          allOf:
+            - $ref: "#/components/schemas/EntryAuthMode"
+        callerKeys:
+          type: array
+          description: Non-secret metadata for entry-local key bindings, not the namespace CallerKey resource.
+          items:
+            $ref: "#/components/schemas/EntryCallerKeyMetadata"
+    EntryCallerKeyMetadata:
+      type: object
+      required: [id, subject]
+      properties:
+        id: { type: string }
+        subject: { type: string }
+        attrs:
+          $ref: "#/components/schemas/StringMap"
+        allowedModels:
+          type: array
+          items: { type: string }
+    EntrySpec:
+      type: object
+      properties:
+        releaseGroup: { type: string }
+        listener: { type: string }
+        host: { type: string }
+        pathPrefix: { type: string }
+        matchMode: { type: string, default: by_model }
+        sessionHeader: { type: string }
+        protocol:
+          $ref: "#/components/schemas/PluginMount"
+        primaryAuth:
+          $ref: "#/components/schemas/PluginMount"
+        authPipeline:
+          $ref: "#/components/schemas/PluginMounts"
+        observerPlugins:
+          $ref: "#/components/schemas/PluginMounts"
+    ModelRoute:
+      type: object
+      required: [meta, entryId, spec]
+      properties:
+        meta:
+          $ref: "#/components/schemas/ResourceMeta"
+        entryId: { type: string, description: Entry ID from the URL. }
+        spec:
+          $ref: "#/components/schemas/ModelRouteSpec"
+    ModelRouteSpec:
+      type: object
+      properties:
+        model: { type: string }
+        routeKey: { type: string }
+        operationId: { type: string }
+        targets:
+          type: array
+          nullable: true
+          description: Ordered candidate pools. Release compilation checks the route's targets and dependencies.
+          items:
+            $ref: "#/components/schemas/RouteTarget"
+        requestAdmitPipeline:
+          $ref: "#/components/schemas/PluginMounts"
+        l1Pipeline:
+          $ref: "#/components/schemas/StagePipeline"
+        requiredCapabilities:
+          type: array
+          items: { type: string }
+    RouteTarget:
+      type: object
+      properties:
+        pool: { type: string, description: Pool name or namespace-qualified pool reference. }
+        weight: { type: integer, format: int32 }
+    BackendPool:
+      type: object
+      required: [meta, spec]
+      properties:
+        meta:
+          $ref: "#/components/schemas/ResourceMeta"
+        spec:
+          $ref: "#/components/schemas/BackendPoolSpec"
+    BackendPoolSpec:
+      type: object
+      required: [kind]
+      oneOf:
+        - properties:
+            kind: { type: string, enum: [self_hosted] }
+        - description: External API pools skip L2, do not use discovery, and require exactly one HTTPS static endpoint.
+          required: [staticEndpoints]
+          not:
+            type: object
+            required: [discovery]
+            properties:
+              discovery: { type: object }
+          properties:
+            kind: { type: string, enum: [external] }
+            staticEndpoints:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                $ref: "#/components/schemas/ExternalPoolEndpoint"
+            l2Pipeline:
+              $ref: "#/components/schemas/ExternalPoolPipeline"
+      properties:
+        kind: { type: string, description: Publishable values are self_hosted and external. }
+        protocol:
+          $ref: "#/components/schemas/PluginMount"
+        upstreamModel: { type: string }
+        credentialRef: { type: string }
+        upstreamAuth: { type: string }
+        capabilities:
+          $ref: "#/components/schemas/StringMap"
+        staticEndpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/Endpoint"
+        discovery:
+          $ref: "#/components/schemas/DiscoverySpec"
+        metricsCollectors:
+          $ref: "#/components/schemas/PluginMounts"
+        l2Pipeline:
+          $ref: "#/components/schemas/StagePipeline"
+    DiscoverySpec:
+      type: object
+      nullable: true
+      properties:
+        bindingId: { type: string }
+        definitionRevision: { type: string }
+        maxStalenessMillis: { type: integer, format: int64 }
+        source: { type: string }
+        selector:
+          $ref: "#/components/schemas/StringMap"
+        serviceName: { type: string }
+        port: { type: integer, format: int32 }
+        portName: { type: string }
+        scheme: { type: string }
+        addressMode: { type: string }
+    Endpoint:
+      type: object
+      properties:
+        id: { type: string }
+        generation: { type: string }
+        address: { type: string }
+        selectable: { type: boolean }
+        exclusionCode: { type: string }
+        capabilities:
+          $ref: "#/components/schemas/StringMap"
+    ExternalPoolEndpoint:
+      allOf:
+        - $ref: "#/components/schemas/Endpoint"
+        - type: object
+          required: [id, address]
+          properties:
+            id: { type: string, minLength: 1 }
+            address:
+              type: string
+              description: Absolute HTTPS URL without user information, query, or fragment.
+              pattern: '^[Hh][Tt][Tt][Pp][Ss]://(\[[^/?#@\[\]\s]+\]|[^:/?#@\[\]\s]+)(:[0-9]*)?(/[^?#\s]*)?$'
+    ExternalPoolPipeline:
+      type: object
+      description: No L2 stages may be mounted for an external pool. An empty pipeline is allowed.
+      properties:
+        match:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        filter:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        select:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        admit:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        failover:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        score:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        pick:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        postSchedule:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+    EmptyPluginMounts:
+      type: array
+      maxItems: 0
+      items:
+        $ref: "#/components/schemas/PluginMount"
+    StagePipeline:
+      type: object
+      description: Ordered mounts within each stage. The release compiler validates stage and carrier support.
+      properties:
+        match:
+          $ref: "#/components/schemas/PluginMounts"
+        filter:
+          $ref: "#/components/schemas/PluginMounts"
+        select:
+          $ref: "#/components/schemas/PluginMounts"
+        admit:
+          $ref: "#/components/schemas/PluginMounts"
+        failover:
+          $ref: "#/components/schemas/PluginMounts"
+        score:
+          $ref: "#/components/schemas/PluginMounts"
+        pick:
+          $ref: "#/components/schemas/PluginMounts"
+        postSchedule:
+          $ref: "#/components/schemas/PluginMounts"
+    PluginMounts:
+      type: array
+      items:
+        $ref: "#/components/schemas/PluginMount"
+    PluginMount:
+      type: object
+      properties:
+        mountId: { type: string }
+        active: { type: string, description: Plugin name@version reference. }
+        carrier: { type: string }
+        config:
+          description: Inline JSON value validated against the selected plugin's configuration contract.
+          nullable: true
+        failurePolicy: { type: string }
+        timeoutMillis: { type: integer, format: int64 }
+    StringMap:
+      type: object
+      additionalProperties: { type: string }
+    PreviewRequest:
+      type: object
+      properties:
+        releaseGroup: { type: string, default: default }
+        baseRevision: { type: string, description: Current release baseline; omit for an initial release. }
+        selections:
+          type: array
+          nullable: true
+          description: Exact declaration revisions to compile, including dependencies.
+          items:
+            $ref: "#/components/schemas/ResourceSelection"
+    ResourceSelection:
+      type: object
+      required: [kind, name, revision]
+      properties:
+        namespace: { type: string, default: default }
+        kind:
+          type: string
+          description: For example, Entry, ModelRoute, BackendPool, PluginVersion, or Credential.
+        name: { type: string, minLength: 1 }
+        revision: { type: string, minLength: 1 }
+    PreviewResponse:
+      type: object
+      required: [plan, issues, diff]
+      properties:
+        plan:
+          type: object
+          description: The resolved plan JSON follows the [execution plan schema](../../plan/v1/plan.schema.json).
+        issues:
+          type: array
+          nullable: true
+          items:
+            $ref: "#/components/schemas/Issue"
+        diff:
+          $ref: "#/components/schemas/PreviewDiff"
+    PreviewDiff:
+      type: object
+      required: [candidateRevision, selected]
+      properties:
+        baseRevision: { type: string }
+        candidateRevision: { type: string }
+        selected:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResourceSelection"
+    ReleaseRequest:
+      allOf:
+        - $ref: "#/components/schemas/PreviewRequest"
+        - type: object
+          required: [requestId]
+          properties:
+            requestId: { type: string, minLength: 1, description: Idempotency key scoped to the release group. }
+    Release:
+      type: object
+      required: [id, requestId, releaseGroup, baseRevision, candidateRevision, planDigest, state]
+      properties:
+        id: { type: string }
+        requestId: { type: string }
+        releaseGroup: { type: string }
+        baseRevision: { type: string }
+        candidateRevision: { type: string }
+        planDigest: { type: string }
+        state: { type: string, description: Current release state; acceptance is not evidence that every member has applied the plan. }
+        issues:
+          type: array
+          items:
+            $ref: "#/components/schemas/Issue"
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReleaseMemberStatus"
+    ReleaseMemberStatus:
+      type: object
+      required: [instanceId, sessionGeneration, prepared]
+      properties:
+        instanceId: { type: string }
+        sessionGeneration: { type: string }
+        prepared: { type: boolean }
+        appliedRevision: { type: string }
+    ReleaseGroupSnapshot:
+      type: object
+      required: [releaseGroup, committedRevision, committedPlanDigest, revocationWatermark, members, releases, commitRecords, planReferences]
+      properties:
+        releaseGroup: { type: string }
+        committedRevision: { type: string }
+        committedPlanDigest: { type: string }
+        revocationWatermark: { type: integer, minimum: 0 }
+        members:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ReleaseGroupMember"
+        releases:
+          type: object
+          description: Durable coordinator records keyed by release ID. These are not the public Release response objects.
+          additionalProperties:
+            type: object
+            required: [releaseId, releaseGroup, candidateRevision, planDigest, status]
+            properties:
+              releaseId: { type: string }
+              releaseGroup: { type: string }
+              candidateRevision: { type: string }
+              planDigest: { type: string }
+              status: { type: string }
+        commitRecords:
+          type: array
+          nullable: true
+          items:
+            $ref: "#/components/schemas/ReleaseGroupCommit"
+        planReferences:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
+        warming:
+          type: object
+          description: Coordinator view of the current in-flight candidate, when present.
+        error:
+          type: string
+          description: Last coordinator snapshot load error, when present.
+    ReleaseGroupMember:
+      type: object
+      required: [instanceId, sessionGeneration, appliedRevision, appliedPlanDigest, admissionGeneration, admissionRevision, state, selectedSyncVersion]
+      properties:
+        instanceId: { type: string }
+        sessionGeneration: { type: string }
+        appliedRevision: { type: string }
+        appliedPlanDigest: { type: string }
+        admissionGeneration: { type: string }
+        admissionRevision: { type: string }
+        state: { type: string }
+        selectedSyncVersion: { type: string }
+    ReleaseGroupCommit:
+      type: object
+      required: [releaseId, baseRevision, desiredRevision, planDigest, committedAt, revocationWatermark]
+      properties:
+        releaseId: { type: string }
+        baseRevision: { type: string }
+        desiredRevision: { type: string }
+        planDigest: { type: string }
+        committedAt: { type: string, format: date-time }
+        revocationWatermark: { type: integer, minimum: 0 }
+    Issue:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        resource: { type: string }
+        fieldPath: { type: string }
+        stage: { type: string }
+        message: { type: string }
     InstalledPlugin:
       type: object
       required: [name, version, category, runtime, key, publishable]
@@ -574,11 +1149,12 @@ components:
         allowedModels:
           type: array
           nullable: true
-          description: Null means unrestricted. An empty array means no models are allowed.
+          description: Omitted or null means no model restriction. An empty array means no models are allowed.
           items:
             type: string
         allowedEntries:
           type: array
+          description: Omitted or empty means no entry restriction within the namespace.
           items:
             type: string
         keyPrefix:
@@ -594,30 +1170,38 @@ components:
       properties:
         subject:
           type: string
+          description: Defaults to the resource name on create. Use an empty string on update to reset it to that name.
         attrs:
           type: object
+          description: Replaces attributes when present. Use an empty object to clear them.
           additionalProperties:
             type: string
         allowedModels:
           type: array
           nullable: true
+          description: Use null to clear the model restriction. An empty array explicitly denies all models.
           items:
             type: string
         allowedEntries:
           type: array
+          description: Use an empty array to clear the entry restriction.
           items:
             type: string
         enabled:
           type: boolean
+          description: Enabled on create if omitted; use false to disable.
         expiresAt:
           type: string
+          description: An RFC 3339 timestamp, or an empty string to remove expiration.
         description:
           type: string
+          description: Use an empty string to clear the description.
         secret:
           type: string
           writeOnly: true
         rotate:
           type: boolean
+          description: Replace the secret while preserving any omitted metadata and scopes.
     CallerKeyWriteResponse:
       allOf:
         - $ref: "#/components/schemas/CallerKey"
@@ -625,7 +1209,7 @@ components:
           properties:
             secret:
               type: string
-              description: Present only on the response that created or rotated the secret.
+              description: Present only on the response that generated or accepted new secret material.
     CallerKeyList:
       type: object
       properties:
@@ -678,9 +1262,82 @@ components:
           type: string
         status:
           type: integer
+        issues:
+          type: array
+          items:
+            $ref: "#/components/schemas/Issue"
         requestId:
           type: string
+    RevocationRequest:
+      type: object
+      required: [requestId, kind, versionId]
+      properties:
+        requestId: { type: string, minLength: 1 }
+        releaseGroup: { type: string, default: default }
+        kind: { type: string, enum: [credential, plugin] }
+        versionId:
+          type: string
+          description: A fixed namespace/name@version identifier.
+          pattern: '^[^/@\s]+/[^/@\s]+@[^/@\s]+$'
+        cancelInFlight:
+          type: boolean
+          default: false
+          description: Cancel tracked local work after the data plane applies the revocation.
+    Revocation:
+      type: object
+      required: [id, watermark]
+      properties:
+        id: { type: string }
+        watermark: { type: string, pattern: '^[0-9]+$' }
+    WithdrawalRequest:
+      type: object
+      required: [requestId, releaseGroup, instanceId, admissionGeneration, coverageVersion]
+      properties:
+        requestId: { type: string, minLength: 1 }
+        releaseGroup: { type: string, minLength: 1 }
+        instanceId: { type: string, minLength: 1 }
+        admissionGeneration: { type: string, minLength: 1 }
+        sessionGeneration: { type: string }
+        ingressCoverage:
+          type: array
+          items: { type: string }
+        coverageVersion: { type: string, minLength: 1 }
+    WithdrawalConfirmation:
+      type: object
+      properties:
+        requestId: { type: string }
+        generation: { type: string, description: Coverage version for ingress confirmations. }
+        evidence: { type: string, description: "For ingress confirmation, set handoff or isolated." }
+        incompleteCoverage: { type: boolean }
+    Withdrawal:
+      type: object
+      required: [id, releaseGroup, instanceId, state, ingressConfirmed, dataPlaneDraining, instanceDrained, terminationConfirmed]
+      properties:
+        id: { type: string }
+        releaseGroup: { type: string }
+        instanceId: { type: string }
+        state: { type: string }
+        ingressConfirmed: { type: boolean }
+        dataPlaneDraining: { type: boolean }
+        instanceDrained: { type: boolean }
+        terminationConfirmed: { type: boolean }
+        losslessComplete: { type: boolean }
+        forceCancelCount: { type: integer, format: int64, minimum: 0 }
+        coverageVersion: { type: string }
+        evidence: { type: string }
   responses:
+    Withdrawal:
+      description: Withdrawal state, coverage, and drain outcome
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Withdrawal"
+    InvalidArgument:
+      description: Malformed JSON or invalid request fields
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
     Conflict:
       description: Baseline, generation, or idempotency conflict
       content:

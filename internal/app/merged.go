@@ -18,9 +18,11 @@ import (
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
+	"github.com/inferbraid/inferbraid/internal/backendpool"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
 	ctrldiscovery "github.com/inferbraid/inferbraid/internal/control/discovery"
 	"github.com/inferbraid/inferbraid/internal/control/release"
+	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	ctrlsync "github.com/inferbraid/inferbraid/internal/control/sync"
 	"github.com/inferbraid/inferbraid/internal/control/withdrawal"
 	dpdiscovery "github.com/inferbraid/inferbraid/internal/dataplane/discovery"
@@ -33,6 +35,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
+	"github.com/inferbraid/inferbraid/internal/revocationref"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
@@ -153,6 +156,9 @@ func (s *releaseSubmitter) Submit(
 		PlanDigest:        plan.Digest,
 		Plan:              raw,
 		WarmDeadline:      time.Now().UTC().Add(30 * time.Second),
+		FenceBindings: func(ctx context.Context, tx store.Txn) error {
+			return ctrldiscovery.FenceReleaseBindings(ctx, tx, plan)
+		},
 	})
 	if err != nil {
 		return adminv1.Release{}, releaseAPIError(err)
@@ -245,9 +251,12 @@ func (s *releaseSubmitter) snapshot() (release.Snapshot, error) {
 }
 
 func releaseAPIError(err error) error {
+	if errors.Is(err, revocations.ErrPlanVersionRevoked) {
+		return err
+	}
 	if errors.Is(err, store.ErrConflict) {
 		return &adminv1.APIError{
-			Code: adminv1.ErrorConflict, Message: "release base or request identity conflicts",
+			Code: adminv1.ErrorConflict, Message: "release base, request identity, or revocation state conflicts",
 			Status: http.StatusConflict,
 		}
 	}
@@ -257,21 +266,22 @@ func releaseAPIError(err error) error {
 }
 
 type mergedRuntime struct {
-	hub                *ctrlsync.Hub
-	coordinator        *release.Coordinator
-	control            *ctrlsync.Session
-	dp                 *dpsync.Client
-	dpSession          *dpsync.Session
-	submitter          *releaseSubmitter
-	engine             *dataPlaneRuntime
-	servingPlan        *planholder.Holder
-	bindings           *credentials.MemoryBindings
-	delivery           *credentials.DeliveryService
-	withdrawals        *withdrawal.Service
-	discoveryAuthority *ctrldiscovery.Authority
-	discoveryBridge    *dpdiscovery.Bridge
-	discoveryTracker   *discoverySessionTracker
-	activeDiscovery    map[string]syncv1.StreamScope
+	hub                   *ctrlsync.Hub
+	coordinator           *release.Coordinator
+	control               *ctrlsync.Session
+	dp                    *dpsync.Client
+	dpSession             *dpsync.Session
+	submitter             *releaseSubmitter
+	engine                *dataPlaneRuntime
+	servingPlan           *planholder.Holder
+	bindings              *credentials.MemoryBindings
+	delivery              *credentials.DeliveryService
+	withdrawals           *withdrawal.Service
+	discoveryAuthority    *ctrldiscovery.Authority
+	discoveryBridge       *dpdiscovery.Bridge
+	discoveryTracker      *discoverySessionTracker
+	activeDiscovery       map[string]syncv1.StreamScope
+	revocationPlanPending bool
 
 	statusMu sync.RWMutex
 	lastErr  error
@@ -303,7 +313,7 @@ func newMergedRuntime(
 	}
 	runtime := &mergedRuntime{
 		hub: hub, coordinator: coordinator, submitter: submitter,
-		engine:      &dataPlaneRuntime{host: host, runner: runner, signalStore: signalStore},
+		engine:      newDataPlaneRuntime(host, runner, signalStore),
 		servingPlan: &planholder.Holder{},
 		bindings:    bindings, delivery: delivery,
 		withdrawals:        newWithdrawalService(hub.Store, coordinator),
@@ -317,16 +327,11 @@ func newMergedRuntime(
 		InstanceID:   mergedInstanceID,
 		SyncVersions: []string{"sync/v1"},
 		PlanVersions: []string{planv1.SchemaVersion},
-		Capabilities: []string{
-			"chat.v1@1",
-			"plugin.auth@1",
-			"static-endpoints@1",
-			"dynamic-discovery@1",
-		},
-		Holder:      runtime.servingPlan,
-		Revocations: revocationView,
-		PrepareRuntime: func(ctx context.Context, plan planv1.Plan) (dpsync.PreparedRuntime, error) {
-			return runtime.engine.prepareRuntime(ctx, plan, runtime.warmCredentials)
+		Capabilities: runtime.engine.caps.Hello(),
+		Holder:       runtime.servingPlan,
+		Revocations:  revocationView,
+		PrepareRuntime: func(ctx context.Context, plan planv1.Plan, restoring bool) (dpsync.PreparedRuntime, error) {
+			return runtime.engine.prepareRuntime(ctx, plan, runtime.warmCredentials, restoring)
 		},
 	})
 	if err != nil {
@@ -397,6 +402,24 @@ func (m *mergedRuntime) syncTick(ctx context.Context) error {
 	if err := m.process(ctx, messages); err != nil {
 		return err
 	}
+	if m.revocationPlanPending && !m.dp.RevocationsPending() {
+		m.revocationPlanPending = false
+		if err := m.process(ctx, m.coordinator.CommandsForMember(m.control.InstanceID)); err != nil {
+			return err
+		}
+	}
+	if request := m.dpSession.RequestAdmissionIfNeeded(); request != nil {
+		snapshot := m.coordinator.Snapshot()
+		if snapshot.Warming == nil && snapshot.CommittedRevision == request.Revision {
+			replies, err := requestRuntimeAdmission(ctx, m.withdrawals, m.coordinator, m.control.InstanceID, m.control.Generation, *request)
+			if err != nil {
+				return err
+			}
+			if err := m.process(ctx, replies); err != nil {
+				return err
+			}
+		}
+	}
 	if m.discoveryBridge != nil && m.discoveryAuthority != nil && m.control != nil && m.control.Generation != "" {
 		snapshot := m.coordinator.Snapshot()
 		for _, due := range m.discoveryBridge.DueRefreshes() {
@@ -449,19 +472,23 @@ func (m *mergedRuntime) process(ctx context.Context, messages []syncv1.ControlMe
 			if m.discoveryTracker != nil {
 				m.discoveryTracker.reset()
 			}
-			for _, refresh := range m.dpSession.RevocationMessages() {
-				next, err := m.hub.Handle(ctx, m.control, refresh)
-				if err != nil {
-					return fmt.Errorf("send merged revocation refresh: %w", err)
-				}
-				queue = append(queue, next...)
-			}
 			if err := m.bindings.BindSession(credentials.DeliveryIdentity{
 				InstanceID: mergedInstanceID, ReleaseGroup: message.HelloAck.ReleaseGroup,
 			}, message.HelloAck.SessionGeneration); err != nil {
 				return err
 			}
+			for _, refresh := range m.dpSession.RevocationMessages() {
+				next, err := m.hub.Handle(ctx, m.control, refresh)
+				if err != nil {
+					return fmt.Errorf("send merged revocation refresh: %w", err)
+				}
+				queue = prioritizeControlMessages(append(queue, next...))
+			}
 		case message.Prepare != nil:
+			if m.dp.RevocationsPending() {
+				m.revocationPlanPending = true
+				continue
+			}
 			plan, ok := m.submitter.planForRelease(message.Prepare.ReleaseID)
 			if !ok {
 				return fmt.Errorf("candidate plan for release %q is unavailable", message.Prepare.ReleaseID)
@@ -483,8 +510,12 @@ func (m *mergedRuntime) process(ctx context.Context, messages []syncv1.ControlMe
 			if err != nil {
 				return fmt.Errorf("send merged prepare result: %w", err)
 			}
-			queue = append(queue, next...)
+			queue = prioritizeControlMessages(append(queue, next...))
 		case message.Activate != nil:
+			if m.dp.RevocationsPending() {
+				m.revocationPlanPending = true
+				continue
+			}
 			next, err := m.activate(ctx, *message.Activate)
 			if err != nil {
 				return err
@@ -497,7 +528,7 @@ func (m *mergedRuntime) process(ctx context.Context, messages []syncv1.ControlMe
 					}
 				}
 			}
-			queue = append(queue, next...)
+			queue = prioritizeControlMessages(append(queue, next...))
 		case message.AdmissionGranted != nil:
 			if err := m.dpSession.GrantAdmission(*message.AdmissionGranted); err != nil {
 				if errors.Is(err, dpsync.ErrDraining) {
@@ -565,13 +596,19 @@ func (m *mergedRuntime) process(ctx context.Context, messages []syncv1.ControlMe
 				return fmt.Errorf("merged revocation update: %w", err)
 			}
 			queue = append(queue, next...)
-		case message.Resync != nil:
-			next, err := m.dpSession.HandleRevocationMessage(message)
-			if err != nil {
-				return fmt.Errorf("merged revocation resync: %w", err)
-			}
-			queue = append(queue, next...)
+		case message.Resync != nil && message.Resync.Scope.Kind == syncv1.StreamRevocations:
+			// A rejected local snapshot does not renew freshness. The next
+			// bounded authoritative refresh retries without a resync loop.
 		case message.Nack != nil:
+			if message.Nack.Stage == "refresh" || message.Nack.Stage == "resync" {
+				if _, err := m.dpSession.HandleRevocationMessage(message); err != nil {
+					return fmt.Errorf("merged revocation rejection: %w", err)
+				}
+				continue
+			}
+			if message.Nack.Stage == "admission" && admissionPending(message.Nack.Reason) {
+				continue
+			}
 			if message.Nack.Stage == "discovery" {
 				if m.discoveryBridge != nil {
 					if message.Nack.Reason == "writer_handoff" {
@@ -708,11 +745,30 @@ func (d *dataPlaneRuntime) prepareRuntime(
 	ctx context.Context,
 	plan planv1.Plan,
 	loadCredentials func(context.Context, planv1.Plan) (map[string]transport.Credential, error),
+	restoring bool,
 ) (dpsync.PreparedRuntime, error) {
+	if err := d.caps.CheckPlan(plan.RequiredCapabilities); err != nil {
+		return nil, err
+	}
+	if err := backendpool.ValidateExternalPlan(plan); err != nil {
+		return nil, err
+	}
+	// No Core mode wires shared Responses ownership or registers state before
+	// delivering it. Also reject plans compiled before this was enforced.
+	for _, route := range plan.AuthorizedRoutes {
+		if route.OperationID == "openai.responses" {
+			return nil, fmt.Errorf("OpenAI Responses route %q has no state ownership runtime", route.RouteKey)
+		}
+	}
+	revoked, err := d.useGuard.checkWarmup(plan, restoring)
+	if err != nil {
+		return nil, err
+	}
 	mounts := make([]pluginruntime.MountSpec, 0, len(plan.Stages))
 	pins := make(map[string]*runtimeMount, len(plan.Stages))
 	collectors := make(map[string]dpsignals.Collector)
 	observers := make(map[string]plugin.Observer)
+	protocolUses := make(map[string]func(context.Context) error)
 	runner := newPlanRunner(d.runner)
 	implementations := make(map[[3]string]string, len(plan.PluginVersions))
 	for _, pin := range plan.PluginVersions {
@@ -723,7 +779,11 @@ func (d *dataPlaneRuntime) prepareRuntime(
 		implementations[[3]string{ns, pin.Name, pin.Version}] = pin.ImplementationID
 	}
 	for _, stage := range plan.Stages {
+		if stage.Category == string(plugin.CategoryProtocol) && stage.PluginName == "openai-responses" {
+			return nil, fmt.Errorf("OpenAI Responses mount %q has no state ownership runtime", stage.MountID)
+		}
 		spec := runtimeMountSpec(stage)
+		_, spec.Revoked = revoked[revocationref.Ref{Kind: syncv1.RevocationKindPlugin, VersionID: spec.VersionID}]
 		if spec.Carrier != "" && spec.Carrier != plugin.RuntimeBuiltin {
 			if !capabilities.ExternalStage(spec.Carrier, spec.Category, spec.Stage) {
 				return nil, fmt.Errorf("mount %q is not wired for %s/%s/%s", spec.ID, spec.Carrier, spec.Category, spec.Stage)
@@ -736,6 +796,9 @@ func (d *dataPlaneRuntime) prepareRuntime(
 		mounts = append(mounts, spec)
 		mount := &runtimeMount{}
 		pins[stage.MountID] = mount
+		if spec.Category == plugin.CategoryProtocol && (spec.Stage == plugin.StageDecode || spec.Stage == plugin.StageEncodeUpstream) {
+			protocolUses[stage.Scope] = mount.checkEmbeddedUse
+		}
 		if stage.Category == string(plugin.CategoryObserver) && stage.Stage == plugin.StageConsumeEvents {
 			observers[stage.MountID] = mount
 		}
@@ -750,11 +813,30 @@ func (d *dataPlaneRuntime) prepareRuntime(
 	if err != nil {
 		return nil, err
 	}
-	outbound, err := loadCredentials(ctx, plan)
+	credentialPlan := plan
+	if restoring && len(revoked) != 0 {
+		credentialPlan.CredentialVersions = make([]planv1.PinnedCredentialVersion, 0, len(plan.CredentialVersions))
+		for _, pin := range plan.CredentialVersions {
+			ref := revocationref.Ref{
+				Kind:      syncv1.RevocationKindCredential,
+				VersionID: credentials.VersionID(pin.Namespace, pin.Name, pin.Version),
+			}
+			if _, denied := revoked[ref]; !denied {
+				credentialPlan.CredentialVersions = append(credentialPlan.CredentialVersions, pin)
+			}
+		}
+	}
+	outbound, err := loadCredentials(ctx, credentialPlan)
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := d.host.Prepare(ctx, pluginruntime.Plan{Revision: plan.Revision, Mounts: mounts})
+	snapshot, err := d.host.Prepare(ctx, pluginruntime.Plan{
+		Revision: plan.Revision, Mounts: mounts, HostCapabilities: d.caps.BuiltinHost(),
+		PluginUse: d.useGuard,
+		CarrierCapabilities: map[plugin.Runtime]plugin.CapabilitySet{
+			plugin.RuntimeGRPC: capabilities.GRPCHostCapabilities(),
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -763,7 +845,7 @@ func (d *dataPlaneRuntime) prepareRuntime(
 		schedulers: schedulers,
 		value: &httpserver.Runtime{
 			Runner: runner, Credentials: outbound,
-			Observers: observers, UseGuard: d.useGuard,
+			Observers: observers, UseGuard: d.useGuard, ProtocolUses: protocolUses,
 		},
 	}, nil
 }
@@ -775,8 +857,9 @@ func runtimeMountSpec(stage planv1.Stage) pluginruntime.MountSpec {
 	}
 	spec := pluginruntime.MountSpec{
 		ID: stage.MountID, PluginKey: key, Category: plugin.Category(stage.Category),
-		Carrier: plugin.Runtime(stage.Carrier),
-		Stage:   stage.Stage, Config: append([]byte(nil), stage.Config...),
+		VersionID: revocationref.VersionID(stage.Namespace, stage.PluginName, stage.PluginVersion),
+		Carrier:   plugin.Runtime(stage.Carrier),
+		Stage:     stage.Stage, Config: append([]byte(nil), stage.Config...),
 		Required: !stage.Optional,
 		Governance: plugin.MountGovernance{
 			FailurePolicy: plugin.FailurePolicy(stage.FailurePolicy),
@@ -1005,14 +1088,48 @@ type revocationUseGuard struct {
 }
 
 func (g revocationUseGuard) CheckUse(_ context.Context, check httpserver.UseCheck) error {
-	if g.client == nil || check.CredentialVersionID == "" {
+	if check.CredentialVersionID == "" {
 		return nil
 	}
 	return g.client.CheckNewUse(syncv1.RevocationKindCredential, check.CredentialVersionID)
 }
 
+func (g revocationUseGuard) TrackUse(ctx context.Context, check httpserver.UseCheck) (tracked context.Context, stopTracking func()) {
+	return g.client.TrackStream(ctx, syncv1.RevocationKindCredential, check.CredentialVersionID)
+}
+
+func (g revocationUseGuard) CheckPlugin(versionID string) error {
+	return g.client.CheckNewUse(syncv1.RevocationKindPlugin, versionID)
+}
+
+func (g revocationUseGuard) TrackPlugin(versionID string, cancel context.CancelCauseFunc) func() {
+	return g.client.TrackCancellation(syncv1.RevocationKindPlugin, versionID, cancel)
+}
+
+func (g revocationUseGuard) checkWarmup(plan planv1.Plan, restoring bool) (map[revocationref.Ref]struct{}, error) {
+	var revoked map[revocationref.Ref]struct{}
+	for ref := range revocationref.PlanVersions(plan) {
+		err := g.client.CheckNewUse(ref.Kind, ref.VersionID)
+		if restoring && errors.Is(err, dprev.ErrRevoked) {
+			if revoked == nil {
+				revoked = make(map[revocationref.Ref]struct{})
+			}
+			revoked[ref] = struct{}{}
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("warm %s %q: %w", ref.Kind, ref.VersionID, err)
+		}
+	}
+	return revoked, nil
+}
+
 type runtimeMount struct {
 	ref *pluginruntime.Ref
+}
+
+func (m *runtimeMount) checkEmbeddedUse(ctx context.Context) error {
+	return m.ref.CheckEmbeddedUse(ctx)
 }
 
 func (m *runtimeMount) CollectSignals(

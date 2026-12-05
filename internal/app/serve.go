@@ -33,7 +33,6 @@ import (
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin"
 	observerprom "github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/prometheus"
-	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/upstream/plans"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
@@ -57,6 +56,7 @@ type ServeOptions struct {
 	WrappingKeyFile      string
 	AdminToken           string
 	Production           bool   // reject development defaults and require explicit security
+	AllowInsecureAdmin   bool   // permits non-loopback Admin in merged development mode only
 	AdminTokenFile       string // read the Admin bearer token from this file
 	OperatorTokenFile    string // read the dedicated CRD sync bearer token from this file
 	PluginCatalogFile    string // trusted local registry of external plugin versions
@@ -83,12 +83,11 @@ type ServeOptions struct {
 
 // Serve starts the selected process role and blocks until ctx is canceled.
 func Serve(ctx context.Context, opt ServeOptions) error {
-	if opt.AdminTokenFile != "" {
-		token, err := ReadAdminTokenFile(opt.AdminTokenFile)
-		if err != nil {
-			return err
-		}
-		opt.AdminToken = token
+	if opt.Upstream != "" && (opt.Production || (opt.Mode != "" && opt.Mode != "merged")) {
+		return errors.New("--upstream is only supported in merged development mode")
+	}
+	if err := configureAdminSecurity(&opt); err != nil {
+		return err
 	}
 	if opt.OperatorTokenFile != "" {
 		if opt.Mode == "dp" {
@@ -100,17 +99,11 @@ func Serve(ctx context.Context, opt ServeOptions) error {
 		}
 		opt.operatorToken = token
 	}
-	ConfigureProductionSecurity(opt.Production)
 	if strings.TrimSpace(opt.DashboardDir) != "" {
 		indexPath := filepath.Join(opt.DashboardDir, "index.html")
 		info, err := os.Stat(indexPath)
 		if err != nil || info.IsDir() {
 			return fmt.Errorf("dashboard directory has no index.html: %s", opt.DashboardDir)
-		}
-	}
-	if opt.Production {
-		if err := ValidateAdminToken(opt.AdminToken, true); err != nil {
-			return err
 		}
 	}
 	switch opt.Mode {
@@ -129,9 +122,6 @@ func Serve(ctx context.Context, opt ServeOptions) error {
 func serveMerged(ctx context.Context, opt ServeOptions) error {
 	if opt.Listen == "" {
 		opt.Listen = ":8080"
-	}
-	if opt.AdminListen == "" {
-		opt.AdminListen = ":9090"
 	}
 	if opt.StoreDSN == "" {
 		opt.StoreDSN = "sqlite:///tmp/inferbraid.db"
@@ -182,9 +172,16 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 		return err
 	}
 	callerKeyAuthority := ctrlcallerkeys.NewAuthority(st)
-	if initialKeys, err := callerKeyAuthority.Snapshot(ctx); err == nil {
-		callerKeyView.Replace(initialKeys)
+	refreshCallerKeys := func(ctx context.Context) {
+		readCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		checkedAt := time.Now()
+		if snapshot, err := callerKeyAuthority.Snapshot(readCtx); err == nil {
+			callerKeyView.Replace(snapshot, checkedAt)
+		}
 	}
+	// A failed CallerKey read does not block unrelated authentication.
+	refreshCallerKeys(ctx)
 	callerKeyAuthority.AddPublisher(callerKeyView.Replace)
 	host := pluginruntime.NewHost(reg)
 
@@ -224,19 +221,38 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	defer stopExpiry()
 	syncCtx, stopSync := context.WithCancel(ctx)
 	syncDone := make(chan struct{})
+	callerKeySyncDone := make(chan struct{})
 	go func() {
 		defer close(syncDone)
 		merged.run(syncCtx)
 	}()
+	go func() {
+		defer close(callerKeySyncDone)
+		// Commit callbacks are the fast path. Reconcile from the Store if
+		// a callback could not read its committed snapshot.
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-syncCtx.Done():
+				return
+			case <-ticker.C:
+				refreshCallerKeys(syncCtx)
+			}
+		}
+	}()
 	defer func() {
 		stopSync()
 		<-syncDone
+		<-callerKeySyncDone
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = merged.close(closeCtx)
 	}()
 
 	adminSrv := admin.New(st, reg)
+	adminSrv.HostCapabilities = merged.engine.caps.Plan()
+	adminSrv.StrictEntryAuth = opt.Production
 	registerOperatorToken(adminSrv, opt.operatorToken)
 	adminSrv.Coordinator = merged.coordinator
 	adminSrv.Revocations = revocationAuthority
@@ -270,7 +286,6 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 		UseGuard:             merged.engine.useGuard,
 		UseGuardRequired:     true,
 		AccessLog:            os.Stdout,
-		StateStore:           protocol.NewMemoryStateStore(),
 		PlanRegistry:         plans.DefaultRegistry(),
 	})
 
@@ -282,6 +297,7 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 			opt.AdminToken,
 			opt.DashboardDir,
 			opt.DisableDashboard,
+			opt.Production,
 		),
 		ReadTimeout:  opt.ReadTimeout,
 		WriteTimeout: opt.WriteTimeout,
@@ -289,7 +305,7 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	}
 	dataHTTP := &http.Server{
 		Addr:        opt.Listen,
-		Handler:     proxy.WithWriteBudget(mergedDataHandler(dataSrv.Handler(), merged), opt.WriteTimeout),
+		Handler:     proxy.WithWriteBudget(mergedDataHandler(dataSrv.Handler(), merged, opt.Production), opt.WriteTimeout),
 		ReadTimeout: opt.ReadTimeout,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
@@ -559,21 +575,13 @@ func applyRequestBudgetDefaults(opt *ServeOptions) {
 	}
 }
 
-func newAdminSurface(
-	server *admin.Server,
-	next http.Handler,
-	token, dashboardDir string,
-) http.Handler {
-	return newAdminSurfaceWithOptions(server, next, token, dashboardDir, false)
-}
-
 func newAdminSurfaceWithOptions(
 	server *admin.Server,
 	next http.Handler,
 	token, dashboardDir string,
-	disableDashboard bool,
+	disableDashboard, strict bool,
 ) http.Handler {
-	authorized := adminSessionMiddleware(server, token, mergedAdminAuthorization(server, next, token))
+	authorized := adminSessionMiddleware(server, token, mergedAdminAuthorization(server, next, token, strict), strict)
 	ready := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/readyz" {
 			if server == nil || !adminStoreReady(r.Context(), server.Store) {
@@ -644,13 +652,13 @@ func resolveDashboardFS(dashboardDir string, disableDashboard bool) (fs.FS, bool
 	return dashboard.Assets()
 }
 
-func mergedDataHandler(base http.Handler, runtime *mergedRuntime) http.Handler {
+func mergedDataHandler(base http.Handler, runtime *mergedRuntime, strict bool) http.Handler {
 	return withSameHostCORS(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/readyz":
 			status := runtime.status()
 			ready, _ := status["ready"].(bool)
-			if strictAdminSecurity.Load() {
+			if strict {
 				if !ready {
 					writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
 					return
@@ -664,7 +672,7 @@ func mergedDataHandler(base http.Handler, runtime *mergedRuntime) http.Handler {
 			}
 			writeAppJSON(w, code, status)
 		case r.Method == http.MethodGet && r.URL.Path == "/statusz":
-			if strictAdminSecurity.Load() {
+			if strict {
 				http.NotFound(w, r)
 				return
 			}

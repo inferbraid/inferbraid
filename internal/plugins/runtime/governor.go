@@ -33,30 +33,67 @@ type callResult struct {
 	err   error
 }
 
+// hostCallError marks a denial or cancellation imposed by the host rather
+// than a failure of the plugin callback.
+type hostCallError struct{ error }
+
+const maxCleanupTimeout = 2 * time.Second
+
 func (g *governor) call(
 	parent context.Context,
 	call plugin.CallContext,
+	terminalCleanup bool,
 	fn func(context.Context) (any, error),
 ) (any, error) {
-	probe, err := g.breaker.allow(time.Now())
-	if err != nil {
-		return nil, err
+	if parent.Err() != nil {
+		return nil, context.Cause(parent)
+	}
+	var probe bool
+	breaker := g.breaker
+	timeout := g.timeout
+	if terminalCleanup {
+		// Held-lease cleanup is not gated by the health of new admission.
+		// It still shares the mount's bounded worker and queue slots.
+		breaker = nil
+		call.Deadline = time.Time{}
+		if timeout <= 0 || timeout > maxCleanupTimeout {
+			timeout = maxCleanupTimeout
+		}
+	} else {
+		var err error
+		probe, err = breaker.allow(time.Now())
+		if err != nil {
+			return nil, err
+		}
 	}
 	select {
 	case g.slots <- struct{}{}:
 	default:
-		g.breaker.cancelProbe(probe)
+		if breaker != nil {
+			breaker.cancelProbe(probe)
+		}
 		return nil, plugin.NewError(plugin.KindUnavailable, "plugin_overloaded", "plugin mount concurrency and queue are full")
 	}
 
-	ctx, cancel := callContext(parent, call, g.timeout)
+	ctx, cancel := callContext(parent, call, timeout)
 	defer cancel()
+	canceled := func() error {
+		if parent.Err() != nil {
+			if breaker != nil {
+				breaker.cancelProbe(probe)
+			}
+			return context.Cause(parent)
+		}
+		if breaker != nil {
+			breaker.failure(probe, time.Now())
+		}
+		return timeoutError(ctx.Err())
+	}
 	select {
 	case g.workers <- struct{}{}:
 	case <-ctx.Done():
 		<-g.slots
-		g.breaker.failure(probe, time.Now())
-		return nil, timeoutError(ctx.Err())
+		return nil, canceled()
 	}
 
 	resultCh := make(chan callResult, 1)
@@ -72,16 +109,26 @@ func (g *governor) call(
 
 	select {
 	case result := <-resultCh:
-		if isBreakerFailure(result.err) {
-			g.breaker.failure(probe, time.Now())
-		} else {
-			g.breaker.success(probe)
+		if parent.Err() != nil {
+			return nil, canceled()
+		}
+		if hostErr, ok := errors.AsType[hostCallError](result.err); ok {
+			if breaker != nil {
+				breaker.cancelProbe(probe)
+			}
+			return nil, hostErr.error
+		}
+		if breaker != nil {
+			if isBreakerFailure(result.err) {
+				breaker.failure(probe, time.Now())
+			} else {
+				breaker.success(probe)
+			}
 		}
 		return result.value, result.err
 	case <-ctx.Done():
 		abandoned.Store(true)
-		g.breaker.failure(probe, time.Now())
-		return nil, timeoutError(ctx.Err())
+		return nil, canceled()
 	}
 }
 

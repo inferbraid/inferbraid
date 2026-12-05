@@ -116,6 +116,18 @@ func TestCompileRejectsCrossNamespaceReference(t *testing.T) {
 	assertIssueCode(t, issues, compiler.IssueCrossNamespaceReference)
 }
 
+func TestCompileRejectsResponsesOperationEvenWithPublishableMounts(t *testing.T) {
+	t.Parallel()
+
+	in := staticChatInput()
+	in.Routes[0].Spec.OperationID = "openai.responses"
+	for _, pool := range in.Pools {
+		pool.Spec.Capabilities["operation"] = "openai.responses"
+	}
+	_, issues := compiler.New().Compile(t.Context(), in)
+	assertIssueAt(t, issues, compiler.IssueUnpublishableCapability, "spec.operationId")
+}
+
 func TestCompileRejectsListenerHostPathConflict(t *testing.T) {
 	t.Parallel()
 

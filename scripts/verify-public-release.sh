@@ -1,82 +1,139 @@
 #!/usr/bin/env bash
-# Clean-environment drill using only published artifacts plus a local mock.
+# Clean-environment drill using release artifacts and a local mock. Set
+# INFERBRAID_PUBLIC_DRILL_ARTIFACT_DIR to smoke-test a local package offline.
 set -euo pipefail
 
 version="${VERSION:-}"
 repository="${GITHUB_REPOSITORY:-inferbraid/inferbraid}"
 digest="${IMAGE_DIGEST:-}"
+artifact_dir="${INFERBRAID_PUBLIC_DRILL_ARTIFACT_DIR:-}"
 workdir="${INFERBRAID_PUBLIC_DRILL_DIR:-$(mktemp -d)}"
 
 if [[ -z "$version" || ! "$version" =~ ^[A-Za-z0-9._-]+$ ]]; then
-  echo "ERROR: VERSION must be a released tag" >&2
+  echo "ERROR: VERSION must be a valid artifact tag" >&2
   exit 1
 fi
-if [[ -z "$digest" || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-  echo "ERROR: IMAGE_DIGEST must be sha256:<64 hex characters>" >&2
-  exit 1
+if [[ -n "$artifact_dir" ]]; then
+  artifact_dir="$(cd -- "$artifact_dir" && pwd -P)"
+else
+  if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "ERROR: IMAGE_DIGEST must be sha256:<64 hex characters> in public mode" >&2
+    exit 1
+  fi
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "ERROR: Docker is required to verify the public image" >&2
+    exit 1
+  fi
 fi
 
-base="https://github.com/${repository}/releases/download/${version}"
 binary="inferbraid-${version}-linux-amd64"
 mkdir -p "$workdir"
+workdir="$(cd -- "$workdir" && pwd -P)"
 cd "$workdir"
+echo "Verifying Core ${version} in ${workdir}"
 
-curl --fail --silent --show-error --location --output "$binary" \
-  "${base}/${binary}"
-curl --fail --silent --show-error --location --output "${binary}.sha256" \
-  "${base}/${binary}.sha256"
+if [[ -n "$artifact_dir" ]]; then
+  cp -- "${artifact_dir}/${binary}" "${artifact_dir}/${binary}.sha256" .
+else
+  base="https://github.com/${repository}/releases/download/${version}"
+  for asset in "$binary" "${binary}.sha256"; do
+    curl -q --fail --silent --show-error --location --output "$asset" "${base}/${asset}"
+  done
+fi
 sha256sum -c "${binary}.sha256"
 chmod 0755 "$binary"
 
 actual="$("./$binary" version)"
 if [[ "$actual" != "$version" ]]; then
-  echo "ERROR: downloaded binary version=$actual, want $version" >&2
+  echo "ERROR: binary version=$actual, want $version" >&2
   exit 1
 fi
 
-if command -v docker >/dev/null 2>&1; then
-  docker pull "ghcr.io/${repository}/core@${digest}"
-else
-  echo "NOTE: docker not available; image pull step was not executed" >&2
+if [[ -z "$artifact_dir" ]]; then
+  docker_config="$(mktemp -d "${workdir}/anonymous-docker.XXXXXX")"
+  docker --config "$docker_config" pull "ghcr.io/${repository}/core@${digest}"
 fi
 
 cat >mock.py <<'PY'
 import json
+import re
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+MAX_BODY = 1 << 20
+
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 5
+
     def log_message(self, *_args):
         return
 
+    def respond(self, content_type, *parts):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(sum(len(part) for part in parts)))
+        self.end_headers()
+        for part in parts:
+            self.wfile.write(part)
+            self.wfile.flush()
+
     def do_GET(self):
         if self.path == "/healthz":
-            body = json.dumps({"instanceId": "public-drill-mock"}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.respond("application/json", b'{"instanceId":"public-drill-mock"}')
             return
-        self.send_response(404)
-        self.end_headers()
+        self.send_error(404)
+
+    def exact_bytes(self, length):
+        data = self.rfile.read(length)
+        if len(data) != length:
+            raise ValueError("truncated request body")
+        return data
+
+    def request_body(self):
+        encoding = self.headers.get("Transfer-Encoding", "").strip().lower()
+        if not encoding:
+            length = self.headers.get("Content-Length", "")
+            if not re.fullmatch(r"[0-9]{1,7}", length) or int(length) > MAX_BODY:
+                raise ValueError("missing or oversized Content-Length")
+            return self.exact_bytes(int(length))
+        if encoding != "chunked" or "Content-Length" in self.headers:
+            raise ValueError("unsupported request framing")
+        body = bytearray()
+        for _ in range(2048):
+            line = self.rfile.readline(128)
+            if not line.endswith(b"\r\n") or not re.fullmatch(rb"[0-9a-fA-F]{1,8}", line[:-2]):
+                raise ValueError("invalid chunk header")
+            length = int(line[:-2], 16)
+            if length == 0:
+                if self.exact_bytes(2) != b"\r\n":
+                    raise ValueError("unexpected chunked trailer")
+                return body
+            if len(body) + length > MAX_BODY:
+                raise ValueError("oversized chunked request body")
+            body.extend(self.exact_bytes(length))
+            if self.exact_bytes(2) != b"\r\n":
+                raise ValueError("invalid chunk terminator")
+        raise ValueError("too many chunks")
 
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
-        payload = json.loads(self.rfile.read(length) or b"{}")
-        if payload.get("stream"):
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            self.wfile.write(b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n')
-            self.wfile.write(b"data: [DONE]\n\n")
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
             return
-        body = json.dumps({"model": "public-drill-mock", "choices": []}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            payload = json.loads(self.request_body())
+            if not isinstance(payload, dict) or type(payload.get("stream")) is not bool:
+                raise ValueError("stream must be explicitly true or false")
+        except (ValueError, OSError):
+            self.send_error(400, "Invalid mock request body")
+            return
+        if payload["stream"]:
+            self.respond("text/event-stream",
+                b'data: {"choices":[{"index":0,"delta":{"content":"public-drill-sse"}}]}\n\n',
+                b"data: [DONE]\n\n")
+        else:
+            self.respond("application/json",
+                b'{"choices":[{"index":0,"message":{"role":"assistant","content":"public-drill-json"}}]}')
 
 HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
 PY
@@ -87,7 +144,9 @@ cleanup() {
   wait "${gateway_pid:-}" 2>/dev/null || true
   wait "${mock_pid:-}" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 python3 -c '
 import socket, sys
@@ -114,6 +173,7 @@ chmod 0600 admin.token
 
 ./"$binary" serve \
   --mode=merged \
+  --production \
   --store "sqlite://${workdir}/public.db" \
   --listen "127.0.0.1:$(<data.port)" \
   --admin-listen "127.0.0.1:$(<admin.port)" \
@@ -122,13 +182,17 @@ chmod 0600 admin.token
   --allow-loopback >gateway.log 2>&1 &
 gateway_pid=$!
 
+local_request() {
+  curl -q --noproxy '*' --max-time 10 --fail --silent --show-error "$@"
+}
+
 for _ in $(seq 1 200); do
-  if curl --fail --silent "${admin_url}/healthz" >/dev/null &&
-     curl --fail --silent "${mock_addr}/healthz" >/dev/null; then break; fi
+  if local_request "${admin_url}/healthz" >/dev/null 2>&1 &&
+     local_request "${mock_addr}/healthz" >/dev/null 2>&1; then break; fi
   sleep 0.05
 done
-curl --fail --silent --show-error "${mock_addr}/healthz" >/dev/null
-curl --fail --silent --show-error "${admin_url}/" >dashboard.html
+local_request "${mock_addr}/healthz" >/dev/null
+local_request "${admin_url}/" >dashboard.html
 dashboard_asset="$(python3 - <<'PY'
 from html.parser import HTMLParser
 
@@ -145,14 +209,14 @@ with open("dashboard.html", encoding="utf-8") as html:
 PY
 )"
 if [[ -z "$dashboard_asset" ]]; then
-  echo "ERROR: downloaded Core artifact did not serve a Dashboard module" >&2
+  echo "ERROR: Core artifact did not serve a Dashboard module" >&2
   exit 1
 fi
-curl --fail --silent --show-error "${admin_url}${dashboard_asset}" >dashboard.js
+local_request "${admin_url}${dashboard_asset}" >dashboard.js
 test -s dashboard.js
 
 admin_request() {
-  curl --fail --silent --show-error \
+  local_request \
     --request "$1" \
     --header "Authorization: Bearer ${token}" \
     --header "Content-Type: application/json" \
@@ -169,7 +233,7 @@ print(value)
 }
 
 entry="$(admin_request PUT "${admin_url}/admin/v1/namespaces/default/entries/chat" \
-  '{"releaseGroup":"public-drill","listener":"data","host":"chat.example.test","pathPrefix":"/","matchMode":"by_model","protocol":{"active":"openai-chat@builtin"},"primaryAuth":{"active":"api-key@builtin","config":{"keys":{"public-drill-fake-key":"public-user"}}}}')"
+  '{"releaseGroup":"public-drill","authMode":"public","listener":"data","host":"chat.example.test","pathPrefix":"/","matchMode":"by_model","protocol":{"active":"openai-chat@builtin"},"primaryAuth":{"active":"api-key@builtin","config":{"keys":{"public-drill-fake-key":"public-user"}}}}')"
 route="$(admin_request PUT "${admin_url}/admin/v1/namespaces/default/entries/chat/routes/mock-gpt" \
   '{"model":"mock-gpt","operationId":"openai.chat","targets":[{"pool":"local-mock","weight":100}]}')"
 pool="$(admin_request PUT "${admin_url}/admin/v1/namespaces/default/pools/local-mock" \
@@ -188,15 +252,47 @@ for _ in $(seq 1 200); do
      [[ "$(json_field admitted <<<"$status")" == "True" ]]; then break; fi
   sleep 0.05
 done
+if [[ "$(json_field appliedRevision <<<"$status")" != "$revision" ]] ||
+   [[ "$(json_field admitted <<<"$status")" != "True" ]]; then
+  echo "ERROR: release ${revision} was not applied and admitted" >&2
+  exit 1
+fi
 
 for stream in false true; do
-  curl --fail --silent --show-error \
+  content_type="$(local_request \
     --header "Host: chat.example.test" \
     --header "Authorization: Bearer public-drill-fake-key" \
     --header "Content-Type: application/json" \
     --data "{\"model\":\"mock-gpt\",\"stream\":${stream},\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}" \
-    "${data_url}/v1/chat/completions" >"chat-${stream}.out"
+    --output "chat-${stream}.out" --write-out '%{content_type}' "${data_url}/v1/chat/completions")"
+  expected="application/json"
+  if [[ "$stream" == "true" ]]; then expected="text/event-stream"; fi
+  if [[ "${content_type%%;*}" != "$expected" ]]; then
+    echo "ERROR: stream=${stream} Content-Type=${content_type}, want ${expected}" >&2
+    exit 1
+  fi
 done
 
-echo "PUBLIC DRILL OK version=${version} workdir=${workdir}"
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+reply = json.loads(Path("chat-false.out").read_text(encoding="utf-8"))
+if reply["choices"][0]["message"]["content"] != "public-drill-json":
+    raise SystemExit("ERROR: unexpected JSON completion content")
+
+events = [line[5:].strip() for line in Path("chat-true.out").read_text(encoding="utf-8").splitlines()
+          if line.startswith("data:")]
+if not events or events[-1] != "[DONE]" or events.count("[DONE]") != 1:
+    raise SystemExit("ERROR: expected SSE completion marker after streamed data")
+choices = [choice for event in events[:-1] for choice in json.loads(event)["choices"]]
+if not any(choice["delta"].get("content") == "public-drill-sse" for choice in choices):
+    raise SystemExit("ERROR: expected mock content in an SSE data event")
+PY
+
+if [[ -n "$artifact_dir" ]]; then
+  echo "LOCAL ARTIFACT DRILL OK version=${version} workdir=${workdir}"
+else
+  echo "PUBLIC DRILL OK version=${version} workdir=${workdir}"
+fi
 echo "This local drill uses a mock upstream and is not production evidence."

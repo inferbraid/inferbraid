@@ -24,12 +24,13 @@ func newSuiteAdmin() *suiteAdmin {
 	}
 }
 
-func (f *suiteAdmin) PutEntry(_ context.Context, namespace, name, _ string, spec adminv1.EntrySpec) (adminv1.Entry, error) {
+func (f *suiteAdmin) PutEntryWithAuthMode(_ context.Context, namespace, name, _ string, spec adminv1.EntrySpec, authMode string) (adminv1.Entry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	entry := adminv1.Entry{
-		Meta: adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-1"},
-		Spec: spec,
+		Meta:     adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-1"},
+		Spec:     spec,
+		AuthMode: authMode,
 	}
 	f.entries[namespace+"/"+name] = entry
 	return entry, nil

@@ -22,7 +22,7 @@ func TestFailoverUsesPluginTargetOnlyWhenSendIsSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unreachable := "http://" + closed.Addr().String()
+	unreachable := "https://" + closed.Addr().String()
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestFailoverUsesPluginTargetOnlyWhenSendIsSafe(t *testing.T) {
 	process := startFullProcess(t, tempStore(t))
 	t.Cleanup(func() { process.stop(t) })
 	client := &http.Client{Timeout: 5 * time.Second}
-	set := putFullDeclarations(t, client, process.admin, unreachable, otherURL, "self_hosted")
+	set := putFullDeclarations(t, client, process.admin, unreachable, otherURL, "external")
 	const ns = "/admin/v1/namespaces/default"
 	choosePool := func(address string) adminv1.BackendPoolSpec {
 		return adminv1.BackendPoolSpec{

@@ -14,7 +14,9 @@ import (
 	"time"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/backendpool"
 	"github.com/inferbraid/inferbraid/internal/dataplane/attempt"
+	"github.com/inferbraid/inferbraid/internal/dataplane/discovery"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/auth/apikey"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -50,6 +52,18 @@ func StatusCode(err error) int {
 		return fault.Status
 	}
 	return http.StatusInternalServerError
+}
+
+// RoutingFailureReason returns a bounded target-availability reason for
+// responses and diagnostics. It never exposes resolver or plugin errors.
+func RoutingFailureReason(err error) string {
+	if fault, ok := errors.AsType[*Fault](err); ok {
+		switch fault.Class {
+		case "discovery_unknown", "discovery_expired", "discovery_unavailable", "no_eligible_target":
+			return fault.Class
+		}
+	}
+	return ""
 }
 
 // DecisionRequest is the authorized, body-decoded view used for scheduling.
@@ -405,11 +419,14 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		}
 	}
 
-	endpoints := r.poolEndpoints(in.Plan.ReleaseGroup, pool)
+	endpoints, err := r.poolEndpoints(in.Plan.ReleaseGroup, pool)
+	if err != nil {
+		return Decision{}, err
+	}
 	if len(endpoints) == 0 {
 		return Decision{}, noTarget()
 	}
-	if pool.Kind != "external" {
+	if pool.Kind != backendpool.External {
 		endpointCandidates := endpointPluginCandidates(endpoints)
 		for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StageFilter) {
 			filterer := r.L2Filterers[stage.MountID]
@@ -551,18 +568,42 @@ func callCtxFrom(ctx context.Context) plugin.CallContext {
 	return call
 }
 
-func (r *Runner) poolEndpoints(releaseGroup string, pool planv1.BackendPool) []planv1.StaticEndpoint {
+func (r *Runner) poolEndpoints(releaseGroup string, pool planv1.BackendPool) ([]planv1.StaticEndpoint, error) {
+	if pool.Kind == backendpool.External {
+		endpoint, err := backendpool.ExternalEndpoint(pool)
+		if err != nil {
+			return nil, &Fault{Class: "invalid_external_pool", Status: http.StatusServiceUnavailable, Cause: err}
+		}
+		if !endpoint.Selectable {
+			return nil, nil
+		}
+		return []planv1.StaticEndpoint{endpoint}, nil
+	}
 	if pool.DiscoveryBindingID != "" {
 		if r == nil || r.Endpoints == nil {
-			return nil
+			return nil, discoveryUnavailable(discovery.ErrUnknown)
 		}
 		endpoints, err := r.Endpoints.EndpointsForPool(releaseGroup, pool)
-		if err != nil {
-			return nil
+		if errors.Is(err, discovery.ErrNoEligibleTarget) {
+			return nil, nil
 		}
-		return selectableEndpoints(endpoints)
+		if err != nil {
+			return nil, discoveryUnavailable(err)
+		}
+		return selectableEndpoints(endpoints), nil
 	}
-	return selectableEndpoints(pool.StaticEndpoints)
+	return selectableEndpoints(pool.StaticEndpoints), nil
+}
+
+func discoveryUnavailable(err error) *Fault {
+	class := "discovery_unavailable"
+	switch {
+	case errors.Is(err, discovery.ErrUnknown):
+		class = "discovery_unknown"
+	case errors.Is(err, discovery.ErrExpired):
+		class = "discovery_expired"
+	}
+	return &Fault{Class: class, Status: http.StatusServiceUnavailable, Cause: err}
 }
 
 // RecheckPoolEndpoint validates that an endpoint identity, generation, and
@@ -572,6 +613,11 @@ func (r *Runner) RecheckPoolEndpoint(
 	pool planv1.BackendPool,
 	endpointID, generation, address string,
 ) bool {
+	if pool.Kind == backendpool.External {
+		endpoint, err := backendpool.ExternalEndpoint(pool)
+		return err == nil && endpoint.Selectable && endpoint.ID == endpointID &&
+			endpoint.Generation == generation && endpoint.Address == address
+	}
 	if pool.DiscoveryBindingID != "" {
 		if r == nil || r.Endpoints == nil {
 			return false
@@ -594,7 +640,10 @@ func (r *Runner) authorizationFor(plan planv1.Plan, route planv1.AuthorizedRoute
 			continue
 		}
 		versions := make(map[string]string)
-		for _, endpoint := range r.poolEndpoints(plan.ReleaseGroup, pool) {
+		// Unavailable partitions contribute no authorized endpoint. Selection
+		// reports the explicit fault if it chooses such a pool.
+		eligible, _ := r.poolEndpoints(plan.ReleaseGroup, pool)
+		for _, endpoint := range eligible {
 			if endpoint.Selectable {
 				versions[endpoint.ID] = endpoint.Generation
 			}

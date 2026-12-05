@@ -146,6 +146,64 @@ func TestRefreshRequiresCurrentSessionAndUsesLocalAnchor(t *testing.T) {
 	}
 }
 
+func TestRejectedAndLostRefreshDoNotRenewOrBlockRetries(t *testing.T) {
+	clock := testutil.NewVirtualClock(time.Unix(8_500, 0))
+	view := revocations.NewView("group-a", clock, time.Minute)
+	view.BeginSession("first")
+	first, err := view.BeginRefresh("first-read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := syncv1.RevocationSnapshot{ReleaseGroup: "group-a", Records: []syncv1.RevocationRecord{}}
+	if err := view.ApplyRefresh(refreshResult(t, first, snapshot)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := view.ValidUntil()
+	view.BeginSession("second")
+	if !view.Fresh() || view.FreshForSession("second") || !view.NeedsRefresh(0) {
+		t.Fatal("reconnect changed request freshness or allowed warmup without a new refresh")
+	}
+	if err := view.CheckNewUse(syncv1.RevocationKindPlugin, "default/healthy@builtin-v1"); err != nil {
+		t.Fatalf("reconnect blocked running request use of a still-fresh view: %v", err)
+	}
+	failed, err := view.BeginRefresh("rejected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view.RejectRefresh("second")
+	if view.NeedsRefresh(0) {
+		t.Fatal("rejected refresh retried without backoff")
+	}
+	if err := view.ApplyRefresh(refreshResult(t, failed, snapshot)); !errors.Is(err, revocations.ErrStaleSession) {
+		t.Fatalf("rejected result = %v", err)
+	}
+	clock.Advance(time.Second)
+	if !view.NeedsRefresh(0) || !view.ValidUntil().Equal(deadline) {
+		t.Fatal("NACK blocked retry or extended the existing deadline")
+	}
+	lost, err := view.BeginRefresh("lost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(10 * time.Second)
+	if !view.NeedsRefresh(0) {
+		t.Fatal("lost refresh indefinitely blocked retry")
+	}
+	retry, err := view.BeginRefresh("retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ApplyRefresh(refreshResult(t, lost, snapshot)); !errors.Is(err, revocations.ErrStaleSession) {
+		t.Fatalf("late result = %v", err)
+	}
+	if err := view.ApplyRefresh(refreshResult(t, retry, snapshot)); err != nil {
+		t.Fatal(err)
+	}
+	if !view.FreshForSession("second") || !view.ValidUntil().After(deadline) {
+		t.Fatal("matching authoritative retry did not enable the second session")
+	}
+}
+
 func TestHardRevocationDeadlineCancelsOnlyAssociatedStreams(t *testing.T) {
 	clock := testutil.NewVirtualClock(time.Unix(9_000, 0))
 	view := revocations.NewView("group-a", clock, time.Minute)

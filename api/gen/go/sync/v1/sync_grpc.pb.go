@@ -26,7 +26,9 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// ControlSync is the CP–DP bidirectional control stream.
+// ControlSync is a reserved gRPC projection. The split runtime uses an mTLS
+// HTTP JSON exchange, documented in README.md and http-exchange.schema.json.
+// Its outer exchange envelope is not a ControlMessage.
 type ControlSyncClient interface {
 	Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ControlMessage, ControlMessage], error)
 }
@@ -56,7 +58,9 @@ type ControlSync_ConnectClient = grpc.BidiStreamingClient[ControlMessage, Contro
 // All implementations must embed UnimplementedControlSyncServer
 // for forward compatibility.
 //
-// ControlSync is the CP–DP bidirectional control stream.
+// ControlSync is a reserved gRPC projection. The split runtime uses an mTLS
+// HTTP JSON exchange, documented in README.md and http-exchange.schema.json.
+// Its outer exchange envelope is not a ControlMessage.
 type ControlSyncServer interface {
 	Connect(grpc.BidiStreamingServer[ControlMessage, ControlMessage]) error
 	mustEmbedUnimplementedControlSyncServer()
@@ -126,7 +130,8 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// CredentialDelivery delivers immutable credential versions to authorized DP sessions.
+// CredentialDelivery is a reserved gRPC projection. The split runtime
+// delivers immutable credential versions over a separate mTLS HTTP JSON path.
 type CredentialDeliveryClient interface {
 	GetVersions(ctx context.Context, in *GetVersionsRequest, opts ...grpc.CallOption) (*GetVersionsResponse, error)
 }
@@ -153,7 +158,8 @@ func (c *credentialDeliveryClient) GetVersions(ctx context.Context, in *GetVersi
 // All implementations must embed UnimplementedCredentialDeliveryServer
 // for forward compatibility.
 //
-// CredentialDelivery delivers immutable credential versions to authorized DP sessions.
+// CredentialDelivery is a reserved gRPC projection. The split runtime
+// delivers immutable credential versions over a separate mTLS HTTP JSON path.
 type CredentialDeliveryServer interface {
 	GetVersions(context.Context, *GetVersionsRequest) (*GetVersionsResponse, error)
 	mustEmbedUnimplementedCredentialDeliveryServer()

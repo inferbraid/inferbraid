@@ -12,6 +12,7 @@
   <a href="#architecture">Architecture</a> ·
   <a href="#getting-started">Getting Started</a> ·
   <a href="#dashboard">Dashboard</a> ·
+  <a href="docs/features.md">Features &amp; Roadmap</a> ·
   <a href="https://github.com/inferbraid/inferbraid/releases">Releases</a> ·
   <a href="README.zh-CN.md">简体中文</a>
 </p>
@@ -78,7 +79,7 @@ The plugin catalog distinguishes versions available for publishing from register
 
 ## Current Scope
 
-Start with single-node SQLite, static backends, OpenAI Chat JSON/SSE, and the four external routing stages above. Mock-backed tests cover these paths; they do not establish compatibility with a specific inference engine or a production SLO. Other external stages, WASM/CEL carrier experiments, and Gateway API / EPP are outside the current Core release scope. See the [architecture guide](docs/architecture.md#current-scope) for details.
+Start with single-node SQLite, static backends, OpenAI Chat JSON/SSE, and the four external routing stages above. Split CP/DP with PostgreSQL has its own integration gate. See the [feature matrix and roadmap](docs/features.md) for what is implemented, experimental, or planned, and for the checks to run before a production rollout. Mock-backed tests do not establish compatibility with a specific inference engine or a production SLO.
 
 ## Contribute
 

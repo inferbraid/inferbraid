@@ -33,14 +33,17 @@ go install github.com/bufbuild/buf/cmd/buf@v1.47.2
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
 go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
 make check-api
+make test-contract
 ```
 
 `make check-api` fails when a required tool is missing or has the wrong version.
-It runs `buf lint` and generates Protobuf output twice in temporary directories
-to prove deterministic generation. The lint policy keeps five documented naming
-exceptions for the existing public wire layout; changing those schemas requires
-a versioned API migration. Set a common Git baseline to enable the breaking-change
-check locally:
+It runs `buf lint`, generates Protobuf output twice in temporary directories,
+and compares it with `api/gen` and the public plugin bindings. The lint policy
+keeps five documented naming exceptions for the existing wire layout; breaking
+changes require a versioned API migration. `make test-contract` also validates
+the live [Admin REST OpenAPI](api/admin/v1/openapi.yaml), [execution-plan JSON](api/plan/v1/),
+and [control sync HTTP envelope](api/sync/v1/). Set a common Git baseline to
+enable the Protobuf breaking-change check locally:
 
 ```bash
 BUF_BREAKING_AGAINST='.git#branch=origin/main,subdir=api' make check-api
@@ -51,13 +54,31 @@ lint and reproducibility still run. Pull-request CI always configures the target
 branch as the compatibility baseline. `make generate` intentionally writes the
 generated output under `api/gen/go`.
 
+## Public Core releases
+
+The tag-triggered release runs `make ci`, `make check-api`, `make test-contract`,
+the Dashboard test, lint, and build steps, and the PostgreSQL storage, split
+deployment, and recovery gates. The Protobuf comparison searches the tagged
+commit's ancestry across all merge parents. It excludes the current tag and
+other tags on the same commit, so aliases cannot bypass a check against the
+preceding reachable release on a distinct commit. The workflow smoke-tests the
+packaged binary before publishing and verifies anonymous downloads and the
+digest-addressed image afterward. This gate releases **public Core artifacts**;
+it does not certify production, external model compatibility, or an SLO.
+Production-candidate verification uses the separate checks below.
+
 Build a reproducible Core release artifact, checksum, and build metadata with:
 
 ```bash
 make artifacts-core VERSION=dev
+VERSION=dev INFERBRAID_PUBLIC_DRILL_ARTIFACT_DIR=dist ./scripts/verify-public-release.sh
 make artifacts-image VERSION=dev          # requires Docker
 make render-core-deploy VERSION=dev OUTPUT_DIR=dist/core-deploy
 ```
+
+The local artifact drill uses Python 3 and curl to exercise the packaged binary,
+embedded Dashboard, and JSON/SSE completions with a loopback mock. It does not
+download artifacts or require Docker.
 
 `make artifacts` builds Core only. `make artifacts-all` additionally invokes
 the independent Operator artifacts target and **fails** when that target is
@@ -121,7 +142,7 @@ tests, and zero-test runs are failures.
 ## Pull requests
 
 1. Run `make check` and `make ci` locally.
-2. Run `make check-api` for schema or generated-artifact changes.
+2. Run `make check-api` and `make test-contract` for schema or generated-artifact changes.
 3. Run the relevant external-dependency suite when the change affects it.
 4. Include tests for new packages.
 5. Do not claim untested protocol carriers or Store drivers as supported.

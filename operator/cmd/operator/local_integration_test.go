@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,7 +86,9 @@ func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
 		"data":     map[string]any{"value": base64.StdEncoding.EncodeToString([]byte("Bearer fake-old"))},
 	}})
 
+	var upstreamCalls atomic.Int32
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path != "/v1/chat/completions" {
 			http.Error(w, "unexpected upstream path", http.StatusBadRequest)
@@ -109,10 +112,13 @@ func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
 		resource, kind string
 		object         runtime.Object
 	}{
-		{"entries", "Entry", &v1alpha1.Entry{ObjectMeta: m("chat"), Spec: adminv1.EntrySpec{
-			ReleaseGroup: namespace, Listener: "data", Host: "operator.example.com", PathPrefix: "/", MatchMode: "by_model",
-			Protocol: protocol, PrimaryAuth: &adminv1.PluginMount{
-				Active: "api-key@builtin", Config: []byte(`{"keys":{"caller-test-key":"local-test"}}`),
+		{"entries", "Entry", &v1alpha1.Entry{ObjectMeta: m("chat"), Spec: v1alpha1.EntrySpec{
+			AuthMode: v1alpha1.EntryAuthModePublic,
+			EntrySpec: adminv1.EntrySpec{
+				ReleaseGroup: namespace, Listener: "data", Host: "operator.example.com", PathPrefix: "/", MatchMode: "by_model",
+				Protocol: protocol, PrimaryAuth: &adminv1.PluginMount{
+					Active: "api-key@builtin", Config: []byte(`{"keys":{"caller-test-key":"local-test"}}`),
+				},
 			},
 		}}},
 		{"modelroutes", "ModelRoute", &v1alpha1.ModelRoute{ObjectMeta: m("model"), Spec: v1alpha1.ModelRouteSpec{
@@ -142,13 +148,18 @@ func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
 	dir := t.TempDir()
 	const operatorToken = "fixture-local-operator-token"
 	tokenPath := filepath.Join(dir, "operator.token")
+	adminTokenPath := filepath.Join(dir, "admin.token")
 	if err := os.WriteFile(tokenPath, []byte(operatorToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(adminTokenPath, []byte("fixture-local-admin-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// #nosec G702 -- The integration test explicitly opts in to a locally built Core executable.
-	core := exec.CommandContext(ctx, binary, "serve", "--admin-listen="+adminAddr, "--listen="+dataAddr,
+	core := exec.CommandContext(ctx, binary, "serve", "--mode=merged", "--production",
+		"--admin-listen="+adminAddr, "--listen="+dataAddr,
 		"--store=sqlite://"+filepath.Join(dir, "local.db"), "--release-group="+namespace,
-		"--operator-token-file="+tokenPath, "--allow-loopback")
+		"--admin-token-file="+adminTokenPath, "--operator-token-file="+tokenPath, "--allow-loopback")
 	core.Stderr = os.Stderr
 	if err := core.Start(); err != nil {
 		t.Fatal(err)
@@ -199,7 +210,7 @@ func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
 		t.Fatalf("entry not programmed: ready=%v status=%v (%v) release group=%+v (%v)",
 			control.Ready(), entryStatus, getErr, view, viewErr)
 	}
-	callGateway := func(ctx context.Context) string {
+	callGateway := func(ctx context.Context, callerToken string, wantStatus int) string {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+dataAddr+"/v1/chat/completions",
 			strings.NewReader(`{"model":"mock","messages":[{"role":"user","content":"hello"}]}`))
 		if err != nil {
@@ -207,19 +218,26 @@ func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
 		}
 		req.Host = "operator.example.com"
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer caller-test-key")
+		if callerToken != "" {
+			req.Header.Set("Authorization", "Bearer "+callerToken)
+		}
 		response, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
+		if response.StatusCode != wantStatus {
 			body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-			t.Fatalf("gateway returned %d: %s", response.StatusCode, body)
+			t.Fatalf("gateway returned %d, want %d: %s", response.StatusCode, wantStatus, body)
 		}
 		return response.Header.Get("X-Local-Credential")
 	}
-	if got := callGateway(ctx); got != "old" {
+	callGateway(ctx, "", http.StatusUnauthorized)
+	if got := upstreamCalls.Load(); got != 0 {
+		t.Fatalf("unauthenticated public request reached upstream: %d calls", got)
+	}
+	const callerToken = "caller-test-key"
+	if got := callGateway(ctx, callerToken, http.StatusOK); got != "old" {
 		t.Fatalf("expected the initial upstream credential, got marker %q", got)
 	}
 	first, err := admin.GetReleaseGroup(ctx, namespace)
@@ -245,7 +263,7 @@ func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
 		for _, member := range view.Members {
 			if member.State == "Ready" && member.AdmissionRevision == view.CommittedRevision &&
 				member.AppliedRevision == view.CommittedRevision {
-				return callGateway(ctx) == "new", nil
+				return callGateway(ctx, callerToken, http.StatusOK) == "new", nil
 			}
 		}
 		return false, nil

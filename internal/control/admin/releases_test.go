@@ -97,9 +97,6 @@ func TestCreateReleaseIsIdempotentForNormalizedInput(t *testing.T) {
 }
 
 func TestStrictEntryAuthPropagatesToReleaseCompilation(t *testing.T) {
-	admin.SetStrictEntryAuth(true)
-	defer admin.SetStrictEntryAuth(false)
-
 	st, err := sqlite.Open(t.TempDir() + "/strict-release.db")
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +104,7 @@ func TestStrictEntryAuthPropagatesToReleaseCompilation(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close(t.Context()) })
 	capture := &capturingCompiler{}
 	server := admin.New(st, registry.New())
+	server.StrictEntryAuth = true
 	server.Compiler = capture
 	server.ReleaseSubmitter = &releaseSubmitterStub{}
 

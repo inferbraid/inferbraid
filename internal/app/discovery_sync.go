@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sync"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 	ctrldiscovery "github.com/inferbraid/inferbraid/internal/control/discovery"
 	"github.com/inferbraid/inferbraid/internal/control/release"
 	dpdiscovery "github.com/inferbraid/inferbraid/internal/dataplane/discovery"
-	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
 const (
@@ -26,14 +24,20 @@ const (
 type discoverySessionTracker struct {
 	mu            sync.Mutex
 	sentSnapshots map[string]string
-	sentRefreshes map[string]bool
+	sentRefreshes map[discoveryDelivery]time.Time
 	sentWriterGen map[string]uint64
+}
+
+type discoveryDelivery struct {
+	binding   ctrldiscovery.BindingKey
+	roundID   string
+	refreshID string
 }
 
 func newDiscoverySessionTracker() *discoverySessionTracker {
 	return &discoverySessionTracker{
 		sentSnapshots: make(map[string]string),
-		sentRefreshes: make(map[string]bool),
+		sentRefreshes: make(map[discoveryDelivery]time.Time),
 		sentWriterGen: make(map[string]uint64),
 	}
 }
@@ -42,7 +46,7 @@ func (t *discoverySessionTracker) reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.sentSnapshots = make(map[string]string)
-	t.sentRefreshes = make(map[string]bool)
+	t.sentRefreshes = make(map[discoveryDelivery]time.Time)
 	t.sentWriterGen = make(map[string]uint64)
 }
 
@@ -66,7 +70,7 @@ func planDiscoveryKeys(snapshot release.Snapshot) []ctrldiscovery.BindingKey {
 			return
 		}
 		var plan planv1.Plan
-		if json.Unmarshal(raw, &plan) != nil {
+		if json.Unmarshal(raw, &plan) != nil || (plan.ReleaseGroup != "" && plan.ReleaseGroup != snapshot.ReleaseGroup) {
 			return
 		}
 		for _, pool := range plan.Pools {
@@ -86,11 +90,10 @@ func planDiscoveryKeys(snapshot release.Snapshot) []ctrldiscovery.BindingKey {
 			keys = append(keys, key)
 		}
 	}
-	if snapshot.CommittedRevision != "" {
-		for _, record := range snapshot.Releases {
-			if record.CandidateRevision == snapshot.CommittedRevision {
-				addPlan(record.Plan)
-			}
+	for _, record := range snapshot.Releases {
+		if (snapshot.CommittedRevision != "" && record.CandidateRevision == snapshot.CommittedRevision) ||
+			len(snapshot.PlanReferences[record.CandidateRevision]) != 0 {
+			addPlan(record.Plan)
 		}
 	}
 	if snapshot.Warming != nil && snapshot.Warming.Prepare.ReleaseID != "" {
@@ -102,28 +105,29 @@ func planDiscoveryKeys(snapshot release.Snapshot) []ctrldiscovery.BindingKey {
 }
 
 // resolveDiscoveryBindingKey finds the authoritative BindingKey matching a
-// data-plane StreamScope across the active plans or store partitions.
+// data-plane StreamScope across the authenticated group's plans only.
 func resolveDiscoveryBindingKey(
-	ctx context.Context,
-	authority *ctrldiscovery.Authority,
 	snapshot release.Snapshot,
 	scope syncv1.StreamScope,
 ) (ctrldiscovery.BindingKey, bool) {
-	for _, key := range planDiscoveryKeys(snapshot) {
-		if key.PoolUID == scope.PoolUID && key.BindingID == scope.BindingID {
-			return key, true
-		}
-	}
-	if authority == nil {
+	if scope.ReleaseGroup == "" || scope.ReleaseGroup != snapshot.ReleaseGroup {
 		return ctrldiscovery.BindingKey{}, false
 	}
-	for _, ns := range []string{"default", "inferbraid-system"} {
-		key := ctrldiscovery.BindingKey{Namespace: ns, PoolUID: scope.PoolUID, BindingID: scope.BindingID}
-		if _, err := authority.Snapshot(ctx, key); err == nil {
-			return key, true
+	key := discoveryBindingsByScope(snapshot)[discoveryPartitionKey(scope.PoolUID, scope.BindingID)]
+	return key, key != (ctrldiscovery.BindingKey{})
+}
+
+func discoveryBindingsByScope(snapshot release.Snapshot) map[string]ctrldiscovery.BindingKey {
+	index := make(map[string]ctrldiscovery.BindingKey)
+	for _, key := range planDiscoveryKeys(snapshot) {
+		id := discoveryPartitionKey(key.PoolUID, key.BindingID)
+		if _, ambiguous := index[id]; ambiguous {
+			index[id] = ctrldiscovery.BindingKey{} // StreamScope has no namespace.
+		} else {
+			index[id] = key
 		}
 	}
-	return ctrldiscovery.BindingKey{}, false
+	return index
 }
 
 // pendingDiscoveryMessages collects newly acknowledged RefreshResults and
@@ -136,22 +140,29 @@ func pendingDiscoveryMessages(
 	instanceID, sessionGeneration string,
 	tracker *discoverySessionTracker,
 ) []syncv1.ControlMessage {
-	if authority == nil || sessionGeneration == "" || tracker == nil {
+	if authority == nil || sessionGeneration == "" || tracker == nil || snapshot.ReleaseGroup != releaseGroup {
 		return nil
 	}
-	keys := planDiscoveryKeys(snapshot)
+	keys := discoveryBindingsByScope(snapshot)
 	if len(keys) == 0 {
 		return nil
 	}
 	refreshSvc := ctrldiscovery.NewRefreshService(authority, releaseGroup)
+	now := time.Now()
+	tracker.mu.Lock()
+	for id, deadline := range tracker.sentRefreshes {
+		if !now.Before(deadline) {
+			delete(tracker.sentRefreshes, id)
+		}
+	}
+	tracker.mu.Unlock()
 	var out []syncv1.ControlMessage
-	for _, key := range keys {
-		partKey := discoveryPartitionKey(key.PoolUID, key.BindingID)
+	for partKey, key := range keys {
+		if key == (ctrldiscovery.BindingKey{}) {
+			continue
+		}
 		partSnap, err := authority.Snapshot(ctx, key)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				continue
-			}
+		if err != nil || partSnap.Retired {
 			continue
 		}
 
@@ -172,10 +183,9 @@ func pendingDiscoveryMessages(
 			})
 		}
 
-		// Deliver the latest authoritative Snapshot before acknowledged
-		// RefreshResults so the data plane's partition version/digest matches
-		// the RefreshResult even when an earlier ordinary push arrived between
-		// BeginRefresh and AcknowledgeObservation.
+		// Send the current inventory before any freshness result for that
+		// version. A completed observation for a replaced inventory cannot
+		// renew the current view or make its older inventory current again.
 		if partSnap.Inventory.Version > 0 {
 			if snapMsg, snapErr := ctrldiscovery.SnapshotMessage(releaseGroup, key, sessionGeneration, partSnap.Inventory); snapErr == nil {
 				mark := snapMsg.Version + "|" + snapMsg.Digest
@@ -192,38 +202,36 @@ func pendingDiscoveryMessages(
 			}
 		}
 
-		if acks, ackErr := authority.AcknowledgedForSession(ctx, key, instanceID, sessionGeneration); ackErr == nil {
+		if acks, ackErr := authority.AcknowledgedForRuntime(ctx, key, releaseGroup, instanceID, sessionGeneration); ackErr == nil {
 			for _, ack := range acks {
+				if ack.Inventory.Version > partSnap.Inventory.Version {
+					// The separate acknowledgement read raced with an
+					// inventory update. Reconcile this in the next exchange.
+					continue
+				}
+				superseded := ack.Inventory.Version != partSnap.Inventory.Version ||
+					ack.Inventory.Digest != partSnap.Inventory.Digest ||
+					ack.Inventory.WriterGeneration != partSnap.Writer.Generation
 				results, resErr := refreshSvc.RefreshResults(key, ack)
 				if resErr != nil {
 					continue
 				}
 				for _, res := range results {
 					tracker.mu.Lock()
-					alreadySent := tracker.sentRefreshes[res.RefreshID]
+					delivery := discoveryDelivery{binding: key, roundID: ack.RoundID, refreshID: res.RefreshID}
+					_, alreadySent := tracker.sentRefreshes[delivery]
 					if !alreadySent {
-						tracker.sentRefreshes[res.RefreshID] = true
-					}
-					lastSnapMark := tracker.sentSnapshots[partKey]
-					resMark := res.Version + "|" + res.Digest
-					needSnap := !alreadySent && len(res.Snapshot) > 0 && lastSnapMark != resMark
-					if needSnap {
-						tracker.sentSnapshots[partKey] = resMark
+						tracker.sentRefreshes[delivery] = now.Add(authority.RefreshTTL())
 					}
 					tracker.mu.Unlock()
 					if alreadySent {
 						continue
 					}
-					if needSnap {
-						snap := syncv1.Snapshot{
-							Scope:             res.Scope,
-							Baseline:          res.Version,
-							Version:           res.Version,
-							Digest:            res.Digest,
-							Payload:           append([]byte(nil), res.Snapshot...),
-							SessionGeneration: res.SessionGeneration,
-						}
-						out = append(out, syncv1.ControlMessage{Snapshot: &snap})
+					if superseded {
+						out = append(out, syncv1.ControlMessage{Nack: &syncv1.Nack{
+							Stage: "discovery", Reason: "refresh_superseded", ReleaseID: res.RefreshID,
+						}})
+						continue
 					}
 					r := res
 					out = append(out, syncv1.ControlMessage{RefreshResult: &r})
@@ -284,24 +292,25 @@ func handleInboundDiscoveryMessage(
 	}
 	switch {
 	case message.Refresh != nil && message.Refresh.Scope.Kind == syncv1.StreamEndpoints:
-		key, ok := resolveDiscoveryBindingKey(ctx, authority, snapshot, message.Refresh.Scope)
-		if !ok {
-			return nil, nil
+		refresh := message.Refresh
+		key, ok := resolveDiscoveryBindingKey(snapshot, refresh.Scope)
+		if ok && sessionGeneration != "" && refresh.SessionGeneration == sessionGeneration {
+			err := authority.RegisterRefresh(ctx, key, ctrldiscovery.RefreshRegistration{
+				RefreshID: refresh.RefreshID, ReleaseGroup: snapshot.ReleaseGroup, InstanceID: instanceID,
+				SessionGeneration: sessionGeneration,
+			})
+			if err == nil {
+				return nil, nil
+			}
 		}
-		err := authority.RegisterRefresh(ctx, key, ctrldiscovery.RefreshRegistration{
-			RefreshID:         message.Refresh.RefreshID,
-			InstanceID:        instanceID,
-			SessionGeneration: sessionGeneration,
-		})
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return []syncv1.ControlMessage{{Nack: &syncv1.Nack{
-				Stage: "discovery", Reason: "refresh_rejected", ReleaseID: message.Refresh.RefreshID,
-			}}}, nil
-		}
-		return nil, nil
+		return []syncv1.ControlMessage{{Nack: &syncv1.Nack{
+			Stage: "discovery", Reason: "refresh_rejected", ReleaseID: refresh.RefreshID,
+		}}}, nil
 	case message.Resync != nil && message.Resync.Scope.Kind == syncv1.StreamEndpoints:
-		if tracker != nil {
-			tracker.invalidateSnapshot(message.Resync.Scope.PoolUID, message.Resync.Scope.BindingID)
+		resync := message.Resync
+		if _, ok := resolveDiscoveryBindingKey(snapshot, resync.Scope); ok &&
+			tracker != nil && sessionGeneration != "" && resync.SessionGeneration == sessionGeneration {
+			tracker.invalidateSnapshot(resync.Scope.PoolUID, resync.Scope.BindingID)
 		}
 		return nil, nil
 	default:

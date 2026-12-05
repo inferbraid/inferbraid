@@ -176,6 +176,9 @@ func copyResponse(w http.ResponseWriter, resp *http.Response) {
 }
 
 func copyBody(ctx context.Context, w http.ResponseWriter, resp *http.Response, firstTimeout time.Duration) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if resp.Body == nil {
 		copyHeaders(w.Header(), resp.Header)
 		w.WriteHeader(resp.StatusCode)
@@ -183,6 +186,9 @@ func copyBody(ctx context.Context, w http.ResponseWriter, resp *http.Response, f
 	}
 	buffer := make([]byte, 32*1024)
 	n, err := readWithTimeout(ctx, resp.Body, buffer, firstTimeout)
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		return false, cancelErr
+	}
 	if err != nil && n == 0 {
 		if errors.Is(err, io.EOF) {
 			copyHeaders(w.Header(), resp.Header)
@@ -223,6 +229,9 @@ func copySSE(ctx context.Context, w http.ResponseWriter, resp *http.Response, op
 		}
 		timeout := remaining(contentDeadline)
 		frame, err := readSSEFrame(ctx, reader, timeout, maxFrame)
+		if !committed && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
 		if frame != "" {
 			content := isContentFrame(frame)
 			if !committed && !content {

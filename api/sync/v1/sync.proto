@@ -4,11 +4,16 @@ package inferbraid.sync.v1;
 
 option go_package = "github.com/inferbraid/inferbraid/api/sync/v1;syncv1";
 
-// ControlSync is the CP–DP bidirectional control stream.
+// ControlSync is a reserved gRPC projection. The split runtime uses an mTLS
+// HTTP JSON exchange, documented in README.md and http-exchange.schema.json.
+// Its outer exchange envelope is not a ControlMessage.
 service ControlSync {
   rpc Connect(stream ControlMessage) returns (stream ControlMessage);
 }
 
+// ControlMessage projects logical message bodies only. The live HTTP
+// connection ID, plan shards, and caller-key snapshot are envelope fields,
+// not alternatives in this oneof.
 message ControlMessage {
   oneof body {
     Hello hello = 1;
@@ -197,7 +202,8 @@ message Resync {
   string session_generation = 5;
 }
 
-// CredentialDelivery delivers immutable credential versions to authorized DP sessions.
+// CredentialDelivery is a reserved gRPC projection. The split runtime
+// delivers immutable credential versions over a separate mTLS HTTP JSON path.
 service CredentialDelivery {
   rpc GetVersions(GetVersionsRequest) returns (GetVersionsResponse);
 }

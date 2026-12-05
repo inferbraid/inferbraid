@@ -50,7 +50,7 @@ func newFakeAdmin() *fakeAdmin {
 
 func (f *fakeAdmin) key(ns, name string) string { return ns + "/" + name }
 
-func (f *fakeAdmin) PutEntry(_ context.Context, namespace, name, _ string, spec adminv1.EntrySpec) (adminv1.Entry, error) {
+func (f *fakeAdmin) PutEntryWithAuthMode(_ context.Context, namespace, name, _ string, spec adminv1.EntrySpec, authMode string) (adminv1.Entry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	entry := adminv1.Entry{
@@ -58,7 +58,8 @@ func (f *fakeAdmin) PutEntry(_ context.Context, namespace, name, _ string, spec 
 			Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-entry-1",
 			Source: adminv1.Source{Kind: "crd", ExternalID: "", Generation: ""},
 		},
-		Spec: spec,
+		Spec:     spec,
+		AuthMode: authMode,
 	}
 	// Source is filled by caller expectations in Get; store placeholder then overlay in tests via direct map.
 	f.entries[f.key(namespace, name)] = entry
@@ -247,7 +248,9 @@ func TestReconcileEntryAcceptedAndBatchPublishPartialNotProgrammed(t *testing.T)
 
 	entry := &operatorv1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "chat", UID: types.UID("entry-uid"), Generation: 3},
-		Spec:       adminv1.EntrySpec{Listener: "public", Host: "api.example.com", PathPrefix: "/v1", MatchMode: "prefix", Protocol: adminv1.PluginMount{Active: "openai@v1"}},
+		Spec: operatorv1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{
+			Listener: "public", Host: "api.example.com", PathPrefix: "/v1", MatchMode: "prefix", Protocol: adminv1.PluginMount{Active: "openai@v1"},
+		}},
 	}
 	// Seed source identity on put by wrapping: update after put.
 	eval, err := rec.ReconcileDeclaration(context.Background(), controller.DeclarationSnapshot{
