@@ -6,7 +6,7 @@
 - `make`
 - golangci-lint 2.13.2
 - The pinned [API tools](#api-and-generated-artifacts) for `make check`
-- Node.js 22 and npm for Dashboard work
+- Node.js 22 and npm for Dashboard work. Dashboard installs use the official registry at `https://registry.npmjs.org/`, pinned by `dashboard/.npmrc`.
 - Docker for building or verifying the Core image
 
 ```bash
