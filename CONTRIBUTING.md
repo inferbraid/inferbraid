@@ -41,7 +41,10 @@ make test-contract
 
 `make check-api` fails when a required tool is missing or has the wrong version.
 It runs `buf lint`, generates Protobuf output twice in temporary directories,
-and compares it with `api/gen` and the public plugin bindings. The lint policy
+and compares it with `api/gen` and the public plugin bindings. Generated plugin
+Go is published only as `github.com/inferbraid/inferbraid/api/plugin/v1`.
+`api/gen/go/plugin` is not checked in, so a program cannot import a second
+copy of the same descriptor. The lint policy
 keeps five documented naming exceptions for the existing wire layout; breaking
 changes require a versioned API migration. `make test-contract` also validates
 the live [Admin REST OpenAPI](api/admin/v1/openapi.yaml), [execution-plan JSON](api/plan/v1/),
@@ -58,8 +61,9 @@ Pull-request CI adds the exact target commit when it contains Protobuf schemas.
 The [frozen descriptor](scripts/api-v1.baseline.binpb) was generated from the
 schemas at `4e08da9` using the pinned `buf build api --as-file-descriptor-set
 -o scripts/api-v1.baseline.binpb`. It is compatibility input, not a binding
-that should be refreshed when adding fields. `make generate` intentionally
-writes the generated bindings under `api/gen/go`.
+that should be refreshed when adding fields. `make generate` writes generated
+bindings under `api/gen/go`, copies the plugin bindings into `api/plugin/v1`,
+and removes the duplicate plugin package.
 
 ## Public Core releases
 
@@ -100,9 +104,11 @@ absent; do not replace it with a skip. Operator follows its own release flow.
 - `make test-integration` will require separate Core processes, mTLS fixtures,
   shared Store services, and mock model servers.
 - `make test-compat` will require old/new SDK, host, plan, and plugin artifacts.
-- `make test-operator` will require the independent Operator module and envtest.
-- `make test-k8s-e2e` will require envtest plus kind or an equivalent isolated
-  Kubernetes cluster.
+- `make test-operator` runs the independent Operator module. It is part of
+  `make ci`. The Operator module is a preview: Core tag releases do not publish
+  it, and `operator/go.mod` is not a released module version.
+- `make test-k8s-e2e` is an opt-in real-cluster preview. It is not part of
+  `make ci` or the Core tag release. A plain `go test ./tests/k8s-e2e` skips it.
 - `make test-dashboard` will require the Dashboard Node.js toolchain. CI also
   runs `npm run lint`, `npm run build`, and `git diff --check`.
 - `make test-upgrade` runs the upgrade suite. `make test-upgrade-required`

@@ -8,6 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -229,4 +232,127 @@ func TestExecuteRejectsChangedGeneration(t *testing.T) {
 	if evidence.NotSentReason != attempt.NotSentTargetChanged {
 		t.Fatalf("evidence = %#v", evidence)
 	}
+}
+
+func TestExecutePinsValidatedAddressWhenDNSRebinds(t *testing.T) {
+	t.Parallel()
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+	}))
+	t.Cleanup(srv.Close)
+	parsed, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := &sequencedResolver{answers: [][]netip.Addr{
+		{netip.MustParseAddr("127.0.0.1")},
+		{netip.MustParseAddr("203.0.113.50")},
+	}}
+	client := transport.NewHTTPClientWithOptions(transport.Options{
+		RequestTimeout: time.Second,
+		ConnectTimeout: 200 * time.Millisecond,
+		AllowLoopback:  true,
+		Resolver:       resolver,
+	})
+	target := "http://rebind.example.test:" + parsed.Port() + "/v1/chat"
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer caller")
+	resp, evidence, err := client.Execute(context.Background(), transport.Attempt{
+		Request:          req,
+		TargetID:         "endpoint-a",
+		TargetGeneration: "generation-1",
+		Revalidate:       func(_, _ string) bool { return true },
+		Credential:       &transport.Credential{Value: "Bearer upstream"},
+	})
+	if resp != nil && resp.Body != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence.State != plugin.SendStateSent {
+		t.Fatalf("evidence = %#v", evidence)
+	}
+	if gotAuth != "Bearer upstream" {
+		t.Fatalf("authorization = %q", gotAuth)
+	}
+	if calls := resolver.lookups(); calls != 1 {
+		t.Fatalf("resolver calls = %d", calls)
+	}
+}
+
+func TestExecuteRejectsPrivateResolutionBeforeDial(t *testing.T) {
+	t.Parallel()
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		calls++
+	}))
+	t.Cleanup(srv.Close)
+	parsed, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := &sequencedResolver{answers: [][]netip.Addr{
+		{netip.MustParseAddr("10.1.2.3"), netip.MustParseAddr("203.0.113.10")},
+		{netip.MustParseAddr("127.0.0.1")},
+	}}
+	client := transport.NewHTTPClientWithOptions(transport.Options{
+		RequestTimeout: time.Second,
+		AllowLoopback:  true,
+		Resolver:       resolver,
+	})
+	target := "http://rebind.example.test:" + parsed.Port() + "/"
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, evidence, err := client.Execute(context.Background(), transport.Attempt{
+		Request:          req,
+		TargetID:         "endpoint-a",
+		TargetGeneration: "generation-1",
+		Revalidate:       func(_, _ string) bool { return true },
+		Credential:       &transport.Credential{Value: "Bearer upstream"},
+	})
+	if resp != nil && resp.Body != nil {
+		defer func() { _ = resp.Body.Close() }()
+	}
+	if !errors.Is(err, attempt.ErrTargetRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	if evidence.State != plugin.SendStateNotSent || evidence.NotSentReason != attempt.NotSentAddressDenied {
+		t.Fatalf("evidence = %#v", evidence)
+	}
+	if calls != 0 {
+		t.Fatalf("upstream calls = %d", calls)
+	}
+	if lookups := resolver.lookups(); lookups != 1 {
+		t.Fatalf("resolver calls = %d", lookups)
+	}
+}
+
+type sequencedResolver struct {
+	mu      sync.Mutex
+	calls   int
+	answers [][]netip.Addr
+}
+
+func (r *sequencedResolver) lookups() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+func (r *sequencedResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	index := r.calls - 1
+	if index >= len(r.answers) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.50")}, nil
+	}
+	return append([]netip.Addr(nil), r.answers[index]...), nil
 }

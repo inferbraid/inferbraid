@@ -4,6 +4,11 @@ This directory is an independent Go module for the optional Kubernetes
 Operator. Kubernetes dependencies remain in this module; the Core module does
 not import this module or `client-go`.
 
+The Operator is a preview. Core tag releases publish Core only. `make ci`
+runs this module's own checks; `make test-k8s-e2e` is an opt-in real-cluster
+preview and is not a Core release gate. `operator/go.mod` uses a local replace
+and is not a published module version.
+
 O-01 provides:
 
 - namespaced `inferbraid.com/v1alpha1` CRDs for `Entry`, `ModelRoute`,

@@ -18,7 +18,7 @@ means some pieces exist but aren't supported in the Core release path.
 | Configuration and operations | Implemented | Use the embedded Dashboard, CLI, or Admin REST API to manage configuration, preview and publish revisions, roll back, and inspect live status. Routing Explain is available in merged mode. |
 | Availability and lifecycle | Implemented | Publish versioned plans, configure cross-pool failover where retry is safe, and drain instances for replacement. Lossless drain depends on the ingress configuration. |
 | Observability and usage | Implemented | Inspect metrics and redacted events, and collect token counts reported by upstreams. Core does not perform billing. |
-| Deployment and Kubernetes | Implemented | Start from a Linux binary or OCI image with SQLite, or run separate control and data planes with PostgreSQL and mTLS. A [separate Operator](../operator/) reconciles Kubernetes resources via Admin. See the [quickstart](quickstart.md). |
+| Deployment | Implemented | Start from a Linux binary or OCI image with SQLite, or run separate control and data planes with PostgreSQL and mTLS. See the [quickstart](quickstart.md). |
 
 ## Roadmap
 
@@ -29,6 +29,7 @@ means some pieces exist but aren't supported in the Core release path.
 | Cache- and session-aware routing | Planned | Add more replica placement policies and privacy-scoped routing signals. |
 | Broader plugin ecosystem | Experimental / Planned | Evaluate WASM, CEL, and remote gRPC; open additional extension points such as auth, admission, transforms, and observers when their host contracts are ready. |
 | More management and storage options | Experimental / Planned | MySQL is experimental. Admin gRPC and routing Explain in split mode are planned; reserved RPCs are not live yet. |
+| Kubernetes Operator | Experimental | The separate [Operator](../operator/) module can reconcile supported Kubernetes resources through the Admin API. It is not part of the Core release artifacts. The real-cluster check, `make test-k8s-e2e`, is opt-in and is not a tag-release gate. |
 | Gateway API and EPP | Planned | Add Kubernetes Gateway API integration and separately delegated endpoint selection. |
 
 ## Production acceptance

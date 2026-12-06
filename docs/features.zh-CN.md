@@ -15,7 +15,7 @@
 | 配置管理与运维 | 已实现 | 通过内置 Dashboard、CLI 或 Admin REST 管理配置、预览和发布版本、回滚并查看状态。合并模式支持路由解释（Explain）。 |
 | 可用性与生命周期 | 已实现 | 发布版本化计划，在可安全重试时跨池切换，并对待替换实例摘流。能否无损摘流取决于入口配置。 |
 | 可观测性与用量 | 已实现 | 查看指标和脱敏事件，收集上游报告的 Token 用量。Core 不做计费。 |
-| 部署与 Kubernetes | 已实现 | 用 Linux 二进制或 OCI 镜像启动 SQLite 单机部署，也可用 PostgreSQL 和 mTLS 拆分控制面和数据面。[独立 Operator](../operator/)通过 Admin 同步 Kubernetes 资源。见[快速部署](quickstart.zh-CN.md)。 |
+| 部署 | 已实现 | 用 Linux 二进制或 OCI 镜像启动 SQLite 单机部署，也可用 PostgreSQL 和 mTLS 拆分控制面和数据面。见[快速部署](quickstart.zh-CN.md)。 |
 
 ## 路线图
 
@@ -26,6 +26,7 @@
 | 缓存与会话感知路由 | 规划中 | 增加副本调度策略和按权限开放的路由信号。 |
 | 更开放的插件生态 | 实验性 / 规划中 | 探索 WASM、CEL 和远程 gRPC；宿主契约就绪后开放认证、准入、变换与观察等扩展点。 |
 | 更多管理与存储选项 | 实验性 / 规划中 | MySQL 仍处于实验阶段。Admin gRPC 与拆分模式的路由解释仍在规划，预留 RPC 不提供服务。 |
+| Kubernetes Operator | 实验性 | 独立的 [Operator](../operator/) 模块可通过 Admin 同步受支持的 Kubernetes 资源。它不在 Core 发布产物中。真实集群检查 `make test-k8s-e2e` 是可选预览，不是 tag 发布门禁。 |
 | Gateway API 与 EPP | 规划中 | 对接 Kubernetes Gateway API，并支持委托选点。 |
 
 ## 生产验收

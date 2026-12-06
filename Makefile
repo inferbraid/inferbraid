@@ -98,7 +98,7 @@ test-operator: ## Run the independent Operator module gate when implemented
 		echo "SKIP: test-operator is not registered; operator/Makefile does not exist (planned for O-01)."; \
 	fi
 
-test-k8s-e2e: ## Required native Kubernetes CRD→Admin→DP gate; missing cluster, skip, or zero tests fail
+test-k8s-e2e: ## Opt-in Kubernetes preview; not part of make ci or the Core release
 	@REQUIRE_ENV=INFERBRAID_TEST_KUBECONFIG,INFERBRAID_TEST_CORE_BINARY \
 		INFERBRAID_REQUIRE_K8S_E2E=1 GO="$(GO)" ./scripts/run-required-go-test.sh \
 		k8s-native-crd-admin-dataplane ./tests/k8s-e2e -run '^TestNativeCRDAdminDataPlaneRealCluster$$'
@@ -146,6 +146,7 @@ generate: ## Generate Protobuf artifacts with pinned local plugins
 	@./scripts/check-tool-version.sh protoc-gen-go-grpc "$(PROTOC_GEN_GO_GRPC)" "$(PROTOC_GEN_GO_GRPC_VERSION)"
 	cd api && $(BUF) generate --template buf.gen.yaml
 	cp api/gen/go/plugin/v1/plugin.pb.go api/gen/go/plugin/v1/plugin_grpc.pb.go api/plugin/v1/
+	rm -rf api/gen/go/plugin
 
 check-generated: ## Verify Protobuf generation is deterministic
 	@BUF="$(BUF)" BUF_VERSION="$(BUF_VERSION)" \

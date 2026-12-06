@@ -27,7 +27,13 @@ type Options struct {
 	AllowLoopback         bool
 	AllowedCIDRs          []netip.Prefix
 	AllowedHosts          []string
-	Resolver              *net.Resolver
+	Resolver              HostResolver
+}
+
+// HostResolver resolves a hostname before the host dials it.
+// *net.Resolver implements HostResolver.
+type HostResolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
 // Credential is injected only after the target passes host validation.
@@ -128,14 +134,14 @@ func NewHTTPClientWithOptions(options Options) *HTTPClient {
 
 // RoundTrip executes the request with ctx and classifies whether upstream bytes may have been sent.
 func (c *HTTPClient) RoundTrip(ctx context.Context, req *http.Request) (*http.Response, plugin.SendState, error) {
-	resp, evidence, err := c.roundTrip(ctx, req, 0)
+	resp, evidence, err := c.roundTrip(ctx, req, 0, nil)
 	return resp, evidence.State, err
 }
 
 // RoundTripStreaming allows SSE responses to outlive the non-streaming request
 // budget. The caller must enforce first-content and idle deadlines on the body.
 func (c *HTTPClient) RoundTripStreaming(ctx context.Context, req *http.Request, firstResponseTimeout time.Duration) (*http.Response, plugin.SendState, error) {
-	resp, evidence, err := c.roundTrip(ctx, req, firstResponseTimeout)
+	resp, evidence, err := c.roundTrip(ctx, req, firstResponseTimeout, nil)
 	return resp, evidence.State, err
 }
 
@@ -162,7 +168,8 @@ func (c *HTTPClient) Execute(ctx context.Context, in Attempt) (*http.Response, a
 		validationCtx, cancel = context.WithDeadline(ctx, responseDeadline)
 		defer cancel()
 	}
-	if err := c.validateTarget(validationCtx, in.Request.URL, in.RequireHTTPS); err != nil {
+	pinned, err := c.validateTarget(validationCtx, in.Request.URL, in.RequireHTTPS)
+	if err != nil {
 		if ctxErr := validationCtx.Err(); ctxErr != nil {
 			return nil, attempt.Classify(false, ctxErr), ctxErr
 		}
@@ -181,16 +188,16 @@ func (c *HTTPClient) Execute(ctx context.Context, in Attempt) (*http.Response, a
 		req.Header.Set(header, in.Credential.Value)
 	}
 	if responseDeadline.IsZero() {
-		return c.roundTrip(ctx, req, 0)
+		return c.roundTrip(ctx, req, 0, pinned)
 	}
 	budget := time.Until(responseDeadline)
 	if budget <= 0 {
 		return nil, attempt.Classify(false, context.DeadlineExceeded), context.DeadlineExceeded
 	}
-	return c.roundTrip(ctx, req, budget)
+	return c.roundTrip(ctx, req, budget, pinned)
 }
 
-func (c *HTTPClient) roundTrip(ctx context.Context, req *http.Request, firstResponseTimeout time.Duration) (*http.Response, attempt.Evidence, error) {
+func (c *HTTPClient) roundTrip(ctx context.Context, req *http.Request, firstResponseTimeout time.Duration, pinned []netip.Addr) (*http.Response, attempt.Evidence, error) {
 	if c == nil || c.Client == nil {
 		err := errors.New("transport: nil HTTP client")
 		return nil, attempt.Classify(false, err), err
@@ -210,6 +217,14 @@ func (c *HTTPClient) roundTrip(ctx context.Context, req *http.Request, firstResp
 
 	client := *c.Client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if len(pinned) > 0 {
+		base, ok := client.Transport.(*http.Transport)
+		if !ok || base == nil {
+			err := errors.New("transport: cannot pin validated addresses")
+			return nil, attempt.Classify(false, err), err
+		}
+		client.Transport = c.transportPinned(base, pinned)
+	}
 	var resp *http.Response
 	var err error
 	if firstResponseTimeout > 0 {
@@ -228,24 +243,32 @@ func (c *HTTPClient) roundTrip(ctx context.Context, req *http.Request, firstResp
 	return resp, evidence, nil
 }
 
-func (c *HTTPClient) validateTarget(ctx context.Context, target *url.URL, requireHTTPS bool) error {
+// validateTarget checks the URL and, when it resolves the name, returns the
+// addresses the dial must use. A later system lookup can rebind a name, so
+// Execute dials only this set. An operator-allowlisted name is trusted as a
+// name and is not pinned.
+func (c *HTTPClient) validateTarget(ctx context.Context, target *url.URL, requireHTTPS bool) ([]netip.Addr, error) {
 	if target == nil || target.Hostname() == "" || target.User != nil {
-		return errors.New("invalid target URL")
+		return nil, errors.New("invalid target URL")
 	}
 	if target.Scheme != "http" && target.Scheme != "https" {
-		return fmt.Errorf("unsupported target scheme %q", target.Scheme)
+		return nil, fmt.Errorf("unsupported target scheme %q", target.Scheme)
 	}
 	if requireHTTPS && target.Scheme != "https" {
-		return errors.New("external target requires https")
+		return nil, errors.New("external target requires https")
 	}
 
 	host := strings.ToLower(strings.TrimSuffix(target.Hostname(), "."))
 	hostAllowed := matchesHost(host, c.options.AllowedHosts)
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return c.validateAddress(ip.Unmap(), hostAllowed)
+		ip = ip.Unmap()
+		if err := c.validateAddress(ip, hostAllowed); err != nil {
+			return nil, err
+		}
+		return []netip.Addr{ip}, nil
 	}
 	if hostAllowed {
-		return nil
+		return nil, nil
 	}
 	resolver := c.options.Resolver
 	if resolver == nil {
@@ -253,17 +276,60 @@ func (c *HTTPClient) validateTarget(ctx context.Context, target *url.URL, requir
 	}
 	addresses, err := resolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
-		return fmt.Errorf("resolve target %q: %w", host, err)
+		return nil, fmt.Errorf("resolve target %q: %w", host, err)
 	}
 	if len(addresses) == 0 {
-		return fmt.Errorf("target %q resolved to no addresses", host)
+		return nil, fmt.Errorf("target %q resolved to no addresses", host)
 	}
+	pinned := make([]netip.Addr, 0, len(addresses))
 	for _, address := range addresses {
-		if err := c.validateAddress(address.Unmap(), false); err != nil {
-			return err
+		address = address.Unmap()
+		if err := c.validateAddress(address, false); err != nil {
+			return nil, err
 		}
+		pinned = append(pinned, address)
 	}
-	return nil
+	return pinned, nil
+}
+
+// transportPinned clones base so one attempt dials only the addresses that
+// already passed policy. The request URL still supplies TLS ServerName. The
+// clone does not use an HTTP proxy, which would resolve the name again.
+func (c *HTTPClient) transportPinned(base *http.Transport, pinned []netip.Addr) *http.Transport {
+	cloned := base.Clone()
+	cloned.Proxy = nil
+	timeout := c.options.ConnectTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	addrs := append([]netip.Addr(nil), pinned...)
+	dialer := &net.Dialer{Timeout: timeout}
+	cloned.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		return dialPinned(ctx, dialer, network, address, addrs)
+	}
+	return cloned
+}
+
+func dialPinned(ctx context.Context, dialer *net.Dialer, network, address string, addrs []netip.Addr) (net.Conn, error) {
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("transport: pinned dial address: %w", err)
+	}
+	var dialErr error
+	for _, ip := range addrs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		dialErr = err
+	}
+	if dialErr == nil {
+		dialErr = errors.New("transport: no pinned address")
+	}
+	return nil, dialErr
 }
 
 func (c *HTTPClient) validateAddress(address netip.Addr, hostAllowed bool) error {

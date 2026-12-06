@@ -28,16 +28,25 @@ if ! diff -ru "$tmp/first/api/gen" "$tmp/second/api/gen"; then
   exit 1
 fi
 
-if ! diff -ru "$root/api/gen" "$tmp/first/api/gen"; then
-  echo "ERROR: checked-in Protobuf output under api/gen is stale; run make generate." >&2
-  exit 1
-fi
-
 for binding in plugin.pb.go plugin_grpc.pb.go; do
   if ! diff -u "$tmp/first/api/gen/go/plugin/v1/$binding" "$root/api/plugin/v1/$binding"; then
     echo "ERROR: public plugin bindings differ from generated output." >&2
     exit 1
   fi
 done
+
+if [[ -d "$root/api/gen/go/plugin" ]] && find "$root/api/gen/go/plugin" -name '*.go' -print -quit | grep -q .; then
+  echo "ERROR: api/gen/go/plugin is a second importable copy of api/plugin/v1." >&2
+  exit 1
+fi
+
+# The public plugin package is api/plugin/v1. Keep the other generated
+# snapshots, but do not leave a second Go package that registers the same
+# plugin descriptor.
+rm -rf "$tmp/first/api/gen/go/plugin"
+if ! diff -ru "$root/api/gen" "$tmp/first/api/gen"; then
+  echo "ERROR: checked-in Protobuf output under api/gen is stale; run make generate." >&2
+  exit 1
+fi
 
 echo "Protobuf generation is reproducible and matches the checked-in bindings."

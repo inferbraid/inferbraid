@@ -2,6 +2,7 @@ package contracts_test
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -22,5 +23,12 @@ func TestPluginProtobufContractGenerated(t *testing.T) {
 				"Install the repository's fixed buf 1.47.2 toolchain (protoc >= 3.15 with proto3 optional support) "+
 				"and run make check-api; the local hand-written JSON carrier is not a production contract.", path)
 		}
+	}
+	matches, err := filepath.Glob("../../api/gen/go/plugin/v1/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("api/gen/go/plugin/v1 duplicates the public import github.com/inferbraid/inferbraid/api/plugin/v1: %v", matches)
 	}
 }
