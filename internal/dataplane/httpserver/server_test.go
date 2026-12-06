@@ -2,7 +2,6 @@ package httpserver_test
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -128,14 +127,22 @@ func TestPlanRequiredRefusesAbsentPlan(t *testing.T) {
 
 func TestConfiguredStreamDoesNotRewriteAfterCommit(t *testing.T) {
 	t.Parallel()
-	server := configuredServer(t, "https://192.0.2.1", allowingAuth{})
-	server.Client.Client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-			Body:       &errorAfterFirstRead{data: []byte("data: first\n\n")},
-		}, nil
-	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: first\n\n")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		if hijacker, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hijacker.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	server := configuredServer(t, upstream.URL, allowingAuth{})
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "http://chat.example.test/gateway/v1/chat/completions",
 		strings.NewReader(`{"model":"model-a"}`))
 	rec := httptest.NewRecorder()
@@ -151,16 +158,25 @@ func TestConfiguredStreamDoesNotRewriteAfterCommit(t *testing.T) {
 
 func TestConfiguredTimeoutBeforeCommitReturns504(t *testing.T) {
 	t.Parallel()
-	server := configuredServer(t, "https://192.0.2.1", allowingAuth{})
-	server.FirstContentTimeout = 10 * time.Millisecond
-	body := &blockingBody{closed: make(chan struct{})}
-	server.Client.Client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       body,
-		}, nil
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		upstream.Close()
 	})
+
+	server := configuredServer(t, upstream.URL, allowingAuth{})
+	server.FirstContentTimeout = 20 * time.Millisecond
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "http://chat.example.test/gateway/v1/chat/completions",
 		strings.NewReader(`{"model":"model-a"}`))
 	rec := httptest.NewRecorder()
@@ -227,43 +243,4 @@ type rejectingAuth struct{}
 func (rejectingAuth) Close(context.Context) error { return nil }
 func (rejectingAuth) Authenticate(context.Context, plugin.AuthInput) (plugin.AuthResult, error) {
 	return plugin.AuthResult{Rejected: true, RejectCode: "invalid_key"}, nil
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return f(request)
-}
-
-type errorAfterFirstRead struct {
-	data []byte
-	read bool
-}
-
-func (r *errorAfterFirstRead) Read(buffer []byte) (int, error) {
-	if r.read {
-		return 0, errors.New("upstream stream failed")
-	}
-	r.read = true
-	return copy(buffer, r.data), nil
-}
-
-func (*errorAfterFirstRead) Close() error { return nil }
-
-type blockingBody struct {
-	closed chan struct{}
-}
-
-func (b *blockingBody) Read([]byte) (int, error) {
-	<-b.closed
-	return 0, io.EOF
-}
-
-func (b *blockingBody) Close() error {
-	select {
-	case <-b.closed:
-	default:
-		close(b.closed)
-	}
-	return nil
 }

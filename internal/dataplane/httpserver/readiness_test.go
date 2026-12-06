@@ -115,28 +115,29 @@ func TestFailoverOnlyAfterProvenNotSent(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, `{"ok":true}`)
 			}))
-			t.Cleanup(primary.Close)
+			primaryURL := primary.URL
+			if failMode == "connect" {
+				// Close the listener so the real pinned *http.Transport fails
+				// during TCP connect and proves upstream_not_sent.
+				primary.Close()
+			} else {
+				t.Cleanup(primary.Close)
+			}
+			var backupCalls atomic.Int64
 			backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				backupCalls.Add(1)
 				_, _ = io.WriteString(w, `{"ok":true}`)
 			}))
 			t.Cleanup(backup.Close)
-			testTransport := &conditionalTransport{
-				base: http.DefaultTransport, primaryHost: strings.TrimPrefix(primary.URL, "http://"),
-				failMode: tt.failMode, calls: map[string]*atomic.Int64{
-					strings.TrimPrefix(primary.URL, "http://"): {},
-					strings.TrimPrefix(backup.URL, "http://"):  {},
-				},
-			}
-			server := failoverServer(t, primary.URL, backup.URL, tt.maxAttempts, testTransport)
+			server := failoverServer(t, primaryURL, backup.URL, tt.maxAttempts)
 			server.MaxReplayBufferBytes = tt.replayBytes
 			rec := httptest.NewRecorder()
 			server.Handler().ServeHTTP(rec, chatRequest())
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 			}
-			backupCalls := testTransport.calls[strings.TrimPrefix(backup.URL, "http://")].Load()
-			if backupCalls != tt.wantBackup {
-				t.Fatalf("backup calls = %d, want %d", backupCalls, tt.wantBackup)
+			if got := backupCalls.Load(); got != tt.wantBackup {
+				t.Fatalf("backup calls = %d, want %d", got, tt.wantBackup)
 			}
 		})
 	}
@@ -271,7 +272,7 @@ func readinessServer(t *testing.T, opt readinessOptions) *httpserver.Server {
 	})
 }
 
-func failoverServer(t *testing.T, primary, backup string, maxAttempts int, roundTripper http.RoundTripper) *httpserver.Server {
+func failoverServer(t *testing.T, primary, backup string, maxAttempts int) *httpserver.Server {
 	t.Helper()
 	config, err := json.Marshal(map[string]any{
 		"order": []string{"pool-a", "pool-b"}, "retryOn": []string{"upstream_not_sent"}, "maxAttempts": maxAttempts,
@@ -305,7 +306,6 @@ func failoverServer(t *testing.T, primary, backup string, maxAttempts int, round
 	runner := pipeline.New()
 	runner.Authenticators = map[string]plugin.Authenticator{"auth": allowingAuth{}}
 	client := transportpkg()
-	client.Client.Transport = roundTripper
 	instance, err := (failover.Factory{}).Create(t.Context(), config)
 	if err != nil {
 		t.Fatal(err)
@@ -346,23 +346,6 @@ func (o *recordingObserver) ConsumeEvents(_ context.Context, batch plugin.EventB
 		}
 	}
 	return plugin.EventAck{Accepted: len(batch.Events)}, nil
-}
-
-type conditionalTransport struct {
-	base        http.RoundTripper
-	primaryHost string
-	failMode    string
-	calls       map[string]*atomic.Int64
-}
-
-func (t *conditionalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if counter := t.calls[req.URL.Host]; counter != nil {
-		counter.Add(1)
-	}
-	if req.URL.Host != t.primaryHost || t.failMode == "" || t.failMode == "sent" {
-		return t.base.RoundTrip(req)
-	}
-	return nil, errors.New("connect failed")
 }
 
 func contains(values []string, want string) bool {
