@@ -4,13 +4,7 @@ export function defaultDataBaseUrl(env: { VITE_DATA_BASE_URL?: string } = import
   if (configured) return configured.replace(/\/$/, '')
   if (typeof window === 'undefined') return 'http://127.0.0.1:18080'
   const { protocol, hostname, port } = window.location
-  if (port === '19090' || port === '9090') {
-    return `${protocol}//${hostname}:18080`
-  }
-  if (!port || port === '80' || port === '443') {
-    return `${protocol}//${hostname}:18080`
-  }
-  return `${protocol}//${hostname}:18080`
+  return `${protocol}//${hostname}:${port === '9090' ? '8080' : '18080'}`
 }
 
 export interface TryChatInput {

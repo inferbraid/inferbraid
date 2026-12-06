@@ -4,18 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -33,23 +35,34 @@ func TestRealModelProductionCandidate(t *testing.T) {
 	model := candidateEnv(t, "INFERBRAID_MODEL")
 	upstreamKey := candidateEnv(t, "INFERBRAID_UPSTREAM_KEY")
 	releaseVersion := candidateEnv(t, "INFERBRAID_RELEASE_VERSION")
-	inputLengths := candidateInts(t, "INFERBRAID_INPUT_TOKEN_LENGTHS", 2)
-	outputLengths := candidateInts(t, "INFERBRAID_OUTPUT_TOKEN_LENGTHS", 2)
-	window := time.Duration(candidateInt(t, "INFERBRAID_MEASURE_WINDOW_SECONDS")) * time.Second
-	concurrency := candidateInt(t, "INFERBRAID_MEASURE_CONCURRENCY")
+	gatePath := candidateEnv(t, "INFERBRAID_PERF_GATE_FILE")
+	binary := candidateEnv(t, "INFERBRAID_TEST_CORE_BINARY")
+	workload, err := loadCandidateWorkload(gatePath, releaseVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workload.slots(); err != nil {
+		t.Fatal(err)
+	}
 	propagation := time.Duration(envInt("INFERBRAID_REVOCATION_WAIT_SECONDS", 3)) * time.Second
 
 	proxyAURL, proxyACalls := startCountingProxy(t, upstream)
 	proxyBURL, proxyBCalls := startCountingProxy(t, secondUpstream)
 
-	process := startMerged(t, filepath.Join(t.TempDir(), "real-candidate.db"), "")
-	t.Cleanup(func() { process.stop(t) })
+	process := startCandidateBinary(t, binary, releaseVersion)
 	client, _ := newReuseClient()
 
 	const credentialName = "real-candidate-credential"
-	credentialRevision := putDeclaration(t, client,
+	credentialResponse := adminRequest(t, client, http.MethodPut,
 		process.admin+"/admin/v1/namespaces/default/credentials/"+credentialName, "",
 		adminv1.CredentialWrite{Material: []byte("Bearer " + upstreamKey)})
+	var credential adminv1.Credential
+	credentialErr := json.NewDecoder(credentialResponse.Body).Decode(&credential)
+	_ = credentialResponse.Body.Close()
+	if credentialResponse.StatusCode/100 != 2 || credentialErr != nil ||
+		len(credential.Versions) != 1 || credential.Meta.Revision == "" || credential.Versions[0].Version == "" {
+		t.Fatalf("create candidate credential: HTTP %d, decode: %v", credentialResponse.StatusCode, credentialErr)
+	}
 
 	authConfig := json.RawMessage(fmt.Sprintf(`{"keys":{%q:"real-candidate-user"}}`, perfAPIKey))
 	entry := struct {
@@ -81,47 +94,23 @@ func TestRealModelProductionCandidate(t *testing.T) {
 		entry: entryRevision, route: routeRevision, poolA: poolARevision, poolB: poolBRevision,
 	}
 	credentialSelection := adminv1.ResourceSelection{
-		Namespace: "default", Kind: "Credential", Name: credentialName, Revision: credentialRevision,
+		Namespace: "default", Kind: "Credential", Name: credentialName, Revision: credential.Meta.Revision,
 	}
 	release := publishWithSelections(t, client, process.admin, "real-model-a", "",
 		append(selections(set), credentialSelection))
 	waitAdmitted(t, client, process.admin, release.CandidateRevision)
 
-	deadline := time.Now().Add(window)
-	var mu sync.Mutex
-	samples := make([]perf.LatencySample, 0, 256)
-	var streams, streamCuts atomic.Int64
-	var wg sync.WaitGroup
-	for range concurrency {
-		wg.Go(func() {
-			for index := 0; time.Now().Before(deadline); index++ {
-				stream := index%2 == 1
-				inputLen := inputLengths[index%len(inputLengths)]
-				outputLen := outputLengths[index%len(outputLengths)]
-				sample := candidateChat(
-					context.Background(), client, process.dataURL,
-					model, stream, inputLen, outputLen,
-				)
-				if stream {
-					streams.Add(1)
-					if sample.Err != nil {
-						streamCuts.Add(1)
-					}
-				}
-				mu.Lock()
-				samples = append(samples, sample)
-				mu.Unlock()
-			}
-		})
+	measured, err := workload.measure(func(stream bool, inputLength, outputLength int) candidateSample {
+		return candidateChat(t.Context(), client, process.dataURL, model, stream, inputLength, outputLength)
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	wg.Wait()
-	if len(samples) == 0 {
-		t.Fatal("real-model window produced no samples")
+	stats := perf.Summarize(measured.samples, workload.window())
+	if len(measured.tokens) == 0 {
+		t.Fatal("configured workload produced no completed streams with text content")
 	}
-	if streams.Load() == 0 {
-		t.Fatal("real-model window produced no long-stream samples")
-	}
-	stats := perf.Summarize(samples, window)
+	firstTokenP99 := perf.Summarize(measured.tokens, workload.window()).FirstByteP99
 
 	// Failover: publish a new revision whose only positive-weight pool is B.
 	routeRevision = putDeclaration(t, client,
@@ -145,7 +134,7 @@ func TestRealModelProductionCandidate(t *testing.T) {
 
 	// Revocation: revoke the loaded credential version and assert that a new
 	// attempt is rejected before either counting proxy records an upstream call.
-	versionID := "default/" + credentialName + "@" + credentialRevision
+	versionID := "default/" + credentialName + "@" + credential.Versions[0].Version
 	revocation := adminv1.RevocationRequest{
 		RequestID: "real-candidate-revocation", ReleaseGroup: perfGroup,
 		Kind: "credential", VersionID: versionID,
@@ -191,51 +180,90 @@ func TestRealModelProductionCandidate(t *testing.T) {
 	report := candidateReport{
 		Evidence: "Real-model", ReleaseVersion: releaseVersion,
 		UpstreamVersionA: upstreamVersion, UpstreamVersionB: os.Getenv("INFERBRAID_SECOND_UPSTREAM_VERSION"),
-		Model: model, Window: window.String(), Requests: len(samples),
+		Model: model, Workload: workload, Window: workload.window().String(), Requests: stats.N,
 		ThroughputRPS: stats.Throughput, FirstByteP50: stats.FirstByteP50.String(),
 		LatencyP99: stats.LatencyP99.String(), Errors: stats.Errors,
-		FirstTokenP99Ms: float64(stats.FirstByteP99.Milliseconds()),
-		ErrorRate:       float64(stats.Errors) / float64(len(samples)),
-		Streams:         streams.Load(), StreamCuts: streamCuts.Load(),
-		StreamCutRate:  float64(streamCuts.Load()) / float64(streams.Load()),
+		FirstTokenP99Ms: float64(firstTokenP99) / float64(time.Millisecond),
+		ErrorRate:       float64(stats.Errors) / float64(stats.N),
+		Streams:         measured.streams, StreamCuts: measured.streamCuts,
+		StreamCutRate:  float64(measured.streamCuts) / float64(measured.streams),
 		UpstreamCallsA: proxyACalls.Load(), UpstreamCallsB: proxyBCalls.Load(),
 		FailoverOK: failoverOK, RevocationBlockedBeforeUpstream: revocationOK,
 		RollbackKeptRevocation: rollbackOK,
-		InputLengths:           inputLengths, OutputLengths: outputLengths,
+		InputLengths:           workload.InputTokenLengths, OutputLengths: workload.OutputTokenLengths,
 		Gaps: []string{
 			"One configured release group and two declared real upstream endpoints only.",
-			"Production topology, L7 drain and RTO/RPO are recorded by separate gates.",
-			"Thresholds are checked by scripts/check-prod-gate-config.sh, not inferred from this run.",
+			"This merged fixture does not establish production topology or ingress/drain guarantees.",
+			"Thresholds and recovery measurements are verified separately against the gate configuration.",
 		},
 	}
 	writeCandidateReport(t, report)
 }
 
 type candidateReport struct {
-	Evidence                        string   `json:"evidence"`
-	ReleaseVersion                  string   `json:"releaseVersion"`
-	UpstreamVersionA                string   `json:"upstreamVersionA"`
-	UpstreamVersionB                string   `json:"upstreamVersionB"`
-	Model                           string   `json:"model"`
-	Window                          string   `json:"window"`
-	Requests                        int      `json:"requests"`
-	ThroughputRPS                   float64  `json:"throughputRps"`
-	FirstByteP50                    string   `json:"firstByteP50"`
-	LatencyP99                      string   `json:"latencyP99"`
-	Errors                          int      `json:"errors"`
-	FirstTokenP99Ms                 float64  `json:"firstTokenP99Ms"`
-	ErrorRate                       float64  `json:"errorRate"`
-	Streams                         int64    `json:"streams"`
-	StreamCuts                      int64    `json:"streamCuts"`
-	StreamCutRate                   float64  `json:"streamCutRate"`
-	UpstreamCallsA                  int64    `json:"upstreamCallsA"`
-	UpstreamCallsB                  int64    `json:"upstreamCallsB"`
-	FailoverOK                      bool     `json:"failoverOk"`
-	RevocationBlockedBeforeUpstream bool     `json:"revocationBlockedBeforeUpstream"`
-	RollbackKeptRevocation          bool     `json:"rollbackKeptRevocation"`
-	InputLengths                    []int    `json:"inputLengths"`
-	OutputLengths                   []int    `json:"outputLengths"`
-	Gaps                            []string `json:"gaps"`
+	Evidence                        string            `json:"evidence"`
+	ReleaseVersion                  string            `json:"releaseVersion"`
+	UpstreamVersionA                string            `json:"upstreamVersionA"`
+	UpstreamVersionB                string            `json:"upstreamVersionB"`
+	Model                           string            `json:"model"`
+	Workload                        candidateWorkload `json:"workload"`
+	Window                          string            `json:"window"`
+	Requests                        int               `json:"requests"`
+	ThroughputRPS                   float64           `json:"throughputRps"`
+	FirstByteP50                    string            `json:"firstByteP50"`
+	LatencyP99                      string            `json:"latencyP99"`
+	Errors                          int               `json:"errors"`
+	FirstTokenP99Ms                 float64           `json:"firstTokenP99Ms"`
+	ErrorRate                       float64           `json:"errorRate"`
+	Streams                         int               `json:"streams"`
+	StreamCuts                      int               `json:"streamCuts"`
+	StreamCutRate                   float64           `json:"streamCutRate"`
+	UpstreamCallsA                  int64             `json:"upstreamCallsA"`
+	UpstreamCallsB                  int64             `json:"upstreamCallsB"`
+	FailoverOK                      bool              `json:"failoverOk"`
+	RevocationBlockedBeforeUpstream bool              `json:"revocationBlockedBeforeUpstream"`
+	RollbackKeptRevocation          bool              `json:"rollbackKeptRevocation"`
+	InputLengths                    []int             `json:"inputLengths"`
+	OutputLengths                   []int             `json:"outputLengths"`
+	Gaps                            []string          `json:"gaps"`
+}
+
+func startCandidateBinary(t *testing.T, binary, version string) *serveProcess {
+	t.Helper()
+	versionOutput, err := exec.CommandContext(t.Context(), binary, "version").Output() //nolint:gosec // Explicit candidate binary validated by the gate.
+	if err != nil {
+		t.Fatalf("read candidate binary version: %v", err)
+	}
+	if actual := strings.TrimSpace(string(versionOutput)); actual != version {
+		t.Fatalf("candidate binary version = %q, want %q", actual, version)
+	}
+	dataAddr, adminAddr, metricsAddr := reserveAddress(t), reserveAddress(t), reserveAddress(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, binary, "serve", //nolint:gosec // Explicit candidate binary validated by the gate.
+		"--store", "sqlite://"+filepath.Join(t.TempDir(), "real-candidate.db"),
+		"--listen", dataAddr, "--admin-listen", adminAddr, "--metrics-addr", metricsAddr,
+		"--release-group", perfGroup, "--allow-loopback", "--disable-dashboard")
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatalf("start candidate: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+			err = nil // The candidate exited gracefully on the requested SIGTERM.
+		}
+		done <- err
+	}()
+	process := &serveProcess{cancel: cancel, errCh: done, dataURL: "http://" + dataAddr, admin: "http://" + adminAddr}
+	t.Cleanup(func() { process.stop(t) })
+	client := &http.Client{Timeout: time.Second}
+	waitHTTP(t, client, process.admin+"/healthz")
+	waitHTTP(t, client, process.dataURL+"/healthz")
+	return process
 }
 
 func realPoolSpec(address, model, credential string) adminv1.BackendPoolSpec {
@@ -277,49 +305,59 @@ func publishWithSelections(
 func candidateChat(
 	ctx context.Context, client *http.Client, dataURL, model string,
 	stream bool, inputLength, outputLength int,
-) perf.LatencySample {
+) (sample candidateSample) {
 	payload := fmt.Sprintf(
 		`{"model":%q,"stream":%t,"max_tokens":%d,"messages":[{"role":"user","content":%q}]}`,
 		model, stream, outputLength, strings.Repeat("ctx", inputLength),
 	)
 	start := time.Now()
+	defer func() { sample.Total = time.Since(start) }()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		dataURL+"/v1/chat/completions", bytes.NewReader([]byte(payload)))
 	if err != nil {
-		return perf.LatencySample{Err: err}
+		sample.Err = err
+		return sample
 	}
 	request.Host = perfHost
 	request.Header.Set("Authorization", "Bearer "+perfAPIKey)
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
-		return perf.LatencySample{Err: err}
+		sample.Err = err
+		return sample
 	}
 	defer response.Body.Close()
-	first := make([]byte, 1)
-	n, firstErr := response.Body.Read(first)
-	firstByte := time.Duration(0)
-	if n > 0 {
-		firstByte = time.Since(start)
-	}
-	rest, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK {
-		return perf.LatencySample{
-			FirstByte: firstByte, Total: time.Since(start),
-			Err: fmt.Errorf("status=%d body=%s", response.StatusCode, rest),
+		sample.Err = fmt.Errorf("chat status=%d", response.StatusCode)
+		return sample
+	}
+	var first [1]byte
+	if _, err := io.ReadFull(response.Body, first[:]); err != nil {
+		sample.Err = fmt.Errorf("read first response byte: %w", err)
+		return sample
+	}
+	sample.FirstByte = time.Since(start)
+	body := io.MultiReader(bytes.NewReader(first[:]), response.Body)
+	if stream {
+		mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+		if err != nil || mediaType != "text/event-stream" {
+			sample.Err = errors.New("chat stream did not return text/event-stream")
+			return sample
 		}
+		sample.firstToken, sample.Err = candidateStreamTokens(body, start)
+		return sample
 	}
-	if firstErr != nil && firstErr != io.EOF {
-		return perf.LatencySample{FirstByte: firstByte, Total: time.Since(start), Err: firstErr}
+	var completion candidateChatPayload
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(&completion); err != nil {
+		sample.Err = fmt.Errorf("decode chat completion: %w", err)
+	} else if completion.hasError() || len(completion.Choices) == 0 ||
+		!nonNull(completion.Choices[0].Message) {
+		sample.Err = errors.New("chat response did not contain a successful completion")
+	} else if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		sample.Err = errors.New("unexpected data after chat completion")
 	}
-	if firstByte == 0 {
-		firstByte = time.Since(start)
-	}
-	var streamErr error
-	if stream && !strings.Contains(string(rest), "[DONE]") {
-		streamErr = fmt.Errorf("SSE ended without terminal frame")
-	}
-	return perf.LatencySample{FirstByte: firstByte, Total: time.Since(start), Err: streamErr}
+	return sample
 }
 
 func startCountingProxy(t *testing.T, target string) (string, *atomic.Int64) {
@@ -381,32 +419,6 @@ func candidateEnv(t *testing.T, name string) string {
 	return value
 }
 
-func candidateInt(t *testing.T, name string) int {
-	t.Helper()
-	value, err := strconv.Atoi(candidateEnv(t, name))
-	if err != nil || value <= 0 {
-		t.Fatalf("%s must be a positive integer", name)
-	}
-	return value
-}
-
-func candidateInts(t *testing.T, name string, count int) []int {
-	t.Helper()
-	parts := strings.Split(candidateEnv(t, name), ",")
-	if len(parts) != count {
-		t.Fatalf("%s must contain %d comma-separated integers", name, count)
-	}
-	out := make([]int, 0, count)
-	for _, part := range parts {
-		value, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil || value <= 0 {
-			t.Fatalf("%s contains invalid value %q", name, part)
-		}
-		out = append(out, value)
-	}
-	return out
-}
-
 func writeCandidateReport(t *testing.T, report candidateReport) {
 	t.Helper()
 	dir := candidateReportDir(t)
@@ -435,6 +447,9 @@ func writeCandidateReport(t *testing.T, report candidateReport) {
 	fmt.Fprintf(&markdown, "| Upstream versions | %s / %s |\n", report.UpstreamVersionA, report.UpstreamVersionB)
 	fmt.Fprintf(&markdown, "| Model | %s |\n", report.Model)
 	fmt.Fprintf(&markdown, "| Window | %s |\n", report.Window)
+	fmt.Fprintf(&markdown, "| Target arrival rate | %.2f rps |\n", report.Workload.RequestRateRPS)
+	fmt.Fprintf(&markdown, "| Concurrency limit | %d |\n", report.Workload.Concurrency)
+	fmt.Fprintf(&markdown, "| Configured stream share | %.4f |\n", report.Workload.LongStreamShare)
 	fmt.Fprintf(&markdown, "| Requests | %d |\n", report.Requests)
 	fmt.Fprintf(&markdown, "| Throughput | %.2f rps |\n", report.ThroughputRPS)
 	fmt.Fprintf(&markdown, "| First byte P50 | %s |\n", report.FirstByteP50)

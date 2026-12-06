@@ -130,8 +130,8 @@ func newReleaseSubmitter(
 		if len(record.Plan) == 0 {
 			continue
 		}
-		var plan planv1.Plan
-		if err := json.Unmarshal(record.Plan, &plan); err != nil {
+		plan, err := planv1.DecodeJSON(record.Plan)
+		if err != nil {
 			return nil, fmt.Errorf("restore release %q plan: %w", id, err)
 		}
 		submitter.plans[id] = plan
@@ -197,7 +197,11 @@ func (s *releaseSubmitter) planForRelease(id string) (planv1.Plan, bool) {
 		return planv1.Plan{}, false
 	}
 	record, ok := snapshot.Releases[id]
-	if !ok || len(record.Plan) == 0 || json.Unmarshal(record.Plan, &plan) != nil {
+	if !ok || len(record.Plan) == 0 {
+		return planv1.Plan{}, false
+	}
+	plan, err = planv1.DecodeJSON(record.Plan)
+	if err != nil {
 		return planv1.Plan{}, false
 	}
 	s.mu.Lock()
@@ -351,14 +355,6 @@ func newMergedRuntime(
 	if err := runtime.process(ctx, responses); err != nil {
 		return nil, err
 	}
-	if _, ok := runtime.dp.CurrentPlan(); !ok {
-		if committed, exists := coordinator.CommittedActivate(); exists {
-			committed.SessionGeneration = control.Generation
-			if err := runtime.process(ctx, []syncv1.ControlMessage{{Activate: &committed}}); err != nil {
-				return nil, fmt.Errorf("restore merged committed plan: %w", err)
-			}
-		}
-	}
 	return runtime, nil
 }
 
@@ -404,7 +400,7 @@ func (m *mergedRuntime) syncTick(ctx context.Context) error {
 	}
 	if m.revocationPlanPending && !m.dp.RevocationsPending() {
 		m.revocationPlanPending = false
-		if err := m.process(ctx, m.coordinator.CommandsForMember(m.control.InstanceID)); err != nil {
+		if err := m.process(ctx, m.coordinator.CommandsForSession(m.control.InstanceID, m.control.Generation)); err != nil {
 			return err
 		}
 	}

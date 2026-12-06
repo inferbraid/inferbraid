@@ -33,7 +33,7 @@ func TestRevocationBeatsConcurrentReleaseCommitAndSurvivesTakeover(t *testing.T)
 		BaseRevision:      "rev-1",
 		CandidateRevision: "rev-2",
 		PlanDigest:        "sha256:two",
-		Plan:              []byte(`{"revision":"rev-2"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-2"}`),
 		WarmDeadline:      time.Now().Add(time.Hour),
 	}); err != nil {
 		t.Fatal(err)
@@ -129,7 +129,7 @@ func bootstrapReleaseMember(
 		ReleaseID:         "rel-1",
 		CandidateRevision: "rev-1",
 		PlanDigest:        "sha256:one",
-		Plan:              []byte(`{"revision":"rev-1"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-1"}`),
 		WarmDeadline:      time.Now().Add(time.Hour),
 	})
 	if err != nil {

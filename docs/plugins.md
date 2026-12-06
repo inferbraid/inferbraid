@@ -37,6 +37,16 @@ Implement `PluginInfo.Describe`, `PluginInfo.ValidateConfig`, and the declared m
 
 The gateway sends routing metadata, candidates, mount configuration, and call context. It does not send the request body, caller identity, caller token, or upstream credential. Keep secrets out of the config. The gateway revalidates the result and owns the network call to the upstream.
 
+The v1 `RequestMeta` on the wire is an allowlist: operation, route key,
+response mode, required capabilities, input-token estimate, and explicit
+budget. The Go adapter's `RequestMeta.Extensions` stays local; it is not a
+way to add wire fields or trusted caller attributes. Cache and session
+routing hints are planned. Any such hint must have a typed, versioned
+contract, an approved stage and mount permission, and a bounded,
+namespace-scoped value supplied and filtered by the host. A plugin that
+requires an unsupported hint must fail preparation rather than receive raw
+extensions or silently use a weaker policy.
+
 ## 3. Install and mount a version
 
 Run the plugin on an absolute, version-specific socket in a directory controlled by the deployment operator. Add the installation to a trusted JSON catalog, for example `plugins.json`:

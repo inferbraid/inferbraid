@@ -1,20 +1,32 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultDataBaseUrl, tryChatCompletion } from './dataPlane'
 
 describe('data plane helpers', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
   it('prefers VITE_DATA_BASE_URL and strips a trailing slash', () => {
+    vi.stubGlobal('window', {
+      location: { protocol: 'http:', hostname: '192.0.2.10', port: '9090' },
+    })
     expect(defaultDataBaseUrl({ VITE_DATA_BASE_URL: 'http://gateway.example.test:18080/' }))
       .toBe('http://gateway.example.test:18080')
   })
 
-  it('maps admin port 19090 to data port 18080 on the same host', () => {
-    const original = globalThis.window
-    Object.defineProperty(globalThis, 'window', {
-      configurable: true,
-      value: { location: { protocol: 'http:', hostname: '192.0.2.10', port: '19090' } },
+  it.each([
+    ['9090', '8080'],
+    ['19090', '18080'],
+    ['5173', '18080'],
+    ['', '18080'],
+  ])('maps dashboard port %j to data port %s on the same host', (port, dataPort) => {
+    vi.stubGlobal('window', {
+      location: { protocol: 'http:', hostname: '192.0.2.10', port },
     })
-    expect(defaultDataBaseUrl({})).toBe('http://192.0.2.10:18080')
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: original })
+    expect(defaultDataBaseUrl({})).toBe(`http://192.0.2.10:${dataPort}`)
+  })
+
+  it('keeps the loopback fallback without a browser', () => {
+    vi.stubGlobal('window', undefined)
+    expect(defaultDataBaseUrl({})).toBe('http://127.0.0.1:18080')
   })
 
   it('posts a chat completion and reports latency', async () => {

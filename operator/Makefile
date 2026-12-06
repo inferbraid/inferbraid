@@ -4,7 +4,7 @@ VERSION ?= 0.1.0
 ROOT := ..
 ARTIFACT_DIR ?= $(ROOT)/dist/operator
 
-.PHONY: build test-operator vet fmt tidy check image artifacts
+.PHONY: build test-operator vet fmt fmt-check tidy deps-check check image artifacts
 
 build:
 	$(GO) build -trimpath -ldflags "-X main.version=$(VERSION)" -o bin/inferbraid-operator ./cmd/operator
@@ -18,10 +18,20 @@ vet:
 fmt:
 	$(GO) fmt ./...
 
+fmt-check:
+	@files="$$(gofmt -l .)" || exit $$?; \
+	if [ -n "$$files" ]; then \
+		printf 'ERROR: Go files need formatting; run make fmt:\n%s\n' "$$files" >&2; \
+		exit 1; \
+	fi
+
 tidy:
 	$(GO) mod tidy
 
-check: tidy fmt vet test-operator
+deps-check:
+	$(GO) mod tidy -diff
+
+check: deps-check fmt-check vet test-operator
 
 image:
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):v$(VERSION) -f Dockerfile $(ROOT)

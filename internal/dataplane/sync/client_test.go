@@ -68,6 +68,39 @@ func TestPrepareValidatesDigestAndWarmsWithoutCuttingTraffic(t *testing.T) {
 	}
 }
 
+func TestUnsupportedPlanVersionCannotReusePreparedOrAppliedIdentity(t *testing.T) {
+	t.Parallel()
+	var holder planholder.Holder
+	client := newClient(t, &holder, dpsync.WarmupHooks{})
+	session := establishSession(t, client)
+	candidate := validPlan(t, "r1", "binding-1", "plugin-v1")
+	prepare := prepareFor(candidate, "release-1")
+	if reply := session.Prepare(t.Context(), prepare, candidate); reply.Prepared == nil {
+		t.Fatalf("v1 prepare = %+v", reply)
+	}
+	candidate.SchemaVersion = "plan/v2"
+	if reply := session.Prepare(t.Context(), prepare, candidate); reply.Nack == nil || reply.Nack.Reason != "unsupported_plan_version" {
+		t.Fatalf("unsupported repeat reused v1 Prepared: %+v", reply)
+	}
+	holder.Store(candidate)
+	activate := syncv1.Activate{
+		ReleaseID: prepare.ReleaseID, ReleaseGroup: prepare.ReleaseGroup, Revision: prepare.CandidateRevision,
+		PlanDigest: prepare.PlanDigest, SessionGeneration: prepare.SessionGeneration,
+	}
+	if replies := session.Activate(activate); len(replies) != 1 || replies[0].Nack == nil || replies[0].Nack.Reason != "unsupported_plan_version" {
+		t.Fatalf("unsupported local plan reused v1 Applied identity: %+v", replies)
+	}
+	if request := session.RequestAdmissionIfNeeded(); request != nil {
+		t.Fatalf("unsupported local plan requested admission: %+v", request)
+	}
+	if err := session.GrantAdmission(syncv1.AdmissionGranted{
+		AdmissionGeneration: "admission-1", Revision: candidate.Revision, PlanDigest: candidate.Digest,
+		SessionGeneration: prepare.SessionGeneration,
+	}); !errors.Is(err, dpsync.ErrPlanMismatch) || client.IsAdmitted() {
+		t.Fatalf("unsupported local plan accepted admission: %v", err)
+	}
+}
+
 func TestNewInstanceRequiresMatchingAdmissionBeforePinning(t *testing.T) {
 	t.Parallel()
 	client := newClient(t, nil, dpsync.WarmupHooks{})

@@ -35,7 +35,7 @@ func TestCandidateAndCommittedStateRecoverAfterReopen(t *testing.T) {
 		BaseRevision:      "rev-1",
 		CandidateRevision: "rev-2",
 		PlanDigest:        "sha256:two",
-		Plan:              []byte(`{"revision":"rev-2"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-2"}`),
 		WarmDeadline:      deadline,
 	}
 	record, err := c.BeginRelease(ctx, req)
@@ -87,7 +87,7 @@ func TestEmptyGroupCommitsAndAdmissionRetryIsStable(t *testing.T) {
 		ReleaseID:         "rel-1",
 		CandidateRevision: "rev-1",
 		PlanDigest:        "sha256:one",
-		Plan:              []byte(`{"revision":"rev-1"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-1"}`),
 		WarmDeadline:      time.Now().Add(time.Minute),
 	})
 	if err != nil {
@@ -153,7 +153,7 @@ func TestSessionReplacementRequiresFreshPreparedACK(t *testing.T) {
 		BaseRevision:      "rev-1",
 		CandidateRevision: "rev-2",
 		PlanDigest:        "sha256:two",
-		Plan:              []byte(`{"revision":"rev-2"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-2"}`),
 		WarmDeadline:      time.Now().Add(time.Minute),
 	})
 	if err != nil {
@@ -266,7 +266,7 @@ func TestNACKExpiryAndRevocationDoNotMoveDesiredRevision(t *testing.T) {
 				BaseRevision:      "rev-1",
 				CandidateRevision: "rev-2",
 				PlanDigest:        "sha256:two",
-				Plan:              []byte(`{"revision":"rev-2"}`),
+				Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-2"}`),
 				WarmDeadline:      deadline,
 			})
 			if err != nil {
@@ -307,7 +307,7 @@ func TestSameReleaseIDIsIdempotentButDifferentContentConflicts(t *testing.T) {
 		ReleaseID:         "rel-1",
 		CandidateRevision: "rev-1",
 		PlanDigest:        "sha256:one",
-		Plan:              []byte(`{"revision":"rev-1"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-1"}`),
 		WarmDeadline:      time.Now().Add(time.Minute).Round(0),
 	}
 	first, err := c.BeginRelease(ctx, req)
@@ -367,7 +367,7 @@ func TestConcurrentAdmissionAndCommitCannotBypassWarmingGate(t *testing.T) {
 		BaseRevision:      "rev-1",
 		CandidateRevision: "rev-2",
 		PlanDigest:        "sha256:two",
-		Plan:              []byte(`{"revision":"rev-2"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-2"}`),
 		WarmDeadline:      time.Now().Add(time.Minute),
 	})
 	if err != nil {
@@ -436,7 +436,7 @@ func TestAbnormalLossFailsCandidateAndUnknownBlocksNextWarm(t *testing.T) {
 		BaseRevision:      "rev-1",
 		CandidateRevision: "rev-2",
 		PlanDigest:        "sha256:two",
-		Plan:              []byte(`{"revision":"rev-2"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-2"}`),
 		WarmDeadline:      time.Now().Add(time.Minute),
 	})
 	if err != nil {
@@ -456,7 +456,7 @@ func TestAbnormalLossFailsCandidateAndUnknownBlocksNextWarm(t *testing.T) {
 		BaseRevision:      "rev-1",
 		CandidateRevision: "rev-3",
 		PlanDigest:        "sha256:three",
-		Plan:              []byte(`{"revision":"rev-3"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-3"}`),
 		WarmDeadline:      time.Now().Add(time.Minute),
 	})
 	if err == nil {
@@ -488,7 +488,7 @@ func TestOldPlanDrainsOnlyAfterLastReference(t *testing.T) {
 		BaseRevision:      "rev-1",
 		CandidateRevision: "rev-2",
 		PlanDigest:        "sha256:two",
-		Plan:              []byte(`{"revision":"rev-2"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-2"}`),
 		WarmDeadline:      time.Now().Add(time.Minute),
 	})
 	if err != nil {
@@ -548,7 +548,7 @@ func TestExpireWarmingAllRejectsLateAcknowledgement(t *testing.T) {
 		BaseRevision:      "rev-1",
 		CandidateRevision: "rev-2",
 		PlanDigest:        "sha256:two",
-		Plan:              []byte(`{"revision":"rev-2"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-2"}`),
 		WarmDeadline:      deadline,
 	})
 	if err != nil {
@@ -591,7 +591,7 @@ func bootstrapMember(t *testing.T, ctx context.Context, c *release.Coordinator) 
 		ReleaseID:         "rel-1",
 		CandidateRevision: "rev-1",
 		PlanDigest:        "sha256:one",
-		Plan:              []byte(`{"revision":"rev-1"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-1"}`),
 		WarmDeadline:      time.Now().Add(time.Hour),
 	})
 	if err != nil {

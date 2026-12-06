@@ -663,8 +663,8 @@ func (d *splitDataPlane) acceptShards(shards []planShard) error {
 		if "sha256:"+hex.EncodeToString(sum[:]) != assembly.digest {
 			return fmt.Errorf("plan snapshot shard digest mismatch")
 		}
-		var plan planv1.Plan
-		if err := json.Unmarshal(payload, &plan); err != nil {
+		plan, err := planv1.DecodeJSON(payload)
+		if err != nil {
 			return fmt.Errorf("decode plan snapshot: %w", err)
 		}
 		computed, err := plan.ComputeDigest()

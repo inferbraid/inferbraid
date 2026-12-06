@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -152,14 +153,29 @@ func (h *Hub) Drain(s *Session) []syncv1.ControlMessage {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	out := s.pending
 	if s.revocationPush != nil {
 		out = append(out, syncv1.ControlMessage{Snapshot: s.revocationPush})
 		s.revocationPush = nil
 	}
 	s.pending = nil
-	return out
+	s.mu.Unlock()
+	if !slices.ContainsFunc(out, planCommand) {
+		return out
+	}
+	// Dispatch can race a replacement Hello or a failed/superseded release.
+	// Recheck queued plan commands against this exact current session.
+	current := h.Coordinator(s.ReleaseGroup).CommandsForSession(s.InstanceID, s.Generation)
+	return slices.DeleteFunc(out, func(message syncv1.ControlMessage) bool {
+		return planCommand(message) && !slices.ContainsFunc(current, func(allowed syncv1.ControlMessage) bool {
+			return (message.Prepare != nil && allowed.Prepare != nil && *message.Prepare == *allowed.Prepare) ||
+				(message.Activate != nil && allowed.Activate != nil && *message.Activate == *allowed.Activate)
+		})
+	})
+}
+
+func planCommand(message syncv1.ControlMessage) bool {
+	return message.Prepare != nil || message.Activate != nil
 }
 
 // Disconnect records abnormal loss for the current session.
@@ -207,12 +223,18 @@ func (h *Hub) Handle(ctx context.Context, s *Session, msg syncv1.ControlMessage)
 			s.Generation = ack.SessionGeneration
 			h.setCurrentSession(s)
 			out = append(out, syncv1.ControlMessage{HelloAck: &ack})
-			out = append(out, c.CommandsForMember(s.InstanceID)...)
+			out = append(out, c.CommandsForSession(s.InstanceID, s.Generation)...)
 			if snapshot, err := h.RevocationSnapshot(ctx, s.ReleaseGroup, s.Generation); err == nil {
 				out = append(out, snapshot)
 			}
 		}
 	case msg.Prepared != nil:
+		if !s.matchesGeneration(msg.Prepared.SessionGeneration) {
+			out = append(out, syncv1.ControlMessage{Nack: &syncv1.Nack{
+				ReleaseID: msg.Prepared.ReleaseID, Stage: "prepare", Reason: "stale_session",
+			}})
+			break
+		}
 		nack, err := c.HandlePrepared(ctx, s.InstanceID, *msg.Prepared)
 		if err != nil {
 			return nil, err

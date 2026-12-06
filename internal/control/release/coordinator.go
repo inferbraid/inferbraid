@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -56,6 +57,7 @@ type MemberRecord struct {
 	AdmissionRevision   string      `json:"admissionRevision"`
 	State               MemberState `json:"state"`
 	SelectedSyncVersion string      `json:"selectedSyncVersion"`
+	PlanVersions        []string    `json:"planVersions,omitempty"`
 }
 
 // ReleaseRequest contains immutable candidate identity and warm constraints.
@@ -107,6 +109,9 @@ type ReleaseRecord struct { //nolint:revive // Preserve the established exported
 	PreparedACKs        map[string]syncv1.Prepared `json:"preparedAcks"`
 	History             []StatusEvent              `json:"history"`
 	CommittedAt         *time.Time                 `json:"committedAt,omitempty"`
+
+	// Derived from the immutable Plan bytes; never separately persisted.
+	planVersion string
 }
 
 // CommitRecord is an immutable audit record for a desired-pointer advance.
@@ -165,6 +170,7 @@ type Coordinator struct {
 	ReleaseGroup          string
 	Store                 store.Store
 	SupportedSyncVersions []string
+	supportedPlanVersions []string
 
 	mu         sync.Mutex
 	state      *groupState
@@ -184,6 +190,7 @@ func OpenCoordinator(ctx context.Context, group string, st store.Store, supporte
 		ReleaseGroup:          group,
 		Store:                 st,
 		SupportedSyncVersions: append([]string(nil), supportedSync...),
+		supportedPlanVersions: []string{planv1.SchemaVersion},
 		state:                 newGroupState(group),
 	}
 	if st == nil {
@@ -218,6 +225,7 @@ func NewCoordinator(group string, st store.Store, supportedSync []string) *Coord
 		ReleaseGroup:          group,
 		Store:                 st,
 		SupportedSyncVersions: append([]string(nil), supportedSync...),
+		supportedPlanVersions: []string{planv1.SchemaVersion},
 		state:                 newGroupState(group),
 		loadErr:               err,
 	}
@@ -248,7 +256,9 @@ func (c *Coordinator) Snapshot() Snapshot {
 		out.Error = c.loadErr.Error()
 	}
 	for id, member := range c.state.Members {
-		out.Members[id] = *member
+		cloned := *member
+		cloned.PlanVersions = slices.Clone(member.PlanVersions)
+		out.Members[id] = cloned
 	}
 	for id, record := range c.state.Releases {
 		out.Releases[id] = cloneReleaseRecord(record)
@@ -270,7 +280,12 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 	if err := validateReleaseRequest(c.ReleaseGroup, req); err != nil {
 		return ReleaseRecord{}, err
 	}
-	checkedWatermark, checkErr := c.checkCandidateRevocations(ctx, req.Plan)
+	planVersion, planVersionErr := readPlanVersion(req.Plan)
+	var checkedWatermark *uint64
+	var checkErr error
+	if planVersionErr == nil && c.supportsPlanVersion(planVersion) {
+		checkedWatermark, checkErr = c.checkCandidateRevocations(ctx, req.Plan)
+	}
 	var result ReleaseRecord
 	var dispatchIDs []string
 	err := c.mutate(ctx, func(state *groupState, tx store.Txn) error {
@@ -280,6 +295,12 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 			}
 			result = cloneReleaseRecord(existing)
 			return nil
+		}
+		if planVersionErr != nil {
+			return planVersionErr
+		}
+		if !c.supportsPlanVersion(planVersion) {
+			return fmt.Errorf("release: control plane does not support plan schema %q", planVersion)
 		}
 		if checkErr != nil {
 			return checkErr
@@ -301,14 +322,6 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 		if req.BaseRevision != state.DesiredRevision {
 			return store.ErrConflict
 		}
-		if req.FenceBindings != nil {
-			if err := req.FenceBindings(ctx, tx); err != nil {
-				return err
-			}
-		}
-		if err := putImmutablePlan(ctx, tx, c.ReleaseGroup, req); err != nil {
-			return err
-		}
 		now := time.Now().UTC()
 		record := &ReleaseRecord{
 			ReleaseID:           req.ReleaseID,
@@ -319,6 +332,7 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 			CandidateRevision:   req.CandidateRevision,
 			PlanDigest:          req.PlanDigest,
 			Plan:                append([]byte(nil), req.Plan...),
+			planVersion:         planVersion,
 			WarmDeadline:        req.WarmDeadline,
 			RevocationWatermark: req.RevocationWatermark,
 			Status:              StatusWarming,
@@ -330,9 +344,14 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 				{Status: StatusWarming, At: now},
 			},
 		}
-		for id, member := range state.Members {
+		dispatchIDs = currentMemberIDs(state)
+		for _, id := range dispatchIDs {
+			member := state.Members[id]
 			if member.State != MemberReady || member.AdmissionGeneration == "" {
 				continue
+			}
+			if !c.canUsePlan(member, record) {
+				return fmt.Errorf("release: admitted member %q does not support plan schema %q", id, planVersion)
 			}
 			record.Gate[id] = GateMember{
 				InstanceID:          id,
@@ -340,14 +359,20 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 				AdmissionGeneration: member.AdmissionGeneration,
 			}
 		}
-		dispatchIDs = currentMemberIDs(state)
+		if req.FenceBindings != nil {
+			if err := req.FenceBindings(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if err := putImmutablePlan(ctx, tx, c.ReleaseGroup, req); err != nil {
+			return err
+		}
 		state.Releases[req.ReleaseID] = record
 		state.WarmingReleaseID = req.ReleaseID
 		if len(record.Gate) == 0 {
-			if err := commitLocked(state, record, now); err != nil {
+			if err := c.commitLocked(state, record, now); err != nil {
 				return err
 			}
-			dispatchIDs = currentMemberIDs(state)
 		}
 		result = cloneReleaseRecord(record)
 		return nil
@@ -410,6 +435,10 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 	if selected == "" {
 		return syncv1.HelloAck{}, &syncv1.Nack{Stage: "hello", Reason: "no_common_sync_version"}, nil
 	}
+	planVersions := normalizePlanVersions(h.PlanVersions)
+	if !slices.ContainsFunc(planVersions, c.supportsPlanVersion) {
+		return syncv1.HelloAck{}, &syncv1.Nack{Stage: "hello", Reason: "no_common_plan_version"}, nil
+	}
 	var ack syncv1.HelloAck
 	err := c.mutate(ctx, func(state *groupState, _ store.Txn) error {
 		state.NextSessionGen++
@@ -421,8 +450,12 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 		}
 		member.SessionGeneration = session
 		member.SelectedSyncVersion = selected
+		member.PlanVersions = planVersions
 		member.AwaitingApply = h.AppliedRevision == "" ||
 			h.AppliedRevision != member.AppliedRevision || member.AppliedPlanDigest == ""
+		if state.DesiredRevision != "" && !c.canUsePlan(member, state.Releases[state.DesiredReleaseID]) {
+			member.AwaitingApply = true
+		}
 		if member.State == MemberUnknown &&
 			member.AdmissionGeneration != "" &&
 			!member.AwaitingApply && member.AppliedRevision == state.DesiredRevision &&
@@ -432,9 +465,15 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 		if warming := state.Releases[state.WarmingReleaseID]; warming != nil {
 			delete(warming.PreparedACKs, h.InstanceID)
 			if gate, ok := warming.Gate[h.InstanceID]; ok {
-				gate.SessionGeneration = session
-				gate.AdmissionGeneration = member.AdmissionGeneration
-				warming.Gate[h.InstanceID] = gate
+				if !c.canUsePlan(member, warming) {
+					// A replacement is not isolation. Keep the existing
+					// admission and fail the release, not the member.
+					failReleaseLocked(state, warming, unsupportedPlanVersion, time.Now().UTC())
+				} else {
+					gate.SessionGeneration = session
+					gate.AdmissionGeneration = member.AdmissionGeneration
+					warming.Gate[h.InstanceID] = gate
+				}
 			}
 		}
 		ack = syncv1.HelloAck{
@@ -452,28 +491,40 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 func (c *Coordinator) CommandsForMember(instanceID string) []syncv1.ControlMessage {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.commandsForMemberLocked(c.state.Members[instanceID])
+}
+
+// CommandsForSession binds delivery to the same current generation that
+// advertised the command's supported plan schema.
+func (c *Coordinator) CommandsForSession(instanceID, generation string) []syncv1.ControlMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	member := c.state.Members[instanceID]
+	if member == nil || generation == "" || member.SessionGeneration != generation {
+		return nil
+	}
+	return c.commandsForMemberLocked(member)
+}
+
+func (c *Coordinator) commandsForMemberLocked(member *MemberRecord) []syncv1.ControlMessage {
 	if member == nil || member.State == MemberDraining {
 		return nil
 	}
 	var messages []syncv1.ControlMessage
-	if warming := c.state.Releases[c.state.WarmingReleaseID]; warming != nil {
-		admissionGeneration := member.AdmissionGeneration
-		sessionGeneration := member.SessionGeneration
-		if gate, ok := warming.Gate[instanceID]; ok {
-			admissionGeneration = gate.AdmissionGeneration
-			sessionGeneration = gate.SessionGeneration
+	if warming := c.state.Releases[c.state.WarmingReleaseID]; c.canUsePlan(member, warming) {
+		gate, required := warming.Gate[member.InstanceID]
+		if !required || (gate.SessionGeneration == member.SessionGeneration && gate.AdmissionGeneration == member.AdmissionGeneration) {
+			messages = append(messages, syncv1.ControlMessage{Prepare: &syncv1.Prepare{
+				ReleaseID:           warming.ReleaseID,
+				ReleaseGroup:        c.ReleaseGroup,
+				CandidateRevision:   warming.CandidateRevision,
+				PlanDigest:          warming.PlanDigest,
+				AdmissionGeneration: member.AdmissionGeneration,
+				SessionGeneration:   member.SessionGeneration,
+			}})
 		}
-		messages = append(messages, syncv1.ControlMessage{Prepare: &syncv1.Prepare{
-			ReleaseID:           warming.ReleaseID,
-			ReleaseGroup:        c.ReleaseGroup,
-			CandidateRevision:   warming.CandidateRevision,
-			PlanDigest:          warming.PlanDigest,
-			AdmissionGeneration: admissionGeneration,
-			SessionGeneration:   sessionGeneration,
-		}})
 	}
-	if c.state.DesiredRevision != "" &&
+	if c.state.DesiredRevision != "" && c.canUsePlan(member, c.state.Releases[c.state.DesiredReleaseID]) &&
 		(member.AwaitingApply || member.AppliedRevision != c.state.DesiredRevision ||
 			member.AppliedPlanDigest != c.state.DesiredPlanDigest) {
 		messages = append(messages, syncv1.ControlMessage{Activate: &syncv1.Activate{
@@ -520,6 +571,10 @@ func (c *Coordinator) HandlePrepared(ctx context.Context, instanceID string, pre
 			nack = prepareNack(prepared.ReleaseID, "plan_digest_mismatch")
 			return nil
 		}
+		if !c.canUsePlan(member, record) {
+			nack = prepareNack(prepared.ReleaseID, unsupportedPlanVersion)
+			return nil
+		}
 		gate, ok := record.Gate[instanceID]
 		if !ok {
 			if prepared.AdmissionGeneration != member.AdmissionGeneration {
@@ -553,7 +608,7 @@ func (c *Coordinator) HandlePrepared(ctx context.Context, instanceID string, pre
 		if !allGatePreparedLocked(state, record) {
 			return nil
 		}
-		if err := commitLocked(state, record, now); err != nil {
+		if err := c.commitLocked(state, record, now); err != nil {
 			nack = &syncv1.Nack{ReleaseID: prepared.ReleaseID, Stage: "commit", Reason: commitReason(err)}
 			return nil
 		}
@@ -688,6 +743,7 @@ func (c *Coordinator) AdvanceRevocationWatermark(ctx context.Context, watermark 
 }
 
 // CommittedActivate returns the group-level committed view for compatibility.
+// It is not a delivery command; use CommandsForSession to address a DP.
 func (c *Coordinator) CommittedActivate() (syncv1.Activate, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -721,6 +777,10 @@ func (c *Coordinator) HandleAppliedForSession(ctx context.Context, instanceID st
 		}
 		if applied.PlanDigest != state.DesiredPlanDigest {
 			nack = &syncv1.Nack{Stage: "applied", Reason: "plan_digest_mismatch"}
+			return nil
+		}
+		if !c.canUsePlan(member, state.Releases[state.DesiredReleaseID]) {
+			nack = &syncv1.Nack{Stage: "applied", Reason: unsupportedPlanVersion}
 			return nil
 		}
 		member.AppliedRevision = applied.Revision
@@ -784,6 +844,10 @@ func (c *Coordinator) HandleGuardedAdmission(
 		}
 		if request.Revision != state.DesiredRevision || request.PlanDigest != state.DesiredPlanDigest {
 			nack = &syncv1.Nack{Stage: "admission", Reason: "plan_mismatch"}
+			return nil
+		}
+		if !c.canUsePlan(member, state.Releases[state.DesiredReleaseID]) {
+			nack = &syncv1.Nack{Stage: "admission", Reason: unsupportedPlanVersion}
 			return nil
 		}
 		if member.AwaitingApply || member.AppliedRevision != request.Revision || member.AppliedPlanDigest != request.PlanDigest {
@@ -965,7 +1029,7 @@ func (c *Coordinator) dispatch(instanceIDs []string) {
 	}
 }
 
-func commitLocked(state *groupState, record *ReleaseRecord, now time.Time) error {
+func (c *Coordinator) commitLocked(state *groupState, record *ReleaseRecord, now time.Time) error {
 	if state.WarmingReleaseID != record.ReleaseID || record.Status != StatusWarming {
 		return fmt.Errorf("candidate_not_warming")
 	}
@@ -980,6 +1044,10 @@ func commitLocked(state *groupState, record *ReleaseRecord, now time.Time) error
 		failReleaseLocked(state, record, "revocation_changed", now)
 		return fmt.Errorf("revocation_changed")
 	}
+	if !c.supportsPlanVersion(record.planVersion) {
+		failReleaseLocked(state, record, unsupportedPlanVersion, now)
+		return errors.New(unsupportedPlanVersion)
+	}
 	for id, gate := range record.Gate {
 		member := state.Members[id]
 		if member == nil || member.State != MemberReady {
@@ -990,6 +1058,10 @@ func commitLocked(state *groupState, record *ReleaseRecord, now time.Time) error
 		}
 		if member.AdmissionGeneration != gate.AdmissionGeneration {
 			return fmt.Errorf("stale_admission")
+		}
+		if !c.canUsePlan(member, record) {
+			failReleaseLocked(state, record, unsupportedPlanVersion, now)
+			return errors.New(unsupportedPlanVersion)
 		}
 		ack, ok := record.PreparedACKs[id]
 		if !ok ||
@@ -1239,12 +1311,24 @@ func decodeGroupState(group string, payload []byte) (*groupState, error) {
 	if state.PlanReferences == nil {
 		state.PlanReferences = make(map[string]map[string]bool)
 	}
+	for _, member := range state.Members {
+		if member.PlanVersions == nil {
+			member.PlanVersions = normalizePlanVersions(nil)
+		}
+	}
 	for _, record := range state.Releases {
 		if record.Gate == nil {
 			record.Gate = make(map[string]GateMember)
 		}
 		if record.PreparedACKs == nil {
 			record.PreparedACKs = make(map[string]syncv1.Prepared)
+		}
+	}
+	for _, id := range []string{state.WarmingReleaseID, state.DesiredReleaseID} {
+		if record := state.Releases[id]; record != nil {
+			// Old or corrupt payloads without a recognized schema are
+			// not dispatchable, but do not prevent loading the group.
+			record.planVersion, _ = readPlanVersion(record.Plan)
 		}
 	}
 	return state, nil

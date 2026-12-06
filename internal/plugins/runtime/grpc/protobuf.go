@@ -153,6 +153,8 @@ func (i *protobufInstance) callContext(ctx context.Context) *pluginv1.CallContex
 }
 
 func protobufMeta(m meta.RequestMeta) *pluginv1.RequestMeta {
+	// This v1 projection is an allowlist, not a serialization of RequestMeta.
+	// Adapter-local Extensions must not cross the external plugin boundary.
 	return &pluginv1.RequestMeta{
 		OperationId: m.OperationID, RouteKey: m.RouteKey, ResponseMode: m.ResponseMode,
 		RequiredCapabilities: m.RequiredCaps, EstimatedInputTokens: m.EstimatedIn, ExplicitBudget: m.ExplicitBudget,

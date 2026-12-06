@@ -14,6 +14,14 @@ group. The first request sends `hello` without a `connectionId`; the response
 supplies the connection ID for subsequent exchanges. `messages` holds logical
 one-body values defined in [`messages.go`](messages.go).
 
+`Hello.planVersions` advertises the supported execution-plan schemas for the
+new session. An omitted or empty list denotes legacy `plan/v1`. A nonempty
+list with no version the CP supports yields a `hello` NACK with
+`no_common_plan_version`; the returned connection ID does not establish a
+usable session. `HelloAck.selectedSyncVersion` selects the sync protocol,
+not the plan format. See the [plan version rules](../../plan/v1/README.md)
+for release compatibility and upgrade order.
+
 `planShards`, `callerKeys`, and `callerKeyAuthority` are **siblings of** `messages`, not
 `ControlMessage` variants. Plan shard payloads are base64-encoded byte slices of
 the compiled [plan JSON](../../plan/v1/plan.schema.json). A shard's `digest`

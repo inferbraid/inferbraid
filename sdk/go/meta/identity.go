@@ -20,5 +20,7 @@ type RequestMeta struct {
 	RequiredCaps   []string         `json:"requiredCapabilities,omitempty"`
 	EstimatedIn    *int64           `json:"estimatedInputTokens,omitempty"`
 	ExplicitBudget map[string]int64 `json:"explicitBudget,omitempty"`
-	Extensions     map[string]any   `json:"extensions,omitempty"`
+	// Extensions is local adapter metadata. It is not a trusted attribute
+	// source or part of the external routing plugin wire contract.
+	Extensions map[string]any `json:"extensions,omitempty"`
 }

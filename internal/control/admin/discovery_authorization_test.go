@@ -171,7 +171,7 @@ func TestDiscoveryWriterPrincipalAndDraftScope(t *testing.T) {
 	// A stored active plan from before partition-scoping metadata was
 	// introduced still constrains access, even if the draft shows an
 	// otherwise authorized group.
-	candidate := planv1.Plan{ReleaseGroup: "green", Pools: []planv1.BackendPool{{
+	candidate := planv1.Plan{SchemaVersion: planv1.SchemaVersion, ReleaseGroup: "green", Pools: []planv1.BackendPool{{
 		Namespace: key.Namespace, UID: key.PoolUID, DiscoveryBindingID: key.BindingID,
 	}}}
 	plan, err := json.Marshal(candidate)

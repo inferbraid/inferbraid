@@ -46,3 +46,22 @@ one relying on client IP stickiness, is not that guarantee. For example, give
 CPs stable individual endpoints and configure DPs with explicit CP URLs. If a
 selected CP is lost, the DP must open a new session on its next endpoint.
 Preserve the documented drain/isolation requirements during rolling upgrades.
+
+## Before a production rollout
+
+- Keep Admin, control sync, and metrics on the management network. Terminate
+  caller TLS at a trusted ingress and block direct access to plaintext
+  listeners. If you proxy the Dashboard, overwrite `X-Forwarded-Proto` there.
+  Use `--production` and do not enable development bypasses.
+- Back up the Store and its wrapping key together. Validate restore, rollback,
+  and draining on the chosen topology. The local PostgreSQL recovery probe
+  measures withdrawal Store reopen, not infrastructure failover or restore.
+- Run matching Core versions before serving CallerKey traffic with ordered
+  synchronization. Do not mix old CallerKey writers with new controllers.
+  Before upgrading, ensure each committed external pool has exactly one HTTPS
+  endpoint. See the [plan compatibility rules](../../api/plan/v1/README.md).
+- Run [`production-gate-v1`](../../scripts/verify-production-candidate.sh)
+  with the checked candidate, real model backends, HTTP/2 ingress, and
+  [workload and recovery thresholds](../../tests/perf/README.md#production-candidate-workload)
+  for the target topology. Record the results before declaring production
+  readiness; mock-backed CI and published artifacts do not establish it.

@@ -416,6 +416,9 @@ func (s *Session) prepare(ctx context.Context, command syncv1.Prepare, candidate
 	if reason == "" && !c.revocationsReadyLocked() {
 		reason = "revocations_refresh_pending"
 	}
+	if reason == "" && !c.supportsPlanVersion(candidate.SchemaVersion) {
+		reason = "unsupported_plan_version"
+	}
 	if reason != "" {
 		c.mu.Unlock()
 		return nack(command.ReleaseID, "prepare", reason)
@@ -516,6 +519,10 @@ func (s *Session) Activate(command syncv1.Activate) []syncv1.ControlMessage {
 	}
 	current, hasCurrent := c.holder.Load()
 	if hasCurrent && current.Revision == command.Revision && current.Digest == command.PlanDigest {
+		if !c.supportsPlanVersion(current.SchemaVersion) {
+			c.mu.Unlock()
+			return []syncv1.ControlMessage{nack(command.ReleaseID, "activate", "unsupported_plan_version")}
+		}
 		output := c.appliedMessagesLocked(command)
 		c.mu.Unlock()
 		return output
@@ -577,6 +584,7 @@ func (s *Session) GrantAdmission(grant syncv1.AdmissionGranted) error {
 	}
 	current, ok := c.holder.Load()
 	if !ok ||
+		!c.supportsPlanVersion(current.SchemaVersion) ||
 		grant.AdmissionGeneration == "" ||
 		grant.Revision != current.Revision ||
 		grant.PlanDigest != current.Digest {
@@ -654,7 +662,7 @@ func (s *Session) RequestAdmissionIfNeeded() *syncv1.RequestAdmission {
 		return nil
 	}
 	current, ok := c.holder.Load()
-	if !ok {
+	if !ok || !c.supportsPlanVersion(current.SchemaVersion) {
 		return nil
 	}
 	return &syncv1.RequestAdmission{
@@ -778,9 +786,6 @@ func (c *Client) validatePlan(
 	candidate planv1.Plan,
 ) (validated planv1.Plan, reason string) {
 	candidate = plan.Clone(candidate)
-	if candidate.SchemaVersion == "" || !contains(c.planVersions, candidate.SchemaVersion) {
-		return planv1.Plan{}, "unsupported_plan_version"
-	}
 	if candidate.ReleaseGroup == "" ||
 		candidate.ReleaseGroup != command.ReleaseGroup ||
 		candidate.Revision == "" ||
@@ -800,6 +805,10 @@ func (c *Client) validatePlan(
 		}
 	}
 	return candidate, ""
+}
+
+func (c *Client) supportsPlanVersion(version string) bool {
+	return version != "" && contains(c.planVersions, version)
 }
 
 func (c *Client) validateCommandLocked(sessionID uint64, group, generation string) string {

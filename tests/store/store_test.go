@@ -309,7 +309,7 @@ func runStoreSuite(t *testing.T, factory storeFactory) {
 			BaseRevision:      "rev-1",
 			CandidateRevision: "rev-2",
 			PlanDigest:        "sha256:two",
-			Plan:              []byte(`{"revision":"rev-2"}`),
+			Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-2"}`),
 			WarmDeadline:      deadline,
 		}
 		if _, err := first.BeginRelease(ctx, request); err != nil {
@@ -377,7 +377,7 @@ func bootstrapMember(ctx context.Context, t *testing.T, coordinator *release.Coo
 		ReleaseID:         "rel-1",
 		CandidateRevision: "rev-1",
 		PlanDigest:        "sha256:one",
-		Plan:              []byte(`{"revision":"rev-1"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-1"}`),
 		WarmDeadline:      time.Now().UTC().Add(time.Hour),
 	})
 	if err != nil {

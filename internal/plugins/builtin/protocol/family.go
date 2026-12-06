@@ -32,12 +32,10 @@ func ValidateFamilyCombo(combo FamilyCombo) error {
 	if combo.Direction == "" {
 		return fmt.Errorf("direction is required")
 	}
-	if !slices.Contains(combo.EntryOp.Directions, combo.Direction) &&
-		!slices.Contains(combo.EntryOp.Directions, DirectionSameProtocol) {
+	if !slices.Contains(combo.EntryOp.Directions, combo.Direction) {
 		return fmt.Errorf("entry operation %s does not support direction %s", combo.EntryOp.ID, combo.Direction)
 	}
-	if !slices.Contains(combo.UpstreamOp.Directions, combo.Direction) &&
-		!slices.Contains(combo.UpstreamOp.Directions, DirectionSameProtocol) {
+	if !slices.Contains(combo.UpstreamOp.Directions, combo.Direction) {
 		return fmt.Errorf("upstream operation %s does not support direction %s", combo.UpstreamOp.ID, combo.Direction)
 	}
 	for _, feature := range combo.Features {

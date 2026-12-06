@@ -376,18 +376,23 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if nack != nil {
-			output = append(output, syncv1.ControlMessage{Nack: nack})
-		} else {
-			session.generation = ack.SessionGeneration
-			if err := c.bindings.BindSession(identity, ack.SessionGeneration); err != nil {
-				writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session_bind_failed"})
-				return
-			}
-			if c.revocations != nil {
-				c.revocations.BindSession(c.group, session.instanceID, ack.SessionGeneration)
-			}
-			output = append(output, syncv1.ControlMessage{HelloAck: &ack})
+			c.mu.Lock()
+			delete(c.sessions, session.connectionID)
+			c.mu.Unlock()
+			writeAppJSON(w, http.StatusOK, controlExchangeResponse{
+				ConnectionID: session.connectionID, Messages: []syncv1.ControlMessage{{Nack: nack}},
+			})
+			return
 		}
+		session.generation = ack.SessionGeneration
+		if err := c.bindings.BindSession(identity, ack.SessionGeneration); err != nil {
+			writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session_bind_failed"})
+			return
+		}
+		if c.revocations != nil {
+			c.revocations.BindSession(c.group, session.instanceID, ack.SessionGeneration)
+		}
+		output = append(output, syncv1.ControlMessage{HelloAck: &ack})
 	} else {
 		if member, exists := coordinator.Snapshot().Members[session.instanceID]; exists &&
 			member.SessionGeneration != session.generation {
@@ -423,9 +428,7 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 	if drain != nil {
 		output = append(output, syncv1.ControlMessage{Drain: drain})
 	}
-	if member, ok := snapshot.Members[session.instanceID]; ok && member.SessionGeneration == session.generation {
-		output = append(output, coordinator.CommandsForMember(session.instanceID)...)
-	}
+	output = append(output, coordinator.CommandsForSession(session.instanceID, session.generation)...)
 	output, err = c.appendRevocationUpdates(r.Context(), session, snapshot.RevocationWatermark, output)
 	if err != nil {
 		writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "revocations_unavailable"})
@@ -438,14 +441,13 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 		)...)
 	}
 	output = prioritizeControlMessages(output)
-	c.queueCommandPlans(session, snapshot, output)
 	member, sessionKnown := snapshot.Members[session.instanceID]
 	sessionBound := sessionKnown && session.generation != "" && member.SessionGeneration == session.generation
 	callerKeyProof, callerKeySnap := c.callerKeyUpdate(r.Context(), request, sessionBound)
 	response := controlExchangeResponse{
 		ConnectionID:       session.connectionID,
 		Messages:           output,
-		PlanShards:         c.popPlanShard(session),
+		PlanShards:         c.nextCommandPlanShard(session, snapshot, output),
 		CallerKeys:         callerKeySnap,
 		CallerKeyAuthority: callerKeyProof,
 	}
@@ -578,6 +580,11 @@ func (c *controlPlaneRuntime) handleInbound(
 	var err error
 	switch {
 	case message.Prepared != nil:
+		if message.Prepared.SessionGeneration != session.generation {
+			return []syncv1.ControlMessage{{Nack: &syncv1.Nack{
+				ReleaseID: message.Prepared.ReleaseID, Stage: "prepare", Reason: "stale_session",
+			}}}, nil
+		}
 		nack, err = coordinator.HandlePrepared(ctx, session.instanceID, *message.Prepared)
 	case message.Nack != nil:
 		if message.Nack.Reason == "stale_session" {
@@ -590,6 +597,9 @@ func (c *controlPlaneRuntime) handleInbound(
 			ctx, session.instanceID, session.generation, *message.Nack,
 		)
 	case message.Applied != nil:
+		if message.Applied.SessionGeneration != session.generation {
+			return []syncv1.ControlMessage{{Nack: &syncv1.Nack{Stage: "applied", Reason: "stale_session"}}}, nil
+		}
 		nack, err = coordinator.HandleAppliedForSession(ctx, session.instanceID, *message.Applied)
 	case message.RequestAdmission != nil:
 		return requestRuntimeAdmission(ctx, c.withdrawals, coordinator, session.instanceID, session.generation, *message.RequestAdmission)
@@ -629,13 +639,14 @@ func (c *controlPlaneRuntime) handleInbound(
 	return nil, nil
 }
 
-func (c *controlPlaneRuntime) queueCommandPlans(
+func (c *controlPlaneRuntime) nextCommandPlanShard(
 	session *remoteSession,
 	snapshot release.Snapshot,
 	messages []syncv1.ControlMessage,
-) {
+) []planShard {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	allowed := make(map[string]bool)
 	for _, message := range messages {
 		releaseID := ""
 		if message.Prepare != nil {
@@ -643,21 +654,38 @@ func (c *controlPlaneRuntime) queueCommandPlans(
 		} else if message.Activate != nil {
 			releaseID = message.Activate.ReleaseID
 		}
-		if releaseID == "" || session.queuedPlans[releaseID] {
+		if releaseID == "" {
+			continue
+		}
+		allowed[releaseID] = true
+		if session.queuedPlans[releaseID] {
 			continue
 		}
 		record, ok := snapshot.Releases[releaseID]
 		if !ok || len(record.Plan) == 0 {
 			continue
 		}
+		plan, err := planv1.DecodeJSON(record.Plan)
+		if err != nil {
+			continue
+		}
 		shards := shardPlan(releaseID, record.Plan)
 		session.pending = append(session.pending, shards...)
 		session.queuedPlans[releaseID] = true
-		var plan planv1.Plan
-		if json.Unmarshal(record.Plan, &plan) == nil {
-			_ = c.allocatePlan(session, plan)
+		_ = c.allocatePlan(session, plan)
+	}
+	// A later exchange may no longer authorize the candidate, even if its
+	// shards were queued while Prepare was valid. Send only against commands
+	// produced for this session on this exchange.
+	for len(session.pending) != 0 {
+		next := session.pending[0]
+		session.pending[0] = planShard{}
+		session.pending = session.pending[1:]
+		if allowed[next.ReleaseID] {
+			return []planShard{next}
 		}
 	}
+	return nil
 }
 
 func (c *controlPlaneRuntime) allocatePlan(session *remoteSession, plan planv1.Plan) error {
@@ -677,17 +705,6 @@ func (c *controlPlaneRuntime) allocatePlan(session *remoteSession, plan planv1.P
 		State:             credentials.PlanCandidate,
 		Versions:          versions,
 	})
-}
-
-func (c *controlPlaneRuntime) popPlanShard(session *remoteSession) []planShard {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(session.pending) == 0 {
-		return nil
-	}
-	next := session.pending[0]
-	session.pending = session.pending[1:]
-	return []planShard{next}
 }
 
 func (c *controlPlaneRuntime) handleCredentialDelivery(w http.ResponseWriter, r *http.Request) {

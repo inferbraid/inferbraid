@@ -46,6 +46,8 @@ InferBraid gives applications a stable model name and lets operators publish cha
 
 A version swap governs new requests. An in-flight request keeps references to the plan and plugin implementations it started with, subject to revocation rules. Rolling back uses a new release; it does not undo revocations. Publish through Admin rather than editing runtime snapshots by hand.
 
+The DP advertises its supported plan schemas when opening a control session. The CP publishes only a format that all admitted gate members support, and the DP verifies the plan identity and digest before use. `plan/v1` has frozen canonical bytes; see the [plan contract and mixed-version upgrade sequence](../api/plan/v1/README.md).
+
 Revocation targets a pinned `namespace/name@version` within a release group. The CP rejects a new candidate that depends on a revoked version; the DP checks its local revocation view before new use. Hard revocation also cancels tracked local work after the DP applies it. CallerKey and discovery updates also use local views with expiry. A stale dependency can block new requests without adding an inference-time RPC to the CP.
 
 ## The inference path

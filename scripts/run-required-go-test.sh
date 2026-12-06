@@ -36,7 +36,9 @@ if grep -Eq '^(---|[[:space:]]+---) SKIP:' "$output"; then
   exit 1
 fi
 
-if grep -q 'testing: warning: no tests to run' "$output"; then
+# Package-level PASS and "ok" also appear when no test case passed.
+if grep -q 'testing: warning: no tests to run' "$output" ||
+   ! grep -Eq '^[[:blank:]]*--- PASS: (Test|Example|Fuzz)[^[:space:]]* \([0-9]+\.[0-9]+s\)$' "$output"; then
   echo "ERROR: $name executed zero tests" >&2
   exit 1
 fi

@@ -48,7 +48,7 @@ func (c *Coordinator) RecordWithdrawalDrain(
 		if warming := state.Releases[state.WarmingReleaseID]; warming != nil {
 			delete(warming.Gate, instanceID)
 			delete(warming.PreparedACKs, instanceID)
-			if allGatePreparedLocked(state, warming) && commitLocked(state, warming, now) == nil {
+			if allGatePreparedLocked(state, warming) && c.commitLocked(state, warming, now) == nil {
 				dispatchIDs = currentMemberIDs(state)
 			}
 		}

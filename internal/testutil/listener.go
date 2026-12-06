@@ -49,15 +49,14 @@ func (l *HeldListener) Serve(t testing.TB, server *http.Server) {
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			_ = server.Shutdown(ctx)
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Errorf("serve on %s: %v", l.Addr(), err)
+			// Serve can return before Shutdown finishes waiting for active handlers.
+			if err := server.Shutdown(ctx); errors.Is(err, context.DeadlineExceeded) {
+				if err := server.Close(); err != nil {
+					t.Errorf("force-close server on %s: %v", l.Addr(), err)
 				}
-			case <-ctx.Done():
-				_ = server.Close()
-				t.Errorf("server on %s did not stop: %v", l.Addr(), ctx.Err())
+			}
+			if err := <-done; err != nil {
+				t.Errorf("serve on %s: %v", l.Addr(), err)
 			}
 		})
 	})

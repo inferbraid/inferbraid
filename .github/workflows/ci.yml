@@ -168,6 +168,9 @@ jobs:
       - name: Real PostgreSQL Store gate
         run: make test-store-pg
 
+      - name: Production evidence validation tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests
+
       - name: Multi-process mTLS + PostgreSQL split gate
         run: make test-integration-pg
 

@@ -109,7 +109,7 @@ func TestReleaseRejectsRevocationAdvanceAfterSnapshotAtZero(t *testing.T) {
 	}
 	request := release.ReleaseRequest{
 		ReleaseID: "candidate", CandidateRevision: "new", PlanDigest: "test-digest",
-		Plan:         []byte(`{"pluginVersions":[{"namespace":"default","name":"weighted","version":"builtin-v1"}]}`),
+		Plan:         []byte(`{"schemaVersion":"plan/v1","pluginVersions":[{"namespace":"default","name":"weighted","version":"builtin-v1"}]}`),
 		WarmDeadline: time.Now().Add(time.Minute),
 	}
 	if _, err := coordinator.BeginRelease(ctx, request); !errors.Is(err, store.ErrConflict) {

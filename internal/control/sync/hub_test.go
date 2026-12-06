@@ -46,7 +46,7 @@ func TestHubDispatchesCommittedAndCandidateViews(t *testing.T) {
 		ReleaseID:         "rel-1",
 		CandidateRevision: "rev-1",
 		PlanDigest:        "sha256:one",
-		Plan:              []byte(`{"revision":"rev-1"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-1"}`),
 		WarmDeadline:      time.Now().Add(time.Minute),
 	})
 	if err != nil {
@@ -114,7 +114,7 @@ func TestHubDispatchesCommittedAndCandidateViews(t *testing.T) {
 		BaseRevision:      "rev-1",
 		CandidateRevision: "rev-2",
 		PlanDigest:        "sha256:two",
-		Plan:              []byte(`{"revision":"rev-2"}`),
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-2"}`),
 		WarmDeadline:      time.Now().Add(time.Minute),
 	})
 	if err != nil {
@@ -160,6 +160,43 @@ func TestOldSessionAppliedCannotChangeCurrentMember(t *testing.T) {
 	}
 	if len(out) != 1 || out[0].Nack == nil || out[0].Nack.Reason != "stale_session" {
 		t.Fatalf("old session response = %+v", out)
+	}
+}
+
+func TestHubDoesNotDeliverQueuedPlanToReplacedSession(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := sync.NewHub(nil, nil)
+	old := h.Connect("default", "dp")
+	hello := func(session *sync.Session, versions []string) []syncv1.ControlMessage {
+		t.Helper()
+		out, err := h.Handle(ctx, session, syncv1.ControlMessage{Hello: &syncv1.Hello{
+			SyncVersions: []string{"sync/v1"}, PlanVersions: versions,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := hello(old, nil); len(out) != 1 || out[0].HelloAck == nil {
+		t.Fatalf("legacy Hello = %+v", out)
+	}
+	if err := h.Coordinator("default").StartPrepare(syncv1.Prepare{
+		ReleaseID: "one", CandidateRevision: "one", PlanDigest: "digest-one",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	incompatible := h.Connect("default", "dp")
+	if out := hello(incompatible, []string{"plan/v2"}); len(out) != 1 || out[0].Nack == nil || out[0].Nack.Reason != "no_common_plan_version" {
+		t.Fatalf("incompatible Hello received plan commands: %+v", out)
+	}
+	current := h.Connect("default", "dp")
+	if out := hello(current, []string{"plan/v1"}); len(out) != 2 || out[0].HelloAck == nil ||
+		out[1].Activate == nil || out[1].Activate.SessionGeneration != current.Generation {
+		t.Fatalf("replacement did not receive committed v1: %+v", out)
+	}
+	if out := h.Drain(old); len(out) != 0 {
+		t.Fatalf("replaced session received queued Activate: %+v", out)
 	}
 }
 

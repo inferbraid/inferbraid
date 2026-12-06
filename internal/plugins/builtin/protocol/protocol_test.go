@@ -3,10 +3,13 @@ package protocol_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaichat"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 )
 
@@ -72,6 +75,85 @@ func TestChatToolStreamPreservesIDsIndexesFinish(t *testing.T) {
 	}
 	if !sawStart || !sawDelta || !sawFinish || !sawEnd {
 		t.Fatalf("missing events: start=%v delta=%v finish=%v end=%v", sawStart, sawDelta, sawFinish, sawEnd)
+	}
+}
+
+func TestValidateFamilyComboRequiresExplicitDirection(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name        string
+		entry       string
+		upstream    string
+		direction   string
+		unsupported string
+	}{
+		{
+			name:        "entry does not support translation",
+			entry:       protocol.DirectionSameProtocol,
+			upstream:    protocol.DirectionFamilyToUpstream,
+			direction:   protocol.DirectionFamilyToUpstream,
+			unsupported: "entry operation",
+		},
+		{
+			name:        "upstream does not support translation",
+			entry:       protocol.DirectionEntryToFamily,
+			upstream:    protocol.DirectionSameProtocol,
+			direction:   protocol.DirectionEntryToFamily,
+			unsupported: "upstream operation",
+		},
+		{
+			name:      "same protocol is explicitly supported",
+			entry:     protocol.DirectionSameProtocol,
+			upstream:  protocol.DirectionSameProtocol,
+			direction: protocol.DirectionSameProtocol,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			combo := protocol.FamilyCombo{
+				Family:        "chat.v1",
+				FamilyVersion: "1",
+				Direction:     tt.direction,
+				EntryOp: protocol.OperationDecl{
+					ID: "entry", Family: "chat.v1", FamilyVersion: "1",
+					Directions: []string{tt.entry},
+				},
+				UpstreamOp: protocol.OperationDecl{
+					ID: "upstream", Family: "chat.v1", FamilyVersion: "1",
+					Directions: []string{tt.upstream},
+				},
+			}
+			err := protocol.ValidateFamilyCombo(combo)
+			if tt.unsupported == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.unsupported) {
+				t.Fatalf("ValidateFamilyCombo() = %v, want unsupported %s error", err, tt.unsupported)
+			}
+		})
+	}
+}
+
+func TestValidateFamilyComboAcceptsDeclaredAnthropicTranslation(t *testing.T) {
+	t.Parallel()
+	entry, ok := (openaichat.Factory{}).Operations().FindOperation("openai.chat")
+	if !ok {
+		t.Fatal("missing OpenAI Chat operation declaration")
+	}
+	upstream, ok := (anthropicmessages.Factory{}).Operations().FindOperation("anthropic.messages")
+	if !ok {
+		t.Fatal("missing Anthropic Messages operation declaration")
+	}
+	combo := protocol.FamilyCombo{
+		Family:        "chat.v1",
+		FamilyVersion: "1",
+		Direction:     protocol.DirectionFamilyToUpstream,
+		EntryOp:       entry,
+		UpstreamOp:    upstream,
+		Features:      []string{"messages", "tools", "tool_stream"},
+	}
+	if err := protocol.ValidateFamilyCombo(combo); err != nil {
+		t.Fatalf("OpenAI Chat to Anthropic Messages: %v", err)
 	}
 }
 
