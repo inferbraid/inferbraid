@@ -1,0 +1,414 @@
+package httpserver_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
+	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
+	"github.com/inferbraid/inferbraid/sdk/go/meta"
+	"github.com/inferbraid/inferbraid/sdk/go/plugin"
+)
+
+func TestGatewayObserverSaturationDoesNotDelayInference(t *testing.T) {
+	t.Parallel()
+	var upstreamCalls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	var observerCalls atomic.Int64
+	unblock := make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	observer := observerFunc(func(context.Context, plugin.Event) {
+		observerCalls.Add(1)
+		<-unblock // Deliberately ignore cancellation; no extra worker should start.
+	})
+	server := readinessServer(t, readinessOptions{upstream: upstream.URL, observer: observer})
+	t.Cleanup(func() {
+		release()
+		waitForObserverDeliveries(t, server)
+	})
+
+	const requests = 40
+	done := make(chan int, 1)
+	go func() {
+		for range requests {
+			rec := httptest.NewRecorder()
+			server.Handler().ServeHTTP(rec, chatRequest())
+			if rec.Code != http.StatusOK {
+				done <- rec.Code
+				return
+			}
+		}
+		done <- http.StatusOK
+	}()
+	if status := receiveObserverTest(t, done); status != http.StatusOK || upstreamCalls.Load() != requests {
+		t.Fatalf("status = %d, upstream calls = %d, want 200 and %d", status, upstreamCalls.Load(), requests)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := server.WaitObservers(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("wait with pending deliveries and canceled context = %v", err)
+	}
+
+	release()
+	waitForObserverDeliveries(t, server)
+	if got := observerCalls.Load(); got != 64 {
+		t.Fatalf("observer calls = %d, want 64 of %d deliveries", got, requests*2)
+	}
+	if got := server.DroppedObserverDeliveries(); got != requests*2-64 {
+		t.Errorf("host drops = %d, want %d", got, requests*2-64)
+	}
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, chatRequest())
+	waitForObserverDeliveries(t, server)
+	if rec.Code != http.StatusOK || observerCalls.Load() != 66 || upstreamCalls.Load() != requests+1 {
+		t.Fatalf("delivery did not recover: status = %d, observer calls = %d, upstream calls = %d",
+			rec.Code, observerCalls.Load(), upstreamCalls.Load())
+	}
+	if got := server.DroppedObserverDeliveries(); got != requests*2-64 {
+		t.Errorf("host drops after recovery = %d, want %d", got, requests*2-64)
+	}
+}
+
+func TestGatewayObserverRedactsRequestContextAndStateError(t *testing.T) {
+	t.Parallel()
+	type privateContextKey struct{}
+	const secret = "private-observer-test-value"
+	type observation struct {
+		event    plugin.Event
+		value    any
+		call     plugin.CallContext
+		deadline bool
+	}
+	observed := make(chan observation, 1)
+	observer := observerFunc(func(ctx context.Context, event plugin.Event) {
+		_, deadline := ctx.Deadline()
+		call, _ := plugin.CallFrom(ctx)
+		observed <- observation{event: event, value: ctx.Value(privateContextKey{}), call: call, deadline: deadline}
+	})
+	var upstreamCalls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		upstreamCalls.Add(1)
+	}))
+	t.Cleanup(upstream.Close)
+	server := readinessServer(t, readinessOptions{upstream: upstream.URL, observer: observer})
+	applied, _ := server.Plan.Load()
+	applied.AuthorizedRoutes[0].OperationID = "openai.responses"
+	server.Plan.Store(applied)
+	server.StateStore = rejectingStateStore{err: errors.New(secret)}
+
+	ctx := context.WithValue(t.Context(), privateContextKey{}, secret)
+	ctx = plugin.WithCall(ctx, plugin.CallContext{CallID: secret, RequestID: secret})
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://chat.example.test/gateway/v1/responses?private="+secret,
+		strings.NewReader(`{"model":"model-a","previous_response_id":"`+secret+`"}`))
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("X-Request-Id", secret)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || upstreamCalls.Load() != 0 {
+		t.Fatalf("status = %d upstream calls = %d", rec.Code, upstreamCalls.Load())
+	}
+
+	got := receiveObserverTest(t, observed)
+	if got.value != nil || got.call.CallID == secret || got.call.RequestID == secret || !got.deadline {
+		t.Errorf("observer context inherited request values or missed deadline: %+v", got)
+	}
+	event := got.event
+	if event.Type != "request.failed" || event.RequestID == "" || event.RequestID == secret ||
+		got.call.RequestID != event.RequestID || got.call.Mode != plugin.CallModeLive {
+		t.Errorf("unexpected event identity: %+v", event)
+	}
+	if event.Payload["result"] != "state_ref_rejected" || event.Payload["failureKind"] != "state_ref_rejected" ||
+		event.Payload["status"] != http.StatusBadRequest || event.Payload["hostRequestId"] != event.RequestID {
+		t.Errorf("unexpected safe payload: %+v", event.Payload)
+	}
+	for _, field := range []string{"headers", "body", "query", "previousResponseId", "subject"} {
+		if _, ok := event.Payload[field]; ok {
+			t.Errorf("unexpected observer field %q", field)
+		}
+	}
+}
+
+func TestGatewayObserverDropsOversizedProjection(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[]}`)
+	}))
+	t.Cleanup(upstream.Close)
+	observer := &recordingObserver{events: make(chan plugin.Event, 2)}
+	other := &recordingObserver{events: make(chan plugin.Event, 2)}
+	server := readinessServer(t, readinessOptions{upstream: upstream.URL, observer: observer})
+	applied, _ := server.Plan.Load()
+	routeKey := strings.Repeat("x", 1024)
+	applied.AuthorizedRoutes[0].RouteKey = routeKey
+	stage := applied.Stages[1]
+	stage.MountID = "other"
+	applied.Stages = append(applied.Stages, stage)
+	server.Plan.Store(applied)
+	server.Observers[stage.MountID] = other
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://chat.example.test/gateway/v1/chat/completions",
+		strings.NewReader(`{"model":"`+routeKey+`"}`))
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	waitForObserverDeliveries(t, server)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	for _, mount := range []*recordingObserver{observer, other} {
+		if len(mount.events) != 1 {
+			t.Fatalf("observer received %d events, want only request.completed", len(mount.events))
+		}
+		if event := <-mount.events; event.Type != "request.completed" {
+			t.Errorf("observer received %q, want request.completed", event.Type)
+		}
+	}
+	if got := server.DroppedObserverDeliveries(); got != 2 {
+		t.Errorf("host drops = %d, want one per mount", got)
+	}
+}
+
+func TestGatewayObserverIsolatesPayloadAndUsage(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":0}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	mutated := make(chan struct{})
+	mutator := observerFunc(func(_ context.Context, event plugin.Event) {
+		if event.Type == "usage" {
+			event.Payload["poolId"] = "mutated-pool"
+			*event.Payload["usage"].(meta.Usage).InputTokens = 99
+			close(mutated)
+		}
+	})
+	observed := make(chan plugin.Event, 1)
+	other := observerFunc(func(ctx context.Context, event plugin.Event) {
+		if event.Type != "usage" {
+			return
+		}
+		select {
+		case <-mutated:
+			observed <- event
+		case <-ctx.Done():
+		}
+	})
+	server := readinessServer(t, readinessOptions{upstream: upstream.URL, observer: mutator})
+	applied, _ := server.Plan.Load()
+	stage := applied.Stages[1]
+	stage.MountID = "other"
+	applied.Stages = append(applied.Stages, stage)
+	server.Plan.Store(applied)
+	server.Observers[stage.MountID] = other
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, chatRequest())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	event := receiveObserverTest(t, observed)
+	usage := event.Payload["usage"].(meta.Usage)
+	if event.Payload["poolId"] != "pool-a" || event.Payload["routeKey"] != "model-a" ||
+		usage.Availability != meta.UsagePartial || usage.InputTokens == nil || *usage.InputTokens != 0 ||
+		usage.OutputTokens != nil || usage.TotalTokens != nil || usage.Semantics != "cumulative" {
+		t.Errorf("payload shared across observers or usage lost: %+v, usage = %+v", event.Payload, usage)
+	}
+}
+
+func TestGatewayObserverPreservesMissingAndNotApplicableUsage(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[]}`)
+	}))
+	t.Cleanup(upstream.Close)
+	for _, tt := range []struct {
+		path, operationID string
+		availability      meta.UsageAvailability
+		clientVisible     bool
+	}{
+		{"/v1/chat/completions", "openai.chat", meta.UsageMissing, true},
+		{"/v1/responses", "openai.responses", meta.UsageNotApplicable, false},
+	} {
+		t.Run(tt.operationID, func(t *testing.T) {
+			observer := &recordingObserver{events: make(chan plugin.Event, 2)}
+			server := readinessServer(t, readinessOptions{upstream: upstream.URL, observer: observer})
+			applied, _ := server.Plan.Load()
+			applied.AuthorizedRoutes[0].OperationID = tt.operationID
+			server.Plan.Store(applied)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://chat.example.test/gateway"+tt.path,
+				strings.NewReader(`{"model":"model-a"}`))
+			rec := httptest.NewRecorder()
+			server.Handler().ServeHTTP(rec, req)
+			waitForObserverDeliveries(t, server)
+			if rec.Code != http.StatusOK || len(observer.events) != 2 {
+				t.Fatalf("status = %d, observer events = %d", rec.Code, len(observer.events))
+			}
+			var evt plugin.Event
+			for range 2 {
+				if got := <-observer.events; got.Type == "usage" {
+					evt = got
+				}
+			}
+			usage, ok := evt.Payload["usage"].(meta.Usage)
+			if !ok || usage != (meta.Usage{Availability: tt.availability}) ||
+				evt.Payload["clientVisible"] != tt.clientVisible {
+				t.Errorf("unexpected usage: %+v", evt.Payload)
+			}
+		})
+	}
+}
+
+func TestGatewayObserverMatchesCompiledNamespace(t *testing.T) {
+	t.Parallel()
+	defaultObserver := &recordingObserver{events: make(chan plugin.Event, 1)}
+	teamObserver := &recordingObserver{events: make(chan plugin.Event, 1)}
+	server := readinessServer(t, readinessOptions{observer: defaultObserver})
+	applied, _ := server.Plan.Load()
+	applied.EntryMatches[0].Namespace = "team"
+	teamMount := applied.Stages[1]
+	teamMount.MountID = "team-observer"
+	teamMount.Namespace = "team"
+	teamMount.Scope = "team/entry/chat"
+	applied.Stages = append(applied.Stages, teamMount)
+	server.Plan.Store(applied)
+	server.Observers[teamMount.MountID] = teamObserver
+
+	if status := gatewayModelsStatus(t.Context(), server); status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	waitForObserverDeliveries(t, server)
+	if len(defaultObserver.events) != 0 || len(teamObserver.events) != 1 {
+		t.Fatalf("observer deliveries: default = %d, team = %d", len(defaultObserver.events), len(teamObserver.events))
+	}
+}
+
+func TestGatewayObserverRetainsRuntimeDuringPlanRotationAndClear(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{})
+	finishOld := make(chan struct{})
+	releaseOld := sync.OnceFunc(func() { close(finishOld) })
+	oldReclaimed := make(chan struct{})
+	nextStarted := make(chan struct{})
+	finishNext := make(chan struct{})
+	releaseNext := sync.OnceFunc(func() { close(finishNext) })
+	nextReclaimed := make(chan struct{})
+	old := observerFunc(func(_ context.Context, _ plugin.Event) {
+		close(started)
+		<-finishOld
+	})
+	base := readinessServer(t, readinessOptions{observer: old})
+	holder := base.Plan
+	applied, _ := holder.Load()
+	applied.Revision = "old"
+	holder.StoreRuntime(applied, &httpserver.Runtime{Runner: base.Pipeline, Observers: base.Observers}, func() { close(oldReclaimed) })
+	server := httpserver.NewWithOptions(base.Pipeline, httpserver.Options{
+		PlanRequired: true,
+		Pin: func(bool) (*plan.PinnedPlan, func(), error) {
+			pinned, ok := holder.PinForRequest()
+			if !ok {
+				return nil, nil, errors.New("no plan")
+			}
+			return pinned, pinned.Release, nil
+		},
+	})
+	t.Cleanup(func() {
+		releaseOld()
+		releaseNext()
+		waitForObserverDeliveries(t, server)
+	})
+	if status := gatewayModelsStatus(t.Context(), server); status != http.StatusOK {
+		t.Fatalf("status with old plan = %d", status)
+	}
+	receiveObserverTest(t, started)
+	if got := holder.ActivePins(); got != 0 {
+		t.Errorf("active inference pins = %d, want 0", got)
+	}
+
+	next := observerFunc(func(_ context.Context, _ plugin.Event) {
+		close(nextStarted)
+		<-finishNext
+	})
+	applied.Revision = "next"
+	holder.StoreRuntime(applied, &httpserver.Runtime{
+		Runner: base.Pipeline, Observers: map[string]plugin.Observer{applied.Stages[1].MountID: next},
+	}, func() { close(nextReclaimed) })
+	if status := gatewayModelsStatus(t.Context(), server); status != http.StatusOK {
+		t.Fatalf("status with new plan = %d", status)
+	}
+	receiveObserverTest(t, nextStarted)
+	holder.Clear()
+	select {
+	case <-oldReclaimed:
+		t.Error("old observer runtime reclaimed while delivery was in flight")
+	case <-nextReclaimed:
+		t.Error("current observer runtime reclaimed while delivery was in flight")
+	default:
+	}
+	releaseOld()
+	receiveObserverTest(t, oldReclaimed)
+	releaseNext()
+	waitForObserverDeliveries(t, server)
+	receiveObserverTest(t, nextReclaimed)
+}
+
+type observerFunc func(context.Context, plugin.Event)
+
+func (observerFunc) Close(context.Context) error { return nil }
+func (f observerFunc) ConsumeEvents(ctx context.Context, batch plugin.EventBatch) (plugin.EventAck, error) {
+	for _, event := range batch.Events {
+		f(ctx, event)
+	}
+	return plugin.EventAck{Accepted: len(batch.Events)}, nil
+}
+
+type rejectingStateStore struct {
+	protocol.StateStore
+	err error
+}
+
+func (s rejectingStateStore) ValidateInput(context.Context, protocol.StateRef, protocol.AuthScope) error {
+	return s.err
+}
+
+func gatewayModelsStatus(ctx context.Context, s *httpserver.Server) int {
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "http://chat.example.test/gateway/v1/models", nil))
+	return rec.Code
+}
+
+func receiveObserverTest[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case got := <-ch:
+		return got
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for gateway or observer")
+		var zero T
+		return zero
+	}
+}
+
+func waitForObserverDeliveries(t *testing.T, s *httpserver.Server) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.WaitObservers(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1,0 +1,2409 @@
+openapi: 3.0.3
+info:
+  title: InferBraid Admin API
+  version: 1.0.0
+  description: >
+    This document describes the live Admin REST API on the merged and split
+    control planes. The reserved Admin Protobuf services are not a running
+    transport or the source of truth for REST JSON; see the [contract notes](README.md).
+    Declaration writes record source on the server. Ordinary Admin writes must omit the source headers.
+    Only an authorized Operator credential may send a CRD source, using
+    X-InferBraid-Source-Kind=crd, X-InferBraid-Source-External-Id, and the
+    optional X-InferBraid-Source-Generation. Unauthorized source headers
+    return 403. A JSON source field on a declaration write is ignored.
+    Split Admin listeners require mutual TLS in addition to the applicable
+    bearer or Dashboard session authentication. OpenAPI 3.0 cannot express
+    the listener's mutual TLS policy. For ordinary Admin operations, use a
+    bearer or omit Authorization and send a valid Dashboard session cookie.
+    Cookie authentication also requires a nonempty X-InferBraid-UI header on
+    all methods except GET, HEAD, and OPTIONS. The header alone does not
+    authenticate a request.
+servers:
+  - url: /
+security:
+  - bearerAuth: []
+  - dashboardSession: []
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ok] }
+  /readyz:
+    get:
+      summary: Readiness
+      security: []
+      responses:
+        "200":
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ready] }
+        "503":
+          description: Not ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [not_ready] }
+  /admin/v1/version:
+    get:
+      summary: Control plane version
+      x-inferbraid-permission: status.read
+      responses:
+        "200":
+          description: Version payload
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, store]
+                properties:
+                  version: { type: string }
+                  store: { type: string, description: Control-plane Store driver. }
+  /admin/v1/status:
+    get:
+      summary: Aggregate release-group and instance status
+      description: >
+        Both modes return releaseGroups. The merged control plane also exposes
+        local apply, readiness, and admission state. The split control plane
+        reports coordinator state and its known data-plane members.
+      x-inferbraid-permission: status.read
+      responses:
+        "200":
+          description: Status payload
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/MergedStatus"
+                  - $ref: "#/components/schemas/SplitStatus"
+        "401":
+          $ref: "#/components/responses/ListenerUnauthorized"
+        "503":
+          description: The split control plane could not read coordinator status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListenerError"
+  /admin/v1/release-groups/{group}/status:
+    get:
+      summary: Read the coordinator snapshot for a release group
+      description: This is the detailed group snapshot, not an item from the aggregate status response.
+      x-inferbraid-permission: status.read
+      parameters:
+        - in: path
+          name: group
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Coordinator snapshot for the served release group
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseGroupSnapshot"
+        "401":
+          $ref: "#/components/responses/ListenerUnauthorized"
+        "404":
+          description: Group not served or coordinator snapshot unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                    enum: [release_group_not_found, coordinator_unconfigured, coordinator_status_unavailable]
+  /admin/v1/diagnostics:
+    get:
+      summary: Read control-plane diagnostics
+      description: Split control plane only. Returns the same status as the split status endpoint, with diagnostics metadata. It does not simulate routing or execute inference.
+      responses:
+        "200":
+          description: Split control-plane diagnostics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ControlPlaneDiagnostics"
+        "401":
+          $ref: "#/components/responses/ListenerUnauthorized"
+        "503":
+          description: The split control plane could not read coordinator status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListenerError"
+  /admin/v1/grpc-status:
+    get:
+      summary: Report that Admin gRPC is not implemented
+      description: This HTTP status endpoint exists on the split control plane only. It never indicates a usable Admin gRPC transport.
+      responses:
+        "401":
+          $ref: "#/components/responses/ListenerUnauthorized"
+        "501":
+          description: Admin gRPC is not implemented
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, note]
+                properties:
+                  status: { type: string, enum: [stub] }
+                  note: { type: string }
+  /admin/v1/session:
+    get:
+      summary: Check Dashboard Admin authentication
+      description: Accepts an Admin bearer or a Dashboard session cookie. Operator credentials are not accepted.
+      security:
+        - bearerAuth: []
+        - dashboardSession: []
+      responses:
+        "200":
+          $ref: "#/components/responses/DashboardAuthenticated"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      summary: Create a Dashboard Admin session
+      description: Supply an Admin bearer or a JSON token, not an Operator credential. When a bearer is present it takes precedence over the body.
+      security:
+        - bearerAuth: []
+        - {}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string, minLength: 1, writeOnly: true }
+      responses:
+        "200":
+          description: Authenticated; the response sets the session cookie
+          headers:
+            Set-Cookie:
+              description: Opaque inferbraid_admin_session cookie with HttpOnly and SameSite=Strict; Secure on HTTPS. Cookie-authenticated writes also require X-InferBraid-UI.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardAuthenticated"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/Unavailable"
+    delete:
+      summary: End a Dashboard Admin session
+      description: Invalidates the supplied session and clears the browser cookie. When no bearer is supplied, a nonempty X-InferBraid-UI header is required.
+      security: []
+      parameters:
+        - in: header
+          name: X-InferBraid-UI
+          schema: { type: string, minLength: 1 }
+      responses:
+        "204":
+          description: Session cookie cleared
+          headers:
+            Set-Cookie:
+              description: Expired inferbraid_admin_session cookie
+              schema: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /admin/v1/plugins:
+    get:
+      summary: List installed plugin versions and their stage capabilities
+      description: This catalog describes local registrations, not namespaces or live plan state. Publishable variants still require successful data-plane preparation.
+      responses:
+        "200":
+          description: Installed plugin catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plugins]
+                properties:
+                  plugins:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/InstalledPlugin"
+  /metrics:
+    get:
+      summary: Prometheus operational metrics
+      description: Served by the optional, separately configured metrics listener. Use that listener's address and the Admin bearer, not a Dashboard cookie.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Metrics text
+          content:
+            text/plain:
+              schema: { type: string }
+        "401":
+          $ref: "#/components/responses/ListenerUnauthorized"
+        "503":
+          description: Coordinator status was unavailable to the split control-plane metrics collector
+          content:
+            text/plain:
+              schema: { type: string }
+  /admin/v1/snapshot:
+    get:
+      summary: Export a logical control-plane snapshot for authorized namespaces
+      description: >
+        Exports the current declarations in namespaces authorized by the token.
+        There is no general-purpose redaction of declaration or plugin configuration:
+        the redacted flag is false. Credentials contain only version metadata,
+        and supported caller-key fields are returned without secret material or verifiers.
+      x-inferbraid-permission: snapshot.read
+      responses:
+        "200":
+          description: Namespace-scoped snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSnapshot"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/diagnostics/explain:
+    post:
+      summary: Explain a request without executing inference
+      description: Requires a locally applied, admitted runtime in merged mode. A standalone control plane does not execute this diagnostic.
+      security: &adminWriteSecurity
+        - bearerAuth: []
+        - dashboardSession: []
+          dashboardUIHeader: []
+      x-inferbraid-permission: diagnostics.explain
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExplainRequest"
+      responses:
+        "200":
+          description: Redacted explanation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExplainResponse"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/namespaces/{ns}/credentials/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    put:
+      summary: Write a new immutable credential version
+      security: *adminWriteSecurity
+      x-inferbraid-permission: credentials.write
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/SourceKind"
+        - $ref: "#/components/parameters/SourceExternalID"
+        - $ref: "#/components/parameters/SourceGeneration"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CredentialWrite"
+      responses:
+        "200":
+          description: Redacted credential metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialMetadata"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    get:
+      summary: Read credential metadata without material
+      x-inferbraid-permission: credentials.read
+      responses:
+        "200":
+          description: Redacted credential metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CredentialMetadata"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete a credential declaration
+      security: *adminWriteSecurity
+      x-inferbraid-permission: credentials.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/plugins/{name}/versions/{ver}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+      - $ref: "#/components/parameters/Version"
+    put:
+      summary: Write a plugin version declaration
+      description: Records a declaration; it does not install an implementation or prove that it can execute. A release must resolve and prepare the pinned implementation.
+      security: *adminWriteSecurity
+      x-inferbraid-permission: plugins.write
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/SourceKind"
+        - $ref: "#/components/parameters/SourceExternalID"
+        - $ref: "#/components/parameters/SourceGeneration"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PluginVersionWrite"
+      responses:
+        "200":
+          description: Saved plugin version declaration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PluginVersion"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    get:
+      summary: Read a plugin version declaration
+      x-inferbraid-permission: plugins.read
+      responses:
+        "200":
+          description: Plugin version declaration, not data-plane preparation or execution status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PluginVersion"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete a plugin version declaration
+      description: Deletes the current declaration revision. It does not uninstall a plugin or revoke versions already pinned by a release.
+      security: *adminWriteSecurity
+      x-inferbraid-permission: plugins.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/pools/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    put:
+      summary: Create or update a backend pool draft
+      security: *adminWriteSecurity
+      x-inferbraid-permission: pools.write
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/SourceKind"
+        - $ref: "#/components/parameters/SourceExternalID"
+        - $ref: "#/components/parameters/SourceGeneration"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BackendPoolSpec"
+      responses:
+        "200":
+          description: Backend pool
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackendPool"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    get:
+      summary: Read a backend pool draft
+      x-inferbraid-permission: pools.read
+      responses:
+        "200":
+          description: Backend pool
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackendPool"
+    delete:
+      summary: Delete a backend pool draft
+      security: *adminWriteSecurity
+      x-inferbraid-permission: pools.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/entries/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/EntryID"
+    put:
+      summary: Create or update an entry draft
+      security: *adminWriteSecurity
+      x-inferbraid-permission: entries.write
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/SourceKind"
+        - $ref: "#/components/parameters/SourceExternalID"
+        - $ref: "#/components/parameters/SourceGeneration"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EntryWrite"
+      responses:
+        "200":
+          description: Entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entry"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    get:
+      summary: Read an entry draft
+      x-inferbraid-permission: entries.read
+      responses:
+        "200":
+          description: Entry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Entry"
+    delete:
+      summary: Delete an entry draft
+      security: *adminWriteSecurity
+      x-inferbraid-permission: entries.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/entries/{id}/routes/{key}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/EntryID"
+      - $ref: "#/components/parameters/RouteKey"
+    put:
+      summary: Create or update a model route draft
+      security: *adminWriteSecurity
+      x-inferbraid-permission: routes.write
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/SourceKind"
+        - $ref: "#/components/parameters/SourceExternalID"
+        - $ref: "#/components/parameters/SourceGeneration"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelRouteSpec"
+      responses:
+        "200":
+          description: Model route
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelRoute"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    get:
+      summary: Read a model route draft
+      x-inferbraid-permission: routes.read
+      responses:
+        "200":
+          description: Model route
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelRoute"
+    delete:
+      summary: Delete a model route draft
+      security: *adminWriteSecurity
+      x-inferbraid-permission: routes.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/caller-keys:
+    get:
+      summary: List caller keys in a namespace
+      description: Secret material is never returned by this list.
+      x-inferbraid-permission: callerKeys.read
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+      responses:
+        "200":
+          description: Caller keys
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CallerKeyList"
+  /admin/v1/namespaces/{ns}/caller-keys/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+    put:
+      summary: Create, update, or rotate a caller key
+      description: >
+        Omitted metadata and scope fields are preserved on update, including on
+        rotation. Use the documented explicit values to clear a field. Creating
+        a key or setting rotate=true generates a secret if none is supplied.
+        A nonempty supplied secret replaces the existing secret. A new secret
+        is returned only in the write response that generated or accepted it.
+      security: *adminWriteSecurity
+      x-inferbraid-permission: callerKeys.write
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CallerKeyWrite"
+      responses:
+        "200":
+          description: Caller key, with secret only when this request generated or accepted new secret material
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CallerKeyWriteResponse"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    get:
+      summary: Read one caller key
+      x-inferbraid-permission: callerKeys.read
+      responses:
+        "200":
+          description: Caller key metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CallerKey"
+    delete:
+      summary: Delete a caller key
+      security: *adminWriteSecurity
+      x-inferbraid-permission: callerKeys.delete
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "204":
+          description: Deleted
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /admin/v1/namespaces/{ns}/discovery/bindings:
+    get:
+      summary: List authorized immutable discovery bindings
+      description: Limits results to the namespace and authorized release groups. A nonempty poolUid takes precedence over poolName.
+      x-inferbraid-permission: discovery.read
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - in: query
+          name: poolUid
+          schema: { type: string }
+        - in: query
+          name: poolName
+          description: Resolves the name to the current draft pool UID in this namespace.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Discovery bindings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoveryBindingList"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/writer:
+    put:
+      summary: Assign or hand off a discovery writer generation
+      security: *adminWriteSecurity
+      x-inferbraid-permission: discovery.write
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/BindingID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiscoveryWriterWrite"
+      responses:
+        "200":
+          description: Writer assignment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoveryBinding"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/DiscoveryPreconditionFailed"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/endpoints:
+    put:
+      summary: Replace Ready endpoint inventory for an immutable discovery binding
+      description: Send the complete Ready set. With observationRoundId, the same write also acknowledges that round and requires observations.claim in addition to discovery.write.
+      security: *adminWriteSecurity
+      x-inferbraid-permission: discovery.write
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/BindingID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiscoveryEndpointsWrite"
+      responses:
+        "200":
+          $ref: "#/components/responses/DiscoveryEndpointInventory"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/DiscoveryPreconditionFailed"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/observations:
+    post:
+      summary: Claim an observation round for freshness renewal
+      security: *adminWriteSecurity
+      x-inferbraid-permission: observations.claim
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/BindingID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiscoveryObservationClaimWrite"
+      responses:
+        "200":
+          description: Claimed round and frozen refresh IDs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoveryObservationClaim"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/DiscoveryPreconditionFailed"
+        "422":
+          description: No unclaimed refresh is pending, the in-flight round limit was reached, or discovery storage is unsupported
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/observations/ack:
+    post:
+      summary: Acknowledge an observation round
+      description: Confirm the authoritative version and digest for the frozen round, or replace its inventory with fullInventory=true and the additional discovery.write permission.
+      security: *adminWriteSecurity
+      x-inferbraid-permission: observations.claim
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/BindingID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DiscoveryObservationAckWrite"
+      responses:
+        "200":
+          description: Acknowledged round, frozen refresh IDs, and resulting inventory
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiscoveryObservationAck"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/DiscoveryPreconditionFailed"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/releases/preview:
+    post:
+      summary: Compile and validate without publishing
+      security: *adminWriteSecurity
+      x-inferbraid-permission: releases.preview
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewRequest"
+      responses:
+        "200":
+          description: Candidate plan and diff
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreviewResponse"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/DependencyError"
+  /admin/v1/releases:
+    post:
+      summary: Create an idempotent release
+      security: *adminWriteSecurity
+      x-inferbraid-permission: releases.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReleaseRequest"
+      responses:
+        "202":
+          description: Release accepted or existing idempotent release returned; not proof of convergence.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/DependencyError"
+  /admin/v1/releases/{id}:
+    get:
+      summary: Read release state and member progress
+      x-inferbraid-permission: releases.read
+      parameters:
+        - $ref: "#/components/parameters/OperationID"
+      responses:
+        "200":
+          description: Release
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+  /admin/v1/revocations:
+    post:
+      summary: Revoke a credential or plugin version
+      description: Rejects new use of this immutable version in the release group. Acceptance records the revocation; it is not proof that every data plane has observed it.
+      security: *adminWriteSecurity
+      x-inferbraid-permission: revocations.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevocationRequest"
+      responses:
+        "202":
+          description: Revocation accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Revocation"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/v1/withdrawals:
+    post:
+      summary: Create a withdrawal / drain operation
+      security: *adminWriteSecurity
+      x-inferbraid-permission: withdrawals.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WithdrawalRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/Withdrawal"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/v1/withdrawals/{id}:
+    get:
+      summary: Read withdrawal progress
+      x-inferbraid-permission: withdrawals.read
+      parameters:
+        - $ref: "#/components/parameters/OperationID"
+      responses:
+        "200":
+          $ref: "#/components/responses/Withdrawal"
+  /admin/v1/withdrawals/{id}/ingress-confirmation:
+    put:
+      summary: Confirm trusted ingress handoff or isolation
+      security: *adminWriteSecurity
+      x-inferbraid-permission: withdrawals.confirm
+      parameters:
+        - $ref: "#/components/parameters/OperationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WithdrawalIngressConfirmation"
+      responses:
+        "200":
+          $ref: "#/components/responses/Withdrawal"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /admin/v1/withdrawals/{id}/termination-confirmation:
+    put:
+      summary: Confirm a specific runtime instance terminated
+      security: *adminWriteSecurity
+      x-inferbraid-permission: withdrawals.confirm
+      parameters:
+        - $ref: "#/components/parameters/OperationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WithdrawalConfirmation"
+      responses:
+        "200":
+          $ref: "#/components/responses/Withdrawal"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "409":
+          $ref: "#/components/responses/Conflict"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+    dashboardSession:
+      type: apiKey
+      in: cookie
+      name: inferbraid_admin_session
+      description: Dashboard session cookie. For ordinary Admin requests, omit Authorization when using this cookie.
+    dashboardUIHeader:
+      type: apiKey
+      in: header
+      name: X-InferBraid-UI
+      description: Nonempty browser-request marker, conventionally "1". Required alongside the session cookie on ordinary Admin methods other than GET, HEAD, and OPTIONS. Not an authentication secret.
+  parameters:
+    Namespace:
+      name: ns
+      in: path
+      required: true
+      schema:
+        type: string
+    BindingID:
+      name: bindingId
+      in: path
+      required: true
+      schema:
+        type: string
+    SourceKind:
+      name: X-InferBraid-Source-Kind
+      in: header
+      required: false
+      description: Set to crd with an authorized Operator credential. Ordinary Admin clients must omit it.
+      schema:
+        type: string
+        enum: [crd]
+    SourceExternalID:
+      name: X-InferBraid-Source-External-Id
+      in: header
+      required: false
+      description: Kubernetes object UID. Required when SourceKind is crd.
+      schema:
+        type: string
+    SourceGeneration:
+      name: X-InferBraid-Source-Generation
+      in: header
+      required: false
+      description: Kubernetes object generation recorded with a CRD source.
+      schema:
+        type: string
+    Name:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    Version:
+      name: ver
+      in: path
+      required: true
+      schema:
+        type: string
+    EntryID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    RouteKey:
+      name: key
+      in: path
+      required: true
+      schema:
+        type: string
+    OperationID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: Required when updating or deleting an existing resource.
+      schema:
+        type: string
+  schemas:
+    ListenerError:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    DashboardAuthenticated:
+      type: object
+      required: [authenticated]
+      properties:
+        authenticated: { type: boolean, enum: [true] }
+    ReleaseGroupStatus:
+      type: object
+      required: [releaseGroup, desiredRevision, converged]
+      properties:
+        releaseGroup: { type: string }
+        desiredRevision: { type: string, description: "Committed revision, or the empty string before an initial commit." }
+        converged: { type: boolean, description: Whether the control plane has observed convergence for this group. }
+    StatusReleaseGroups:
+      type: array
+      description: Release groups served by this control plane.
+      items:
+        $ref: "#/components/schemas/ReleaseGroupStatus"
+    MergedStatus:
+      type: object
+      required: [live, ready, committed, committedRevision, applied, appliedRevision, admitted, admittedRevision, releaseGroups]
+      properties:
+        live: { type: boolean }
+        ready: { type: boolean }
+        committed: { type: boolean }
+        committedRevision: { type: string }
+        applied: { type: boolean }
+        appliedRevision: { type: string }
+        admitted: { type: boolean }
+        admittedRevision: { type: string }
+        releaseGroups:
+          $ref: "#/components/schemas/StatusReleaseGroups"
+        error: { type: string, description: Last local runtime error when present. }
+    SplitStatus:
+      type: object
+      required: [serviceIdentity, releaseGroup, candidate, committedRevision, committedPlanDigest, committedAt, converged, unconvergedSeconds, releaseGroups, dataPlanes, endpointWatermarks, observationWatermarks, revocationWatermark, drainProgress]
+      properties:
+        serviceIdentity: { type: string }
+        releaseGroup: { type: string }
+        candidate:
+          description: Current preparation identity, or null when no candidate is warming.
+          anyOf:
+            - $ref: "#/components/schemas/ReleaseGroupPrepare"
+            - type: object
+              nullable: true
+              enum: [null]
+        committedRevision: { type: string }
+        committedPlanDigest: { type: string }
+        committedAt: { type: string, description: RFC 3339 timestamp or the empty string before an initial commit. }
+        converged: { type: boolean }
+        unconvergedSeconds: { type: number, minimum: 0 }
+        releaseGroups:
+          $ref: "#/components/schemas/StatusReleaseGroups"
+        dataPlanes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReleaseGroupMember"
+        endpointWatermarks:
+          type: array
+          description: Currently empty; this field does not report endpoint freshness.
+          items: {}
+        observationWatermarks:
+          type: array
+          description: Currently empty; this field does not report observation freshness.
+          items: {}
+        revocationWatermark: { type: integer, minimum: 0 }
+        drainProgress:
+          type: object
+          description: Retained plan references keyed by revision; not proof of traffic isolation or completed drain.
+          additionalProperties:
+            type: array
+            items: { type: string }
+    ControlPlaneDiagnostics:
+      type: object
+      required: [status, limits, sideEffects]
+      properties:
+        status:
+          $ref: "#/components/schemas/SplitStatus"
+        limits:
+          type: object
+          required: [maxResponseBytes]
+          properties:
+            maxResponseBytes: { type: integer, minimum: 1, description: Reported diagnostics limit. }
+        sideEffects:
+          type: array
+          maxItems: 0
+          items: { type: string }
+    AdminSnapshot:
+      type: object
+      required: [version, redacted, resources]
+      properties:
+        version: { type: string }
+        redacted:
+          type: boolean
+          description: Currently false; built-in secret handling does not mean all declaration content is redacted.
+        resources:
+          $ref: "#/components/schemas/SnapshotResources"
+    SnapshotResources:
+      type: object
+      required: [entries, pools, credentials, callerKeys, routes, plugins]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/Entry"
+        pools:
+          type: array
+          items:
+            $ref: "#/components/schemas/BackendPool"
+        credentials:
+          type: array
+          items:
+            $ref: "#/components/schemas/CredentialMetadata"
+        callerKeys:
+          type: array
+          items:
+            $ref: "#/components/schemas/CallerKey"
+        routes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelRoute"
+        plugins:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginVersion"
+    ExplainRequest:
+      type: object
+      required: [entryId, path]
+      properties:
+        namespace: { type: string, default: default }
+        entryId: { type: string, minLength: 1 }
+        path: { type: string, minLength: 1, description: Inference request path used to derive the operation. }
+        model: { type: string, description: Model alias or route key; if empty the runtime can select a route for the entry. }
+    ExplainResponse:
+      type: object
+      required: [revision, trace]
+      properties:
+        revision: { type: string, description: Pinned applied plan revision used for the explanation. }
+        trace:
+          $ref: "#/components/schemas/ExplainTrace"
+    ExplainTrace:
+      type: object
+      required: [mode, selected, sideEffects, events, redacted]
+      properties:
+        mode: { type: string, enum: [explain] }
+        selected:
+          type: object
+          properties:
+            poolId: { type: string }
+            endpointId: { type: string }
+            endpointGeneration: { type: string }
+        sideEffects:
+          type: array
+          maxItems: 0
+          items: { type: string }
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExplainTraceEvent"
+        redacted: { type: boolean, enum: [true] }
+    ExplainTraceEvent:
+      type: object
+      required: [stage, status]
+      properties:
+        stage: { type: string }
+        mountId: { type: string }
+        status: { type: string }
+        detail:
+          type: object
+          description: Redacted event-specific diagnostic fields, not plugin input or upstream payloads.
+    EntryWrite:
+      description: >
+        Flat PUT body. Set authMode explicitly on new writes. Strict mode rejects
+        omission; legacy development configurations can still accept it.
+      allOf:
+        - $ref: "#/components/schemas/EntrySpec"
+        - type: object
+          required: [authMode]
+          properties:
+            authMode:
+              $ref: "#/components/schemas/EntryAuthMode"
+          anyOf:
+            - properties:
+                authMode: { type: string, enum: [public] }
+                primaryAuth:
+                  type: object
+                  required: [active]
+                  properties:
+                    active: { type: string, pattern: '\S' }
+              required: [primaryAuth]
+            - properties:
+                authMode: { type: string, enum: [trusted] }
+              anyOf:
+                - required: [primaryAuth]
+                - properties:
+                    authPipeline:
+                      type: array
+                      items:
+                        $ref: "#/components/schemas/PluginMount"
+                      maxItems: 0
+    EntryAuthMode:
+      type: string
+      enum: [public, trusted]
+      description: Public requires a primary authentication plugin. Trusted entries may omit primaryAuth, in which case they must not mount an authPipeline.
+    Entry:
+      type: object
+      required: [meta, spec]
+      properties:
+        meta:
+          $ref: "#/components/schemas/ResourceMeta"
+        spec:
+          $ref: "#/components/schemas/EntrySpec"
+        authMode:
+          description: Older declarations without an explicit mode can omit this field.
+          allOf:
+            - $ref: "#/components/schemas/EntryAuthMode"
+        callerKeys:
+          type: array
+          description: Non-secret metadata for entry-local key bindings, not the namespace CallerKey resource.
+          items:
+            $ref: "#/components/schemas/EntryCallerKeyMetadata"
+    EntryCallerKeyMetadata:
+      type: object
+      required: [id, subject]
+      properties:
+        id: { type: string }
+        subject: { type: string }
+        attrs:
+          $ref: "#/components/schemas/StringMap"
+        allowedModels:
+          type: array
+          items: { type: string }
+    EntrySpec:
+      type: object
+      properties:
+        releaseGroup: { type: string }
+        listener: { type: string }
+        host: { type: string }
+        pathPrefix: { type: string }
+        matchMode: { type: string, default: by_model }
+        sessionHeader: { type: string }
+        protocol:
+          $ref: "#/components/schemas/PluginMount"
+        primaryAuth:
+          $ref: "#/components/schemas/PluginMount"
+        authPipeline:
+          $ref: "#/components/schemas/PluginMounts"
+        observerPlugins:
+          $ref: "#/components/schemas/PluginMounts"
+    ModelRoute:
+      type: object
+      required: [meta, entryId, spec]
+      properties:
+        meta:
+          $ref: "#/components/schemas/ResourceMeta"
+        entryId: { type: string, description: Entry ID from the URL. }
+        spec:
+          $ref: "#/components/schemas/ModelRouteSpec"
+    ModelRouteSpec:
+      type: object
+      properties:
+        model: { type: string }
+        routeKey: { type: string }
+        operationId: { type: string }
+        targets:
+          type: array
+          nullable: true
+          description: Ordered candidate pools. Release compilation checks the route's targets and dependencies.
+          items:
+            $ref: "#/components/schemas/RouteTarget"
+        requestAdmitPipeline:
+          $ref: "#/components/schemas/PluginMounts"
+        l1Pipeline:
+          $ref: "#/components/schemas/StagePipeline"
+        requiredCapabilities:
+          type: array
+          items: { type: string }
+    RouteTarget:
+      type: object
+      properties:
+        pool: { type: string, description: Pool name or namespace-qualified pool reference. }
+        weight: { type: integer, format: int32 }
+    BackendPool:
+      type: object
+      required: [meta, spec]
+      properties:
+        meta:
+          $ref: "#/components/schemas/ResourceMeta"
+        spec:
+          $ref: "#/components/schemas/BackendPoolSpec"
+    BackendPoolSpec:
+      type: object
+      oneOf:
+        - not:
+            type: object
+            required: [kind]
+            properties:
+              kind: { type: string, enum: [external] }
+        - description: External API pools skip L2, do not use discovery, and require exactly one HTTPS static endpoint.
+          required: [kind, staticEndpoints]
+          not:
+            type: object
+            required: [discovery]
+            properties:
+              discovery: { type: object }
+          properties:
+            kind: { type: string, enum: [external] }
+            staticEndpoints:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items:
+                $ref: "#/components/schemas/ExternalPoolEndpoint"
+            l2Pipeline:
+              $ref: "#/components/schemas/ExternalPoolPipeline"
+      properties:
+        kind:
+          type: string
+          nullable: true
+          description: A draft can omit kind. Use self_hosted or external for an explicit publishable kind; only external invokes the external-pool topology checks on draft writes.
+        protocol:
+          $ref: "#/components/schemas/PluginMount"
+        upstreamModel: { type: string }
+        credentialRef: { type: string }
+        upstreamAuth: { type: string }
+        capabilities:
+          $ref: "#/components/schemas/StringMap"
+        staticEndpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/Endpoint"
+        discovery:
+          $ref: "#/components/schemas/DiscoverySpec"
+        metricsCollectors:
+          $ref: "#/components/schemas/PluginMounts"
+        l2Pipeline:
+          $ref: "#/components/schemas/StagePipeline"
+    DiscoverySpec:
+      type: object
+      nullable: true
+      properties:
+        bindingId: { type: string }
+        definitionRevision: { type: string }
+        maxStalenessMillis: { type: integer, format: int64 }
+        source: { type: string }
+        selector:
+          $ref: "#/components/schemas/StringMap"
+        serviceName: { type: string }
+        port: { type: integer, format: int32 }
+        portName: { type: string }
+        scheme: { type: string }
+        addressMode: { type: string }
+    Endpoint:
+      type: object
+      properties:
+        id: { type: string }
+        generation: { type: string }
+        address: { type: string }
+        selectable: { type: boolean }
+        exclusionCode: { type: string }
+        capabilities:
+          $ref: "#/components/schemas/StringMap"
+    DiscoveryCounter:
+      type: string
+      pattern: '^[0-9]+$'
+      description: Unsigned decimal 64-bit counter encoded as a string, not a JSON number.
+    DiscoveryPoolUID:
+      type: string
+      description: Immutable pool UID. May be omitted when the path bindingId uniquely identifies a binding in the namespace.
+    DiscoveryBinding:
+      type: object
+      required: [namespace, poolUid, bindingId, writerGeneration]
+      properties:
+        namespace: { type: string }
+        poolUid: { type: string }
+        bindingId: { type: string }
+        writerGeneration:
+          $ref: "#/components/schemas/DiscoveryCounter"
+    DiscoveryBindingList:
+      type: object
+      required: [bindings]
+      properties:
+        bindings:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiscoveryBinding"
+    DiscoveryWriterWrite:
+      type: object
+      required: [expectedGeneration, writerId]
+      properties:
+        poolUid:
+          $ref: "#/components/schemas/DiscoveryPoolUID"
+        expectedGeneration:
+          allOf:
+            - $ref: "#/components/schemas/DiscoveryCounter"
+          description: Current writer generation; use "0" for initial assignment.
+        writerId:
+          type: string
+          pattern: '\S'
+          description: Writer identity assigned under the authenticated subject.
+    DiscoveryEndpointWrite:
+      type: object
+      required: [id, generation, address]
+      properties:
+        id: { type: string, minLength: 1 }
+        generation: { type: string, minLength: 1, description: Workload or process instance generation. }
+        address: { type: string, minLength: 1 }
+      description: A Ready endpoint. The server reads only identity, generation, and address from a discovery inventory write.
+    DiscoveryEndpoint:
+      allOf:
+        - $ref: "#/components/schemas/DiscoveryEndpointWrite"
+        - type: object
+          required: [selectable]
+          properties:
+            selectable: { type: boolean, enum: [true] }
+    DiscoveryEndpointsWrite:
+      type: object
+      required: [writerGeneration, inventoryVersion, endpoints]
+      properties:
+        poolUid:
+          $ref: "#/components/schemas/DiscoveryPoolUID"
+        writerGeneration:
+          $ref: "#/components/schemas/DiscoveryCounter"
+        inventoryVersion:
+          allOf:
+            - $ref: "#/components/schemas/DiscoveryCounter"
+          description: Positive inventory version. An identical version and inventory may be replayed.
+        endpoints:
+          type: array
+          description: Complete Ready endpoint set. Send an empty array to remove all endpoints; null and omission are not accepted here.
+          items:
+            $ref: "#/components/schemas/DiscoveryEndpointWrite"
+        observationRoundId: { type: string, description: Optional observation round to acknowledge in the same write. }
+    DiscoveryEndpointInventory:
+      type: object
+      required: [bindingId, writerGeneration, inventoryVersion, endpoints]
+      properties:
+        bindingId: { type: string }
+        writerGeneration:
+          $ref: "#/components/schemas/DiscoveryCounter"
+        inventoryVersion:
+          $ref: "#/components/schemas/DiscoveryCounter"
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiscoveryEndpoint"
+    DiscoveryObservationClaimWrite:
+      type: object
+      required: [writerGeneration, requestId]
+      properties:
+        poolUid:
+          $ref: "#/components/schemas/DiscoveryPoolUID"
+        writerGeneration:
+          $ref: "#/components/schemas/DiscoveryCounter"
+        requestId: { type: string, minLength: 1, description: Idempotency key for this binding and writer generation. }
+    DiscoveryObservationClaim:
+      type: object
+      required: [roundId, refreshIds, currentVersion]
+      properties:
+        roundId: { type: string }
+        refreshIds:
+          type: array
+          items: { type: string }
+        currentVersion:
+          $ref: "#/components/schemas/DiscoveryCounter"
+    DiscoveryObservationAckWrite:
+      type: object
+      required: [roundId, writerGeneration, inventoryVersion, inventoryDigest]
+      properties:
+        poolUid:
+          $ref: "#/components/schemas/DiscoveryPoolUID"
+        roundId: { type: string, minLength: 1 }
+        writerGeneration:
+          $ref: "#/components/schemas/DiscoveryCounter"
+        inventoryVersion:
+          allOf:
+            - $ref: "#/components/schemas/DiscoveryCounter"
+          description: Current version for confirmation, or a newer version for a full replacement.
+        inventoryDigest:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+          description: Canonical digest of the complete endpoint set being confirmed or written.
+        fullInventory:
+          type: boolean
+          default: false
+          description: If true, replace the inventory. Otherwise only confirm its current version and digest.
+        endpoints:
+          type: array
+          nullable: true
+          description: Complete replacement set when fullInventory is true. Omission, null, and an empty array then all mean an empty inventory. Ignored for confirmation-only writes.
+          items:
+            $ref: "#/components/schemas/DiscoveryEndpointWrite"
+    DiscoveryObservationAck:
+      type: object
+      required: [roundId, refreshIds, inventory]
+      properties:
+        roundId: { type: string }
+        refreshIds:
+          type: array
+          items: { type: string }
+        inventory:
+          $ref: "#/components/schemas/DiscoveryEndpointInventory"
+    ExternalPoolEndpoint:
+      allOf:
+        - $ref: "#/components/schemas/Endpoint"
+        - type: object
+          required: [id, address]
+          properties:
+            id: { type: string, minLength: 1 }
+            address:
+              type: string
+              description: Absolute HTTPS URL without user information, query, or fragment.
+              pattern: '^[Hh][Tt][Tt][Pp][Ss]://(\[[^/?#@\[\]\s]+\]|[^:/?#@\[\]\s]+)(:[0-9]*)?(/[^?#\s]*)?$'
+    ExternalPoolPipeline:
+      type: object
+      description: No L2 stages may be mounted for an external pool. An empty pipeline is allowed.
+      properties:
+        match:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        filter:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        select:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        admit:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        failover:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        score:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        pick:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+        postSchedule:
+          $ref: "#/components/schemas/EmptyPluginMounts"
+    EmptyPluginMounts:
+      type: array
+      maxItems: 0
+      items:
+        $ref: "#/components/schemas/PluginMount"
+    StagePipeline:
+      type: object
+      description: Ordered mounts within each stage. The release compiler validates stage and carrier support.
+      properties:
+        match:
+          $ref: "#/components/schemas/PluginMounts"
+        filter:
+          $ref: "#/components/schemas/PluginMounts"
+        select:
+          $ref: "#/components/schemas/PluginMounts"
+        admit:
+          $ref: "#/components/schemas/PluginMounts"
+        failover:
+          $ref: "#/components/schemas/PluginMounts"
+        score:
+          $ref: "#/components/schemas/PluginMounts"
+        pick:
+          $ref: "#/components/schemas/PluginMounts"
+        postSchedule:
+          $ref: "#/components/schemas/PluginMounts"
+    PluginMounts:
+      type: array
+      items:
+        $ref: "#/components/schemas/PluginMount"
+    PluginMount:
+      type: object
+      properties:
+        mountId: { type: string }
+        active: { type: string, description: Plugin name@version reference. }
+        carrier: { type: string }
+        config:
+          description: Inline JSON value validated against the selected plugin's configuration contract.
+          nullable: true
+        failurePolicy: { type: string }
+        timeoutMillis: { type: integer, format: int64 }
+    PluginVersionWrite:
+      type: object
+      description: Flat draft specification. The compiler checks implementation, carrier, stages and required capabilities before publication.
+      properties:
+        version:
+          type: string
+          description: Defaults to the version from the URL; when nonempty it must match that version.
+        category: { type: string }
+        carrier: { type: string }
+        implementationId: { type: string }
+        stages:
+          type: array
+          nullable: true
+          items: { type: string }
+        requiredCapabilities:
+          type: array
+          items: { type: string }
+        optionalCapabilities:
+          type: array
+          items: { type: string }
+        permissions:
+          type: array
+          items: { type: string }
+        configSchemaVersion: { type: string }
+        carrierProtocol: { type: string }
+        labels:
+          $ref: "#/components/schemas/StringMap"
+    PluginVersion:
+      type: object
+      required: [meta, spec]
+      properties:
+        meta:
+          $ref: "#/components/schemas/ResourceMeta"
+        spec:
+          allOf:
+            - $ref: "#/components/schemas/PluginVersionWrite"
+            - type: object
+              required: [version, category, carrier, implementationId, stages]
+    StringMap:
+      type: object
+      additionalProperties: { type: string }
+    PreviewRequest:
+      type: object
+      properties:
+        releaseGroup: { type: string, default: default }
+        baseRevision: { type: string, description: Current release baseline; omit for an initial release. }
+        selections:
+          type: array
+          nullable: true
+          description: Exact declaration revisions to compile, including dependencies.
+          items:
+            $ref: "#/components/schemas/ResourceSelection"
+    ResourceSelection:
+      type: object
+      required: [kind, name, revision]
+      properties:
+        namespace: { type: string, default: default }
+        kind:
+          type: string
+          description: For example, Entry, ModelRoute, BackendPool, PluginVersion, or Credential.
+        name: { type: string, minLength: 1 }
+        revision: { type: string, minLength: 1 }
+    PreviewResponse:
+      type: object
+      required: [plan, issues, diff]
+      properties:
+        plan:
+          $ref: "#/components/schemas/ExecutionPlanV1"
+        issues:
+          type: array
+          nullable: true
+          items:
+            $ref: "#/components/schemas/Issue"
+        diff:
+          $ref: "#/components/schemas/PreviewDiff"
+    # OpenAPI 3.0 projection of ../../plan/v1/plan.schema.json. Keep these
+    # components self-contained. The contract test compares each projection
+    # with its source after the dialect translations described in README.md.
+    ExecutionPlanV1:
+      title: InferBraid plan/v1 execution plan
+      description: JSON emitted for a compiled plan and its canonical digest input. This describes structure, not release authorization or canonical byte encoding.
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, releaseGroup, revision, digest, selectedDeclarations, entryMatches, authorizedRoutes, pools, discoveryBindings, stages, pluginVersions, credentialVersions, requiredCapabilities]
+      properties:
+        schemaVersion: { type: string, enum: [plan/v1] }
+        pluginContractVersion: { type: string }
+        releaseGroup: { type: string }
+        revision: { type: string }
+        digest:
+          description: Empty only in the canonical digest input; a compiled plan carries its SHA-256 identity.
+          type: string
+          pattern: '^(sha256:[0-9a-f]{64})?$'
+        selectedDeclarations:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1ResourceVersion" }
+        entryMatches:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1EntryMatch" }
+        authorizedRoutes:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1AuthorizedRoute" }
+        pools:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1BackendPool" }
+        discoveryBindings:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1DiscoveryBinding" }
+        stages:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1Stage" }
+        pluginVersions:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1PluginVersion" }
+        credentialVersions:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1CredentialVersion" }
+        requiredCapabilities:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1CapabilityRequirement" }
+        capabilities:
+          allOf:
+            - $ref: "#/components/schemas/ExecutionPlanV1Strings"
+          deprecated: true
+        bindings:
+          allOf:
+            - $ref: "#/components/schemas/ExecutionPlanV1StringMap"
+          deprecated: true
+    ExecutionPlanV1Strings:
+      type: array
+      items: { type: string }
+    ExecutionPlanV1StringMap:
+      type: object
+      additionalProperties: { type: string }
+    ExecutionPlanV1ResourceVersion:
+      type: object
+      additionalProperties: false
+      required: [namespace, kind, name, revision]
+      properties:
+        namespace: { type: string }
+        kind: { type: string }
+        name: { type: string }
+        revision: { type: string }
+    ExecutionPlanV1EntryMatch:
+      type: object
+      additionalProperties: false
+      required: [entryId, namespace, listener, host, pathPrefix, matchMode, protocolMountId]
+      properties:
+        entryId: { type: string }
+        namespace: { type: string }
+        listener: { type: string }
+        host: { type: string }
+        pathPrefix: { type: string }
+        matchMode: { type: string }
+        protocolMountId: { type: string }
+        authMode: { type: string, enum: [public, trusted] }
+        authMountId: { type: string }
+    ExecutionPlanV1AuthorizedRoute:
+      type: object
+      additionalProperties: false
+      required: [entryId, routeKey, operationId, poolTargets, requiredCapabilities]
+      properties:
+        namespace: { type: string }
+        entryId: { type: string }
+        routeKey: { type: string }
+        operationId: { type: string }
+        poolTargets:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1PoolTarget" }
+        requiredCapabilities: { $ref: "#/components/schemas/ExecutionPlanV1Strings" }
+    ExecutionPlanV1PoolTarget:
+      type: object
+      additionalProperties: false
+      required: [poolId, weight]
+      properties:
+        namespace: { type: string }
+        poolId: { type: string }
+        weight: { type: integer, minimum: -2147483648, maximum: 2147483647 }
+    ExecutionPlanV1BackendPool:
+      type: object
+      additionalProperties: false
+      required: [id, namespace, uid, kind, protocolMountId, staticEndpoints, capabilities]
+      properties:
+        id: { type: string }
+        namespace: { type: string }
+        uid: { type: string }
+        kind: { type: string }
+        protocolMountId: { type: string }
+        upstreamModel: { type: string }
+        staticEndpoints:
+          type: array
+          items: { $ref: "#/components/schemas/ExecutionPlanV1StaticEndpoint" }
+        discoveryBindingId: { type: string }
+        credentialVersionId: { type: string }
+        upstreamAuth: { type: string }
+        capabilities: { $ref: "#/components/schemas/ExecutionPlanV1StringMap" }
+    ExecutionPlanV1StaticEndpoint:
+      type: object
+      additionalProperties: false
+      required: [id, generation, address, selectable, capabilities]
+      properties:
+        id: { type: string }
+        generation: { type: string }
+        address: { type: string }
+        selectable: { type: boolean }
+        exclusionCode: { type: string }
+        capabilities: { $ref: "#/components/schemas/ExecutionPlanV1StringMap" }
+    ExecutionPlanV1DiscoveryBinding:
+      type: object
+      additionalProperties: false
+      required: [poolUid, bindingId]
+      properties:
+        poolUid: { type: string }
+        bindingId: { type: string }
+    ExecutionPlanV1Stage:
+      type: object
+      additionalProperties: false
+      required: [mountId, scope, category, stage, pluginName, pluginVersion, carrier]
+      properties:
+        mountId: { type: string }
+        scope: { type: string }
+        namespace: { type: string }
+        category: { type: string }
+        stage: { type: string }
+        pluginName: { type: string }
+        pluginVersion: { type: string }
+        carrier: { type: string }
+        pluginContractVersion: { type: string }
+        failurePolicy: { type: string }
+        timeoutMillis: { type: integer, minimum: -9223372036854775808, maximum: 9223372036854775807 }
+        scoreWeight: { type: number }
+        optional: { type: boolean }
+        allowedPools: { $ref: "#/components/schemas/ExecutionPlanV1Strings" }
+        config:
+          description: Inline JSON value; the plugin owns its configuration schema.
+          anyOf:
+            - { type: object, nullable: true }
+            - {}
+        name: { type: string, deprecated: true }
+        pluginKey: { type: string, deprecated: true }
+        configJson: { type: string, x-json-schema-content-encoding: base64, deprecated: true }
+    ExecutionPlanV1PluginVersion:
+      type: object
+      additionalProperties: false
+      required: [namespace, name, version, implementationId]
+      properties:
+        namespace: { type: string }
+        name: { type: string }
+        version: { type: string }
+        implementationId: { type: string }
+    ExecutionPlanV1CredentialVersion:
+      type: object
+      additionalProperties: false
+      required: [namespace, name, version]
+      properties:
+        namespace: { type: string }
+        name: { type: string }
+        version: { type: string }
+    ExecutionPlanV1CapabilityRequirement:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string }
+        version: { type: string }
+    PreviewDiff:
+      type: object
+      required: [candidateRevision, selected]
+      properties:
+        baseRevision: { type: string }
+        candidateRevision: { type: string }
+        selected:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResourceSelection"
+    ReleaseRequest:
+      allOf:
+        - $ref: "#/components/schemas/PreviewRequest"
+        - type: object
+          required: [requestId]
+          properties:
+            requestId: { type: string, minLength: 1, description: Idempotency key scoped to the release group. }
+    Release:
+      type: object
+      required: [id, requestId, releaseGroup, baseRevision, candidateRevision, planDigest, state]
+      properties:
+        id: { type: string }
+        requestId: { type: string }
+        releaseGroup: { type: string }
+        baseRevision: { type: string }
+        candidateRevision: { type: string }
+        planDigest: { type: string }
+        state: { type: string, description: Current release state; acceptance is not evidence that every member has applied the plan. }
+        issues:
+          type: array
+          items:
+            $ref: "#/components/schemas/Issue"
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReleaseMemberStatus"
+    ReleaseMemberStatus:
+      type: object
+      required: [instanceId, sessionGeneration, prepared]
+      properties:
+        instanceId: { type: string }
+        sessionGeneration: { type: string }
+        prepared: { type: boolean }
+        appliedRevision: { type: string }
+    ReleaseGroupSnapshot:
+      type: object
+      required: [releaseGroup, committedRevision, committedPlanDigest, revocationWatermark, members, releases, commitRecords, planReferences]
+      properties:
+        releaseGroup: { type: string }
+        committedRevision: { type: string }
+        committedPlanDigest: { type: string }
+        revocationWatermark: { type: integer, minimum: 0 }
+        members:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ReleaseGroupMember"
+        releases:
+          type: object
+          description: Durable coordinator records keyed by release ID. These are not the public Release response objects.
+          additionalProperties:
+            $ref: "#/components/schemas/ReleaseGroupRecord"
+        commitRecords:
+          type: array
+          nullable: true
+          items:
+            $ref: "#/components/schemas/ReleaseGroupCommit"
+        planReferences:
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
+        warming:
+          $ref: "#/components/schemas/ReleaseGroupWarming"
+        error:
+          type: string
+          description: Last coordinator snapshot load error, when present.
+    ReleaseGroupMember:
+      type: object
+      required: [instanceId, sessionGeneration, appliedRevision, appliedPlanDigest, admissionGeneration, admissionRevision, state, selectedSyncVersion]
+      properties:
+        instanceId: { type: string }
+        sessionGeneration: { type: string }
+        appliedRevision: { type: string }
+        appliedPlanDigest: { type: string }
+        awaitingApply:
+          type: boolean
+          description: This session has not confirmed the last recorded applied plan.
+        admissionGeneration: { type: string }
+        admissionRevision: { type: string }
+        state: { type: string }
+        selectedSyncVersion: { type: string }
+        planVersions:
+          type: array
+          items: { type: string }
+        capabilities:
+          type: array
+          items: { type: string }
+    ReleaseGroupPrepare:
+      type: object
+      required: [releaseId, releaseGroup, candidateRevision, planDigest, admissionGeneration, sessionGeneration]
+      properties:
+        releaseId: { type: string }
+        releaseGroup: { type: string }
+        candidateRevision: { type: string }
+        planDigest: { type: string }
+        admissionGeneration: { type: string }
+        sessionGeneration: { type: string }
+    ReleaseGroupPrepared:
+      type: object
+      required: [releaseId, candidateRevision, planDigest, admissionGeneration, sessionGeneration]
+      properties:
+        releaseId: { type: string }
+        candidateRevision: { type: string }
+        planDigest: { type: string }
+        admissionGeneration: { type: string }
+        sessionGeneration: { type: string }
+    ReleaseGroupWarming:
+      type: object
+      description: Coordinator view of the current in-flight candidate, when present.
+      required: [prepare, gateMembers, preparedAcks, committed]
+      properties:
+        prepare:
+          $ref: "#/components/schemas/ReleaseGroupPrepare"
+        gateMembers:
+          type: array
+          items: { type: string }
+        preparedAcks:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ReleaseGroupPrepared"
+        committed: { type: boolean }
+    ReleaseGroupRecord:
+      type: object
+      required: [releaseId, releaseGroup, baseRevision, candidateRevision, planDigest, warmDeadline, revocationWatermark, status, gate, preparedAcks, history]
+      properties:
+        releaseId: { type: string }
+        requestId: { type: string }
+        inputFingerprint: { type: string }
+        releaseGroup: { type: string }
+        baseRevision: { type: string }
+        candidateRevision: { type: string }
+        planDigest: { type: string }
+        plan: { type: string, format: byte, description: "Base64-encoded stored plan bytes, when present. Unlike the preview plan, this field is not a JSON object." }
+        warmDeadline: { type: string, format: date-time }
+        revocationWatermark: { type: integer, minimum: 0 }
+        status: { type: string }
+        failureReason: { type: string }
+        gate:
+          type: object
+          additionalProperties:
+            type: object
+            required: [instanceId, sessionGeneration, admissionGeneration]
+            properties:
+              instanceId: { type: string }
+              sessionGeneration: { type: string }
+              admissionGeneration: { type: string }
+        preparedAcks:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ReleaseGroupPrepared"
+        history:
+          type: array
+          nullable: true
+          items:
+            type: object
+            required: [status, at]
+            properties:
+              status: { type: string }
+              at: { type: string, format: date-time }
+              reason: { type: string }
+        committedAt: { type: string, format: date-time }
+    ReleaseGroupCommit:
+      type: object
+      required: [releaseId, baseRevision, desiredRevision, planDigest, committedAt, revocationWatermark]
+      properties:
+        releaseId: { type: string }
+        baseRevision: { type: string }
+        desiredRevision: { type: string }
+        planDigest: { type: string }
+        committedAt: { type: string, format: date-time }
+        revocationWatermark: { type: integer, minimum: 0 }
+    Issue:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        resource: { type: string }
+        fieldPath: { type: string }
+        stage: { type: string }
+        message: { type: string }
+    InstalledPlugin:
+      type: object
+      required: [name, version, category, runtime, key, publishable]
+      properties:
+        name: { type: string }
+        version: { type: string }
+        category: { type: string }
+        runtime: { type: string }
+        key: { type: string, description: Installed name@version reference. }
+        implementationId: { type: string }
+        carrierProtocol: { type: string }
+        stages:
+          type: array
+          items: { type: string }
+        publishable: { type: boolean }
+        state: { type: string, enum: [registered, preheatable, executable] }
+        note: { type: string }
+    CallerKey:
+      type: object
+      required: [meta, spec]
+      properties:
+        meta:
+          $ref: "#/components/schemas/ResourceMeta"
+        spec:
+          $ref: "#/components/schemas/CallerKeySpec"
+    CallerKeySpec:
+      type: object
+      properties:
+        subject:
+          type: string
+        attrs:
+          type: object
+          additionalProperties:
+            type: string
+        allowedModels:
+          type: array
+          nullable: true
+          description: Omitted or null means no model restriction. An empty array means no models are allowed.
+          items:
+            type: string
+        allowedEntries:
+          type: array
+          description: Omitted or empty means no entry restriction within the namespace.
+          items:
+            type: string
+        keyPrefix:
+          type: string
+        enabled:
+          type: boolean
+        expiresAt:
+          type: string
+        description:
+          type: string
+    CallerKeyWrite:
+      type: object
+      properties:
+        subject:
+          type: string
+          description: Defaults to the resource name on create. Use an empty string on update to reset it to that name.
+        attrs:
+          type: object
+          description: Replaces attributes when present. Use an empty object to clear them.
+          additionalProperties:
+            type: string
+        allowedModels:
+          type: array
+          nullable: true
+          description: Use null to clear the model restriction. An empty array explicitly denies all models.
+          items:
+            type: string
+        allowedEntries:
+          type: array
+          description: Use an empty array to clear the entry restriction.
+          items:
+            type: string
+        enabled:
+          type: boolean
+          description: Enabled on create if omitted; use false to disable.
+        expiresAt:
+          type: string
+          description: An RFC 3339 timestamp, or an empty string to remove expiration.
+        description:
+          type: string
+          description: Use an empty string to clear the description.
+        secret:
+          type: string
+          writeOnly: true
+        rotate:
+          type: boolean
+          description: Replace the secret while preserving any omitted metadata and scopes.
+    CallerKeyWriteResponse:
+      allOf:
+        - $ref: "#/components/schemas/CallerKey"
+        - type: object
+          properties:
+            secret:
+              type: string
+              description: Present only on the response that generated or accepted new secret material.
+    CallerKeyList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CallerKey"
+    ResourceMeta:
+      type: object
+      properties:
+        namespace:
+          type: string
+        name:
+          type: string
+        uid:
+          type: string
+        revision:
+          type: string
+        source:
+          $ref: "#/components/schemas/Source"
+    Source:
+      type: object
+      properties:
+        kind:
+          type: string
+          description: Server-recorded admin or crd. Clients cannot set this in the body.
+        externalId:
+          type: string
+        generation:
+          type: string
+    CredentialWrite:
+      type: object
+      required: [material]
+      properties:
+        material:
+          type: string
+          format: byte
+          minLength: 1
+          writeOnly: true
+          description: Base64-encoded credential material. Never returned by credential or snapshot endpoints.
+        metadata:
+          type: object
+          description: >
+            Caller-supplied metadata. Values are masked in responses, except for
+            the normalized scope. The optional scope key accepts upstream-outbound
+            (the default) or api-key-verification.
+          additionalProperties:
+            type: string
+    CredentialMetadata:
+      type: object
+      required: [meta, versions]
+      additionalProperties: false
+      properties:
+        meta:
+          $ref: "#/components/schemas/ResourceMeta"
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/CredentialVersionMetadata"
+    CredentialVersionMetadata:
+      type: object
+      required: [version, status]
+      additionalProperties: false
+      properties:
+        version: { type: string }
+        status: { type: string, description: Lifecycle status such as active or superseded. }
+        maskedMetadata:
+          type: object
+          description: Metadata keys with masked values, plus the normalized scope. Contains no credential material.
+          additionalProperties: { type: string }
+    APIError:
+      type: object
+      required: [code, message, status]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        status:
+          type: integer
+        issues:
+          type: array
+          items:
+            $ref: "#/components/schemas/Issue"
+        requestId:
+          type: string
+    RevocationRequest:
+      type: object
+      required: [requestId, kind, versionId]
+      properties:
+        requestId: { type: string, minLength: 1 }
+        releaseGroup: { type: string, default: default }
+        kind: { type: string, enum: [credential, plugin] }
+        versionId:
+          type: string
+          description: A fixed namespace/name@version identifier.
+          pattern: '^[^/@\s]+/[^/@\s]+@[^/@\s]+$'
+        cancelInFlight:
+          type: boolean
+          default: false
+          description: Cancel tracked local work after the data plane applies the revocation.
+    Revocation:
+      type: object
+      required: [id, watermark]
+      properties:
+        id: { type: string }
+        watermark: { type: string, pattern: '^[0-9]+$' }
+    WithdrawalRequest:
+      type: object
+      required: [requestId, releaseGroup, instanceId, admissionGeneration, coverageVersion]
+      properties:
+        requestId: { type: string, minLength: 1 }
+        releaseGroup: { type: string, minLength: 1 }
+        instanceId: { type: string, minLength: 1 }
+        admissionGeneration: { type: string, minLength: 1 }
+        sessionGeneration: { type: string }
+        ingressCoverage:
+          type: array
+          items: { type: string }
+        coverageVersion: { type: string, minLength: 1 }
+    WithdrawalIngressConfirmation:
+      type: object
+      required: [evidence]
+      properties:
+        requestId: { type: string }
+        generation: { type: string, description: "If nonempty, must match the withdrawal's coverage version." }
+        evidence:
+          type: string
+          description: Must be handoff or isolated after trimming leading and trailing Unicode whitespace.
+          pattern: "^[\\x09-\\x0d\\x20\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*(handoff|isolated)[\\x09-\\x0d\\x20\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$"
+        incompleteCoverage: { type: boolean }
+    WithdrawalConfirmation:
+      type: object
+      description: Termination confirmation. Does not use ingress evidence or coverage validation.
+      properties:
+        requestId: { type: string }
+        generation: { type: string, description: Ignored for termination confirmations. }
+        evidence: { type: string, description: Optional platform evidence. A successful response records terminated regardless of this string. }
+        incompleteCoverage: { type: boolean, description: Ignored for termination confirmations. }
+    Withdrawal:
+      type: object
+      required: [id, releaseGroup, instanceId, state, ingressConfirmed, dataPlaneDraining, instanceDrained, terminationConfirmed]
+      properties:
+        id: { type: string }
+        releaseGroup: { type: string }
+        instanceId: { type: string }
+        state: { type: string }
+        ingressConfirmed: { type: boolean }
+        dataPlaneDraining: { type: boolean }
+        instanceDrained: { type: boolean }
+        terminationConfirmed: { type: boolean }
+        losslessComplete: { type: boolean }
+        forceCancelCount: { type: integer, format: int64, minimum: 0 }
+        coverageVersion: { type: string }
+        evidence: { type: string }
+  responses:
+    ListenerUnauthorized:
+      description: Admin authentication is required on this listener
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ListenerError"
+    DashboardAuthenticated:
+      description: Authenticated Dashboard request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/DashboardAuthenticated"
+    DiscoveryEndpointInventory:
+      description: Authoritative endpoint inventory
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/DiscoveryEndpointInventory"
+    Unauthorized:
+      description: The request did not supply valid authentication
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    Forbidden:
+      description: The authenticated request is not allowed to perform this operation
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    NotFound:
+      description: The requested resource does not exist in this scope
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    Unavailable:
+      description: A dependency or the required runtime is unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    DiscoveryPreconditionFailed:
+      description: The writer generation, inventory version or digest, or observation round does not match authoritative state
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    Withdrawal:
+      description: Withdrawal state, coverage, and drain outcome
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Withdrawal"
+    InvalidArgument:
+      description: Malformed JSON or invalid request fields
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    Conflict:
+      description: Baseline, generation, or idempotency conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    PreconditionFailed:
+      description: If-Match does not match the current resource revision
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    DependencyError:
+      description: A dependency or required capability failed before acceptance
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"

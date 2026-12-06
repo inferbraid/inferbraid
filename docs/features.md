@@ -1,0 +1,40 @@
+# Features and roadmap
+
+English | [简体中文](features.zh-CN.md)
+
+This page lists what users can deploy today and the major areas under
+development. **Implemented** is scoped to the uses described. **Experimental**
+means some pieces exist but aren't supported in the Core release path.
+**Planned** indicates direction, not a release date.
+
+## Available today
+
+| Feature | Status | What you can do |
+| --- | --- | --- |
+| AI inference gateway | Implemented | Expose stable model names via OpenAI-compatible Chat (JSON and streaming SSE) and model listing, while changing the model names or providers behind them. |
+| Two-level model routing | Implemented | Route across service pools, then select replicas within self-hosted pools. Use static or dynamically discovered replicas, or connect to a third-party HTTPS model API. |
+| Pluggable routing | Implemented | Compose built-in policies or plug in your own pool matching/filtering and replica filtering/scoring over a local gRPC socket. See the [plugin guide](plugins.md). |
+| Access and credentials | Implemented | Scope and rotate caller API keys, manage upstream credentials separately, and revoke an upstream credential or plugin version without restarting the gateway. |
+| Configuration and operations | Implemented | Use the embedded Dashboard, CLI, or Admin REST API to manage configuration, preview and publish revisions, roll back, and inspect live status. Routing Explain is available in merged mode. |
+| Availability and lifecycle | Implemented | Publish versioned plans, configure cross-pool failover where retry is safe, and drain instances for replacement. Lossless drain depends on the ingress configuration. |
+| Observability and usage | Implemented | Inspect metrics and redacted events, and collect token counts reported by upstreams. Core does not perform billing. |
+| Deployment | Implemented | Start from a Linux binary or OCI image with SQLite, or run separate control and data planes with PostgreSQL and mTLS. See the [quickstart](quickstart.md). |
+
+## Roadmap
+
+| Feature area | Status | Direction |
+| --- | --- | --- |
+| More model APIs and stateful inference | Experimental | Expand beyond Chat, including stateful OpenAI Responses and additional provider protocols. |
+| Disaggregated model serving | Experimental | Support prefill/decode execution in the live gateway. |
+| Cache- and session-aware routing | Planned | Add more replica placement policies and privacy-scoped routing signals. |
+| Broader plugin ecosystem | Experimental / Planned | Evaluate WASM, CEL, and remote gRPC; open additional extension points such as auth, admission, transforms, and observers when their host contracts are ready. |
+| More management and storage options | Experimental / Planned | MySQL is experimental. Admin gRPC and routing Explain in split mode are planned; reserved RPCs are not live yet. |
+| Kubernetes Operator | Experimental | The separate [Operator](../operator/) module can reconcile supported Kubernetes resources through the Admin API. It is not part of the Core release artifacts. The real-cluster check, `make test-k8s-e2e`, is opt-in and is not a tag-release gate. |
+| Gateway API and EPP | Planned | Add Kubernetes Gateway API integration and separately delegated endpoint selection. |
+
+## Production acceptance
+
+The [deployment guide](../deploy/core/README.md) covers production setup and
+upgrade boundaries. Run the [production candidate gate](../tests/perf/README.md#production-candidate-workload)
+with your model backends, ingress, and workload before accepting a rollout.
+Published artifacts and passing mock tests do not establish production SLOs.

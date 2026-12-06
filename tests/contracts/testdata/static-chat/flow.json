@@ -1,0 +1,14 @@
+{
+  "steps": [
+    "Admin write declarations",
+    "POST /admin/v1/releases/preview",
+    "POST /admin/v1/releases",
+    "Wait for Applied and AdmissionGranted",
+    "POST /v1/chat/completions with model mock-gpt"
+  ],
+  "streamUpgrade": {
+    "publishRevision": "revision-2",
+    "oldRequestBehavior": "The in-flight SSE request remains pinned to revision-1 until end.",
+    "newRequestBehavior": "Requests admitted after activation use revision-2."
+  }
+}

@@ -1,0 +1,117 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbraid-data-plane
+  labels:
+    app.kubernetes.io/name: inferbraid
+    app.kubernetes.io/component: data-plane
+spec:
+  # This workload has one stable runtime identity and one client certificate.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: inferbraid-data-plane
+  template:
+    metadata:
+      labels:
+        app: inferbraid-data-plane
+        app.kubernetes.io/name: inferbraid
+        app.kubernetes.io/component: data-plane
+    spec:
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: inferbraid
+          image: IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          args:
+            - serve
+            - --mode=dp
+            - --production
+            - --service-id=inferbraid-data-plane
+            - --release-group=production
+            - --listen=:8080
+            - --control-url=https://inferbraid-control-plane:9091
+            - --tls-cert=/var/run/inferbraid/tls/tls.crt
+            - --tls-key=/var/run/inferbraid/tls/tls.key
+            - --tls-ca=/var/run/inferbraid/trust/ca.crt
+          env:
+            - name: PROBE_TLS
+              value: "0"
+            - name: PROBE_TIMEOUT_SECONDS
+              value: "3"
+          ports:
+            - name: inference
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          # /readyz returns 503 until a plan is applied and admission is open.
+          # Ingress must still confirm L7 isolation before replacing an old DP.
+          livenessProbe:
+            exec:
+              command:
+                - /usr/local/bin/inferbraid-kube-probe
+                - http://127.0.0.1:8080/healthz
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 4
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - /usr/local/bin/inferbraid-kube-probe
+                - http://127.0.0.1:8080/readyz
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          volumeMounts:
+            - name: tls
+              mountPath: /var/run/inferbraid/tls
+              readOnly: true
+            - name: trust
+              mountPath: /var/run/inferbraid/trust
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: inferbraid-data-tls
+            defaultMode: 0440
+        - name: trust
+          configMap:
+            name: inferbraid-runtime-trust
+            defaultMode: 0444
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbraid-data-plane
+  labels:
+    app.kubernetes.io/name: inferbraid
+    app.kubernetes.io/component: data-plane
+spec:
+  selector:
+    app: inferbraid-data-plane
+  ports:
+    - name: inference
+      port: 8080
+      targetPort: inference

@@ -1,0 +1,22 @@
+[
+  {
+    "id": "release-1",
+    "requestId": "publish-static-chat-1",
+    "releaseGroup": "local",
+    "baseRevision": "",
+    "candidateRevision": "revision-1",
+    "planDigest": "sha256:d3ca0b82884329cced084e29d464b1e1f84cfb576c05db1ead56b6db235ab02d",
+    "state": "Converged",
+    "weights": {"pool-a": 100, "pool-b": 0}
+  },
+  {
+    "id": "release-2",
+    "requestId": "publish-static-chat-2",
+    "releaseGroup": "local",
+    "baseRevision": "revision-1",
+    "candidateRevision": "revision-2",
+    "planDigest": "sha256:732eaa01900e0f9487525fa5623caa6298b56b8e7deb3f6374c9f4554bd6a443",
+    "state": "Converged",
+    "weights": {"pool-a": 0, "pool-b": 100}
+  }
+]

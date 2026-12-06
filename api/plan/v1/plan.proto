@@ -1,0 +1,128 @@
+syntax = "proto3";
+
+package inferbraid.plan.v1;
+
+option go_package = "github.com/inferbraid/inferbraid/api/plan/v1;planv1";
+
+// Plan is a non-live Protobuf projection of the immutable data-plane plan.
+// plan.schema.json defines the live JSON shape. Neither Protobuf binary nor
+// ProtoJSON is used for runtime delivery or the canonical plan digest.
+message Plan {
+  string schema_version = 1;
+  string release_group = 2;
+  string revision = 3;
+  string digest = 4;
+  repeated ResourceVersion selected_declarations = 5;
+  repeated EntryMatch entry_matches = 6;
+  repeated AuthorizedRoute authorized_routes = 7;
+  repeated BackendPool pools = 8;
+  repeated DiscoveryBinding discovery_bindings = 9;
+  repeated Stage stages = 10;
+  repeated PinnedPluginVersion plugin_versions = 11;
+  repeated PinnedCredentialVersion credential_versions = 12;
+  repeated CapabilityRequirement required_capabilities = 13;
+  reserved 14, 15;
+  string plugin_contract_version = 16;
+  repeated string capabilities = 17;
+  map<string, string> bindings = 18;
+}
+
+message ResourceVersion {
+  string namespace = 1;
+  string kind = 2;
+  string name = 3;
+  string revision = 4;
+}
+
+message EntryMatch {
+  string entry_id = 1;
+  string namespace = 2;
+  string listener = 3;
+  string host = 4;
+  string path_prefix = 5;
+  string match_mode = 6;
+  string protocol_mount_id = 7;
+  string auth_mount_id = 8;
+  string auth_mode = 9;
+}
+
+message AuthorizedRoute {
+  string entry_id = 1;
+  string route_key = 2;
+  string operation_id = 3;
+  repeated PoolTarget pool_targets = 4;
+  repeated string required_capabilities = 5;
+  string namespace = 6;
+}
+
+message PoolTarget {
+  string pool_id = 1;
+  int32 weight = 2;
+  string namespace = 3;
+}
+
+message BackendPool {
+  string id = 1;
+  string namespace = 2;
+  string uid = 3;
+  string kind = 4;
+  string protocol_mount_id = 5;
+  string upstream_model = 6;
+  repeated StaticEndpoint static_endpoints = 7;
+  string discovery_binding_id = 8;
+  string credential_version_id = 9;
+  string upstream_auth = 10;
+  map<string, string> capabilities = 11;
+}
+
+message StaticEndpoint {
+  string id = 1;
+  string generation = 2;
+  string address = 3;
+  bool selectable = 4;
+  string exclusion_code = 5;
+  map<string, string> capabilities = 6;
+}
+
+message DiscoveryBinding {
+  string pool_uid = 1;
+  string binding_id = 2;
+}
+
+message Stage {
+  string mount_id = 1;
+  string scope = 2;
+  string category = 3;
+  string stage = 4;
+  string plugin_name = 5;
+  string plugin_version = 6;
+  string carrier = 7;
+  bytes config_json = 8;
+  reserved 9;
+  string namespace = 10;
+  string plugin_contract_version = 11;
+  string failure_policy = 12;
+  int64 timeout_millis = 13;
+  double score_weight = 14;
+  bool optional = 15;
+  repeated string allowed_pools = 16;
+  bytes config = 17; // Raw JSON bytes for the live plan's inline config value.
+}
+
+message PinnedPluginVersion {
+  string namespace = 1;
+  string name = 2;
+  string version = 3;
+  string implementation_id = 4;
+}
+
+message PinnedCredentialVersion {
+  string namespace = 1;
+  string name = 2;
+  string version = 3;
+}
+
+message CapabilityRequirement {
+  string name = 1;
+  string version = 2;
+}

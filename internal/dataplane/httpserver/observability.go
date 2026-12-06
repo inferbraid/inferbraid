@@ -1,0 +1,270 @@
+package httpserver
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
+	"github.com/inferbraid/inferbraid/sdk/go/meta"
+	"github.com/inferbraid/inferbraid/sdk/go/plugin"
+)
+
+const (
+	maxObserverDeliveries = 64
+	maxObserverTextBytes  = 256
+	observerTimeout       = 2 * time.Second
+)
+
+func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[string]plugin.Observer) []plugin.Observer {
+	if len(observers) == 0 {
+		return nil
+	}
+	namespace := entry.Namespace
+	if namespace == "" {
+		namespace = "default"
+	}
+	scope := "entry/" + entry.EntryID
+	if namespace != "default" {
+		scope = namespace + "/" + scope
+	}
+	var result []plugin.Observer
+	for _, stage := range applied.Stages {
+		if stage.StageNamespace() == namespace && stage.Scope == scope && stage.Category == string(plugin.CategoryObserver) &&
+			stage.Stage == plugin.StageConsumeEvents {
+			if observer := observers[stage.MountID]; observer != nil {
+				result = append(result, observer)
+			}
+		}
+	}
+	return result
+}
+
+// observerDelivery tracks the server-wide in-flight budget. The mutex only
+// protects bookkeeping; observer code and waiters never hold it.
+type observerDelivery struct {
+	mu      sync.Mutex
+	active  int
+	idle    chan struct{}
+	dropped atomic.Uint64
+}
+
+func (d *observerDelivery) tryStart() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.active >= maxObserverDeliveries {
+		d.dropped.Add(1)
+		return false
+	}
+	if d.active == 0 {
+		d.idle = make(chan struct{})
+	}
+	d.active++
+	return true
+}
+
+func (d *observerDelivery) done() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.active--
+	if d.active == 0 {
+		close(d.idle)
+		d.idle = nil
+	}
+}
+
+// WaitObservers waits for the current deliveries to reach zero. To drain an
+// entire shutdown, stop ingress and wait for request handlers before calling it.
+func (s *Server) WaitObservers(ctx context.Context) error {
+	d := &s.observerDelivery
+	d.mu.Lock()
+	idle := d.idle
+	d.mu.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// DroppedObserverDeliveries reports event/mount pairs discarded by the HTTP
+// host before calling an observer. It does not include plugin failures or acks.
+func (s *Server) DroppedObserverDeliveries() uint64 {
+	return s.observerDelivery.dropped.Load()
+}
+
+func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []plugin.Observer, event observerEvent) {
+	if len(observers) == 0 {
+		return
+	}
+	if !event.bounded() {
+		s.observerDelivery.dropped.Add(uint64(len(observers)))
+		return
+	}
+	var id string
+	for _, observer := range observers {
+		if !s.observerDelivery.tryStart() {
+			continue
+		}
+		release := pinned.RetainRuntime()
+		if release == nil {
+			s.observerDelivery.dropped.Add(1)
+			s.observerDelivery.done()
+			continue
+		}
+		if id == "" {
+			id = newHostRequestID()
+		}
+		go func(id string) {
+			defer s.observerDelivery.done()
+			defer release()
+			ctx, cancel := context.WithTimeout(context.Background(), observerTimeout)
+			defer cancel()
+			ctx = plugin.WithCall(ctx, plugin.CallContext{
+				RequestID: event.requestID, AttemptID: event.attemptID, Mode: plugin.CallModeLive,
+			})
+			_, _ = observer.ConsumeEvents(ctx, plugin.EventBatch{Events: []plugin.Event{event.project(id)}})
+		}(id)
+	}
+}
+
+const (
+	requestCompleted = "request.completed"
+	requestFailed    = "request.failed"
+	attemptFailed    = "attempt.failed"
+	usageObserved    = "usage"
+	streamFirstToken = "stream.first_token"
+	streamAborted    = "stream.aborted"
+)
+
+// observerEvent is the host allowlist, not a general-purpose plugin event.
+// Identities come from the matched plan and host-generated correlation IDs.
+// Result and failure labels are host classifications, never raw errors.
+type observerEvent struct {
+	kind, requestID, attemptID    string
+	namespace, entryID, routeKey  string
+	operationID, poolID, listener string
+	result, failureKind           string
+	durationMs                    int64
+	status, attempts              int
+	usage                         meta.Usage
+}
+
+func (e observerEvent) bounded() bool {
+	switch e.kind {
+	case requestCompleted, requestFailed, attemptFailed, usageObserved, streamFirstToken, streamAborted:
+	default:
+		return false
+	}
+	// With no arbitrary maps or slices, limiting every value bounds the size
+	// of the entire event before allocating any observer payloads.
+	for _, text := range []string{
+		e.kind, e.requestID, e.attemptID, e.namespace, e.entryID, e.routeKey,
+		e.operationID, e.poolID, e.listener, e.result, e.failureKind,
+		string(e.usage.Availability), e.usage.Semantics,
+	} {
+		if len(text) > maxObserverTextBytes {
+			return false
+		}
+	}
+	return true
+}
+
+// project creates a fresh event and copies optional usage counts for each
+// observer. A plugin cannot change what any other mount receives.
+func (e observerEvent) project(id string) plugin.Event {
+	payload := map[string]any{
+		"event": e.kind, "namespace": e.namespace, "entryId": e.entryID,
+		"poolId": e.poolID, "hostRequestId": e.requestID,
+	}
+	switch e.kind {
+	case requestCompleted, requestFailed:
+		payload["listener"], payload["status"], payload["durationMs"] = e.listener, e.status, e.durationMs
+		payload["result"], payload["failureKind"], payload["attempts"] = e.result, e.failureKind, e.attempts
+	default:
+		payload["routeKey"], payload["operationId"], payload["attemptId"] = e.routeKey, e.operationID, e.attemptID
+	}
+	switch e.kind {
+	case usageObserved:
+		payload["result"] = e.result
+		payload["clientVisible"] = e.result == "completed" && e.usage.Availability != meta.UsageNotApplicable
+		payload["usage"] = meta.Usage{
+			Availability: e.usage.Availability, Semantics: e.usage.Semantics,
+			InputTokens:  cloneTokenCount(e.usage.InputTokens),
+			OutputTokens: cloneTokenCount(e.usage.OutputTokens),
+			TotalTokens:  cloneTokenCount(e.usage.TotalTokens),
+		}
+	case streamFirstToken:
+		payload["durationMs"], payload["stream"] = e.durationMs, "sse"
+	case streamAborted:
+		payload["result"] = "aborted"
+	case attemptFailed:
+		payload["result"], payload["failureKind"] = "failed", e.failureKind
+	}
+	return plugin.Event{ID: id, RequestID: e.requestID, AttemptID: e.attemptID, Type: e.kind, Payload: payload}
+}
+
+func cloneTokenCount(count *int64) *int64 {
+	if count == nil {
+		return nil
+	}
+	value := *count
+	return &value
+}
+
+func attemptEvent(kind, requestID, attemptID string, entry planv1.EntryMatch, route planv1.AuthorizedRoute, poolID string) observerEvent {
+	return observerEvent{
+		kind: kind, requestID: requestID, attemptID: attemptID, namespace: entry.Namespace, entryID: entry.EntryID,
+		routeKey: route.RouteKey, operationID: route.OperationID, poolID: poolID,
+	}
+}
+
+func emitUsage(
+	emit func(observerEvent),
+	requestID, attemptID string,
+	entry planv1.EntryMatch, route planv1.AuthorizedRoute,
+	poolID, result string, usage meta.Usage,
+) {
+	event := attemptEvent(usageObserved, requestID, attemptID, entry, route, poolID)
+	event.result, event.usage = result, usage
+	emit(event)
+}
+
+func emitFirstToken(
+	emit func(observerEvent),
+	requestID, attemptID string,
+	entry planv1.EntryMatch, route planv1.AuthorizedRoute,
+	poolID string, latency time.Duration,
+) {
+	event := attemptEvent(streamFirstToken, requestID, attemptID, entry, route, poolID)
+	event.durationMs = latency.Milliseconds()
+	emit(event)
+}
+
+func emitAttemptFailure(
+	emit func(observerEvent),
+	requestID, attemptID string,
+	entry planv1.EntryMatch, route planv1.AuthorizedRoute,
+	poolID, failureKind string,
+) {
+	event := attemptEvent(attemptFailed, requestID, attemptID, entry, route, poolID)
+	event.failureKind = failureKind
+	emit(event)
+}
+
+func stateObserverFailureKind(reason string) string {
+	switch reason {
+	case "state_store_unavailable", "incomplete_state_ref", "state_ref_expired",
+		"state_domain_mismatch", "state_namespace_mismatch", "state_subject_mismatch", "state_route_mismatch",
+		"state_resolve_unavailable", "state_validation_rejected", "state_ref_unknown", "state_owner_mismatch", "state_generation_mismatch":
+		return reason
+	default:
+		return "state_ref_rejected"
+	}
+}

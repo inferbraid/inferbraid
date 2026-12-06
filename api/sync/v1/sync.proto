@@ -1,0 +1,227 @@
+syntax = "proto3";
+
+package inferbraid.sync.v1;
+
+option go_package = "github.com/inferbraid/inferbraid/api/sync/v1;syncv1";
+
+// ControlSync is a reserved gRPC projection. The split runtime uses an mTLS
+// HTTP JSON exchange, documented in README.md and http-exchange.schema.json.
+// Its outer exchange envelope is not a ControlMessage.
+service ControlSync {
+  rpc Connect(stream ControlMessage) returns (stream ControlMessage);
+}
+
+// ControlMessage projects logical message bodies only. The live HTTP
+// connection ID, plan shards, and caller-key snapshot are envelope fields,
+// not alternatives in this oneof.
+message ControlMessage {
+  oneof body {
+    Hello hello = 1;
+    HelloAck hello_ack = 2;
+    Prepare prepare = 3;
+    Prepared prepared = 4;
+    Nack nack = 5;
+    Activate activate = 6;
+    Applied applied = 7;
+    RequestAdmission request_admission = 8;
+    AdmissionGranted admission_granted = 9;
+    Drain drain = 10;
+    Draining draining = 11;
+    InstanceDrained instance_drained = 12;
+    Refresh refresh = 13;
+    RefreshResult refresh_result = 14;
+    Drained drained = 15;
+    Snapshot snapshot = 16;
+    Delta delta = 17;
+    Resync resync = 18;
+  }
+  reserved 19, 20;
+}
+
+message Hello {
+  string instance_id = 1;
+  string applied_revision = 2;
+  repeated string sync_versions = 3;
+  repeated string plan_versions = 4;
+  repeated string capabilities = 5;
+  repeated StreamCursor stream_cursors = 6;
+  repeated ImplementationVersion builtin_versions = 7;
+}
+
+message HelloAck {
+  string release_group = 1;
+  string selected_sync_version = 2;
+  string session_generation = 3;
+}
+
+message Prepare {
+  string release_id = 1;
+  string release_group = 2;
+  string candidate_revision = 3;
+  string plan_digest = 4;
+  string admission_generation = 5;
+  string session_generation = 6;
+}
+
+message Prepared {
+  string release_id = 1;
+  string candidate_revision = 2;
+  string plan_digest = 3;
+  string admission_generation = 4;
+  string session_generation = 5;
+}
+
+message Nack {
+  string release_id = 1;
+  string stage = 2;
+  string reason = 3;
+}
+
+message Activate {
+  string revision = 1;
+  string plan_digest = 2;
+  string release_id = 3;
+  string release_group = 4;
+  string session_generation = 5;
+}
+
+message Applied {
+  string revision = 1;
+  string plan_digest = 2;
+  string release_id = 3;
+  string release_group = 4;
+  string session_generation = 5;
+}
+
+message Drained {
+  string release_group = 1;
+  string revision = 2;
+  string plan_digest = 3;
+  string session_generation = 4;
+}
+
+message RequestAdmission {
+  string revision = 1;
+  string plan_digest = 2;
+  string session_generation = 3;
+  string release_id = 4;
+  string release_group = 5;
+}
+
+message AdmissionGranted {
+  string admission_generation = 1;
+  string revision = 2;
+  string plan_digest = 3;
+  string session_generation = 4;
+}
+
+message Drain {
+  string withdrawal_id = 1;
+  string instance_id = 2;
+  string admission_generation = 3;
+  string session_generation = 4;
+}
+
+message Draining {
+  string withdrawal_id = 1;
+  string session_generation = 2;
+}
+
+message InstanceDrained {
+  string withdrawal_id = 1;
+  string session_generation = 2;
+}
+
+message Refresh {
+  string refresh_id = 1;
+  StreamScope scope = 2;
+  string version = 3;
+  string session_generation = 4;
+  reserved 5;
+}
+
+message RefreshResult {
+  string refresh_id = 1;
+  StreamScope scope = 2;
+  string version = 3;
+  string digest = 4;
+  bytes snapshot = 5;
+  string session_generation = 6;
+  reserved 7;
+}
+
+enum StreamKind {
+  STREAM_KIND_UNSPECIFIED = 0;
+  STREAM_KIND_CONFIG = 1;
+  STREAM_KIND_ENDPOINTS = 2;
+  STREAM_KIND_REVOCATIONS = 3;
+}
+
+message StreamScope {
+  StreamKind kind = 1;
+  string release_group = 2;
+  string pool_uid = 3;
+  string binding_id = 4;
+}
+
+message StreamCursor {
+  StreamScope scope = 1;
+  string baseline = 2;
+  string version = 3;
+}
+
+message ImplementationVersion {
+  string name = 1;
+  string version = 2;
+}
+
+message Snapshot {
+  StreamScope scope = 1;
+  string baseline = 2;
+  string version = 3;
+  string digest = 4;
+  bytes payload = 5;
+  string session_generation = 6;
+}
+
+message Delta {
+  StreamScope scope = 1;
+  string baseline = 2;
+  string previous_version = 3;
+  string version = 4;
+  string digest = 5;
+  bytes payload = 6;
+  string session_generation = 7;
+}
+
+message Resync {
+  StreamScope scope = 1;
+  string known_baseline = 2;
+  string known_version = 3;
+  string reason = 4;
+  string session_generation = 5;
+}
+
+// CredentialDelivery is a reserved gRPC projection. The split runtime
+// delivers immutable credential versions over a separate mTLS HTTP JSON path.
+service CredentialDelivery {
+  rpc GetVersions(GetVersionsRequest) returns (GetVersionsResponse);
+}
+
+message GetVersionsRequest {
+  string plan_identity = 1;
+  repeated string credential_versions = 2;
+  string session_generation = 3;
+}
+
+message GetVersionsResponse {
+  repeated CredentialMaterial credentials = 1;
+}
+
+message CredentialMaterial {
+  string version_id = 1;
+  bytes ciphertext = 2; // delivered over mTLS; plaintext handling is DP-local
+  string reject_code = 3;
+  string reject_reason = 4;
+  reserved 5;
+}

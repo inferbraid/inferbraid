@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="540" viewBox="0 0 1120 540" role="img" aria-labelledby="title description">
+  <title id="title">InferBraid architecture</title>
+  <desc id="description">Operators publish versioned plans through the control plane, which owns the configuration store. Clients send inference requests to the data plane. It authenticates each request, selects a pool at L1, and selects a replica at L2 for self-hosted pools only. The data plane can call routing plugins over a local Unix socket.</desc>
+  <defs>
+    <marker id="request" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="7" markerHeight="6" orient="auto">
+      <path d="M0 0L10 4L0 8Z" fill="#2563eb"/>
+    </marker>
+    <marker id="config" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="7" markerHeight="6" orient="auto">
+      <path d="M0 0L10 4L0 8Z" fill="#b45309"/>
+    </marker>
+    <marker id="plugin" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="7" markerHeight="6" orient="auto">
+      <path d="M0 0L10 4L0 8Z" fill="#7c3aed"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, 'Helvetica Neue', Arial, sans-serif; fill: #111827; }
+    .title { font-size: 24px; font-weight: 700; }
+    .label { font-size: 17px; font-weight: 650; }
+    .detail { font-size: 14px; fill: #475569; }
+    .control { fill: none; stroke: #b45309; stroke-width: 2; stroke-dasharray: 6 4; marker-end: url(#config); }
+    .inference { fill: none; stroke: #2563eb; stroke-width: 2.5; marker-end: url(#request); }
+    .decision { fill: none; stroke: #7c3aed; stroke-width: 2; stroke-dasharray: 2 4; marker-end: url(#plugin); }
+  </style>
+
+  <rect x="1" y="1" width="1118" height="538" rx="20" fill="#fff" stroke="#e2e8f0"/>
+  <rect x="246" y="36" width="544" height="156" rx="14" fill="#fffbeb" stroke="#d8a64d" stroke-dasharray="6 4"/>
+  <rect x="246" y="244" width="544" height="160" rx="14" fill="#eff6ff" stroke="#83a9e3" stroke-dasharray="6 4"/>
+
+  <text class="title" x="268" y="72">Control plane</text>
+  <text class="title" x="268" y="278">Data plane</text>
+
+  <rect x="40" y="100" width="154" height="68" rx="8" fill="#fff" stroke="#cbd5e1"/>
+  <text class="label" x="117" y="128" text-anchor="middle">Operators</text>
+  <text class="detail" x="117" y="150" text-anchor="middle">Dashboard / CLI</text>
+
+  <rect x="303" y="100" width="430" height="68" rx="8" fill="#fff" stroke="#f1ca86"/>
+  <text class="label" x="518" y="128" text-anchor="middle">Admin API · Compiler · Release</text>
+  <text class="detail" x="518" y="150" text-anchor="middle">Save drafts, preview and gate activation</text>
+
+  <path d="M880 112c0-16 200-16 200 0v42c0 16-200 16-200 0Z" fill="#fff" stroke="#cbd5e1"/>
+  <path d="M880 112c0 16 200 16 200 0" fill="none" stroke="#cbd5e1"/>
+  <text class="label" x="980" y="139" text-anchor="middle">Configuration store</text>
+  <text class="detail" x="980" y="157" text-anchor="middle">Control plane only</text>
+
+  <path class="control" d="M194 134H303"/>
+  <path class="control" d="M733 134H880"/>
+  <path class="control" d="M518 168V244"/>
+  <rect x="534" y="202" width="120" height="22" rx="4" fill="#fff"/>
+  <text class="detail" x="540" y="218">Versioned plan</text>
+
+  <rect x="40" y="296" width="154" height="64" rx="8" fill="#fff" stroke="#cbd5e1"/>
+  <text class="label" x="117" y="323" text-anchor="middle">Clients</text>
+  <text class="detail" x="117" y="345" text-anchor="middle">OpenAI Chat</text>
+
+  <rect x="268" y="296" width="137" height="64" rx="8" fill="#fff" stroke="#a9c5ed"/>
+  <text class="label" x="336" y="323" text-anchor="middle">Entry &amp; auth</text>
+  <text class="detail" x="336" y="345" text-anchor="middle">Match and authorize</text>
+
+  <rect x="443" y="296" width="118" height="64" rx="8" fill="#fff" stroke="#a9c5ed"/>
+  <text class="label" x="502" y="323" text-anchor="middle">L1</text>
+  <text class="detail" x="502" y="345" text-anchor="middle">Pick a pool</text>
+
+  <rect x="599" y="296" width="168" height="64" rx="8" fill="#fff" stroke="#a9c5ed"/>
+  <text class="label" x="683" y="323" text-anchor="middle">L2</text>
+  <text class="detail" x="683" y="345" text-anchor="middle">Pick a replica</text>
+
+  <rect x="880" y="296" width="200" height="64" rx="8" fill="#fff" stroke="#cbd5e1"/>
+  <text class="label" x="980" y="323" text-anchor="middle">Model backends</text>
+  <text class="detail" x="980" y="345" text-anchor="middle">Self-hosted / External API</text>
+
+  <path class="inference" d="M194 328H268"/>
+  <path class="inference" d="M405 328H443"/>
+  <path class="inference" d="M561 328H599"/>
+  <path class="inference" d="M767 328H880"/>
+  <text class="detail" x="268" y="386">External API pools skip L2.</text>
+
+  <path class="decision" d="M683 404V448"/>
+  <rect x="436" y="448" width="354" height="55" rx="8" fill="#faf5ff" stroke="#c4a4ed"/>
+  <text class="label" x="613" y="470" text-anchor="middle">Third-party L1 / L2 plugins</text>
+  <text class="detail" x="613" y="490" text-anchor="middle">Protobuf over a local Unix socket</text>
+
+  <path class="control" d="M40 453H72"/>
+  <text class="detail" x="82" y="458">Configuration</text>
+  <path class="inference" d="M40 473H72"/>
+  <text class="detail" x="82" y="478">Inference request</text>
+  <path class="decision" d="M40 493H72"/>
+  <text class="detail" x="82" y="498">Decision RPC</text>
+</svg>

@@ -1,0 +1,363 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "InferBraid split-runtime control exchange",
+  "description": "JSON request and successful response for POST /internal/control-sync/v1/exchange. Validate against $defs/request or $defs/response.",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectionId": { "type": "string" },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/controlMessage" } },
+        "callerKeyVersion": { "$ref": "#/$defs/uint64", "description": "Unordered content identity paired with the currently applied generation." },
+        "callerKeyGeneration": { "$ref": "#/$defs/uint64", "description": "Latest applied ordered generation. Zero requests a baseline; omission negotiates ordered support and does not request verification records." }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connectionId"],
+      "properties": {
+        "connectionId": { "$ref": "#/$defs/identity" },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/controlMessage" } },
+        "planShards": { "type": "array", "items": { "$ref": "#/$defs/planShard" } },
+        "callerKeys": { "$ref": "#/$defs/callerKeySnapshot" },
+        "callerKeyAuthority": { "$ref": "#/$defs/callerKeyAuthority" }
+      },
+      "dependentSchemas": {
+        "callerKeyAuthority": {
+          "if": { "properties": { "callerKeyAuthority": { "properties": { "status": { "const": "snapshot" } } } } },
+          "then": {
+            "required": ["callerKeys"],
+            "properties": {
+              "callerKeys": { "required": ["generation"], "properties": { "generation": { "minimum": 1 } } }
+            }
+          },
+          "else": { "not": { "required": ["callerKeys"] } }
+        }
+      }
+    },
+    "controlMessage": {
+      "description": "Exactly one logical body. Session binding, version negotiation, and digest verification remain runtime checks.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "hello": { "$ref": "#/$defs/hello" },
+        "helloAck": { "$ref": "#/$defs/helloAck" },
+        "prepare": { "$ref": "#/$defs/prepare" },
+        "prepared": { "$ref": "#/$defs/prepared" },
+        "nack": { "$ref": "#/$defs/nack" },
+        "activate": { "$ref": "#/$defs/activate" },
+        "applied": { "$ref": "#/$defs/applied" },
+        "requestAdmission": { "$ref": "#/$defs/requestAdmission" },
+        "admissionGranted": { "$ref": "#/$defs/admissionGranted" },
+        "drain": { "$ref": "#/$defs/drain" },
+        "draining": { "$ref": "#/$defs/withdrawalReport" },
+        "instanceDrained": { "$ref": "#/$defs/withdrawalReport" },
+        "refresh": { "$ref": "#/$defs/refresh" },
+        "refreshResult": { "$ref": "#/$defs/refreshResult" },
+        "drained": { "$ref": "#/$defs/drained" },
+        "snapshot": { "$ref": "#/$defs/snapshot" },
+        "delta": { "$ref": "#/$defs/delta" },
+        "resync": { "$ref": "#/$defs/resync" }
+      }
+    },
+    "identity": { "type": "string", "minLength": 1 },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "base64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+    },
+    "hello": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "appliedRevision"],
+      "properties": {
+        "instanceId": { "$ref": "#/$defs/identity" },
+        "appliedRevision": { "type": "string", "description": "Empty before the first plan is applied." },
+        "syncVersions": { "$ref": "#/$defs/strings" },
+        "planVersions": { "$ref": "#/$defs/strings" },
+        "capabilities": { "$ref": "#/$defs/strings" },
+        "streamCursors": { "type": "array", "items": { "$ref": "#/$defs/streamCursor" } },
+        "builtinVersions": { "type": "array", "items": { "$ref": "#/$defs/implementationVersion" } }
+      }
+    },
+    "helloAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["releaseGroup", "selectedSyncVersion", "sessionGeneration"],
+      "properties": {
+        "releaseGroup": { "$ref": "#/$defs/identity" },
+        "selectedSyncVersion": { "$ref": "#/$defs/identity" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "implementationVersion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identity" },
+        "version": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "prepare": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["releaseId", "releaseGroup", "candidateRevision", "planDigest", "admissionGeneration", "sessionGeneration"],
+      "properties": {
+        "releaseId": { "$ref": "#/$defs/identity" },
+        "releaseGroup": { "$ref": "#/$defs/identity" },
+        "candidateRevision": { "$ref": "#/$defs/identity" },
+        "planDigest": { "$ref": "#/$defs/identity" },
+        "admissionGeneration": { "type": "string" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "prepared": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["releaseId", "candidateRevision", "planDigest", "admissionGeneration", "sessionGeneration"],
+      "properties": {
+        "releaseId": { "$ref": "#/$defs/identity" },
+        "candidateRevision": { "$ref": "#/$defs/identity" },
+        "planDigest": { "$ref": "#/$defs/identity" },
+        "admissionGeneration": { "type": "string" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "nack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stage", "reason"],
+      "properties": {
+        "releaseId": { "$ref": "#/$defs/identity" },
+        "stage": { "$ref": "#/$defs/identity" },
+        "reason": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "activate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["releaseId", "releaseGroup", "revision", "planDigest", "sessionGeneration"],
+      "properties": {
+        "releaseId": { "$ref": "#/$defs/identity" },
+        "releaseGroup": { "$ref": "#/$defs/identity" },
+        "revision": { "$ref": "#/$defs/identity" },
+        "planDigest": { "$ref": "#/$defs/identity" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "applied": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision", "planDigest", "sessionGeneration"],
+      "properties": {
+        "releaseId": { "$ref": "#/$defs/identity" },
+        "releaseGroup": { "$ref": "#/$defs/identity" },
+        "revision": { "$ref": "#/$defs/identity" },
+        "planDigest": { "$ref": "#/$defs/identity" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "requestAdmission": { "$ref": "#/$defs/applied" },
+    "admissionGranted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["admissionGeneration", "revision", "planDigest", "sessionGeneration"],
+      "properties": {
+        "admissionGeneration": { "$ref": "#/$defs/identity" },
+        "revision": { "$ref": "#/$defs/identity" },
+        "planDigest": { "$ref": "#/$defs/identity" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "drain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["withdrawalId", "instanceId", "admissionGeneration", "sessionGeneration"],
+      "properties": {
+        "withdrawalId": { "$ref": "#/$defs/identity" },
+        "instanceId": { "$ref": "#/$defs/identity" },
+        "admissionGeneration": { "$ref": "#/$defs/identity" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "withdrawalReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["withdrawalId", "sessionGeneration"],
+      "properties": {
+        "withdrawalId": { "$ref": "#/$defs/identity" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "drained": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["releaseGroup", "revision", "planDigest", "sessionGeneration"],
+      "properties": {
+        "releaseGroup": { "$ref": "#/$defs/identity" },
+        "revision": { "$ref": "#/$defs/identity" },
+        "planDigest": { "$ref": "#/$defs/identity" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "streamScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["config", "endpoints", "revocations"] },
+        "releaseGroup": { "$ref": "#/$defs/identity" },
+        "poolUid": { "$ref": "#/$defs/identity" },
+        "bindingId": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "streamCursor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope"],
+      "properties": {
+        "scope": { "$ref": "#/$defs/streamScope" },
+        "baseline": { "$ref": "#/$defs/identity" },
+        "version": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "refresh": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["refreshId", "scope", "sessionGeneration"],
+      "properties": {
+        "refreshId": { "$ref": "#/$defs/identity" },
+        "scope": { "$ref": "#/$defs/streamScope" },
+        "version": { "$ref": "#/$defs/identity" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" },
+        "partition": { "type": "string", "deprecated": true }
+      }
+    },
+    "refreshResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["refreshId", "scope", "version", "digest", "sessionGeneration"],
+      "properties": {
+        "refreshId": { "$ref": "#/$defs/identity" },
+        "scope": { "$ref": "#/$defs/streamScope" },
+        "version": { "$ref": "#/$defs/identity" },
+        "digest": { "$ref": "#/$defs/identity" },
+        "snapshot": { "$ref": "#/$defs/base64" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" },
+        "viewOrDigest": { "$ref": "#/$defs/base64", "deprecated": true }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "baseline", "version", "digest", "payload", "sessionGeneration"],
+      "properties": {
+        "scope": { "$ref": "#/$defs/streamScope" },
+        "baseline": { "$ref": "#/$defs/identity" },
+        "version": { "$ref": "#/$defs/identity" },
+        "digest": { "$ref": "#/$defs/identity" },
+        "payload": { "$ref": "#/$defs/base64" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "baseline", "previousVersion", "version", "digest", "payload", "sessionGeneration"],
+      "properties": {
+        "scope": { "$ref": "#/$defs/streamScope" },
+        "baseline": { "$ref": "#/$defs/identity" },
+        "previousVersion": { "$ref": "#/$defs/identity" },
+        "version": { "$ref": "#/$defs/identity" },
+        "digest": { "$ref": "#/$defs/identity" },
+        "payload": { "$ref": "#/$defs/base64" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "resync": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "reason", "sessionGeneration"],
+      "properties": {
+        "scope": { "$ref": "#/$defs/streamScope" },
+        "knownBaseline": { "$ref": "#/$defs/identity" },
+        "knownVersion": { "$ref": "#/$defs/identity" },
+        "reason": { "$ref": "#/$defs/identity" },
+        "sessionGeneration": { "$ref": "#/$defs/identity" }
+      }
+    },
+    "planShard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["releaseId", "index", "total", "digest", "payload"],
+      "properties": {
+        "releaseId": { "$ref": "#/$defs/identity" },
+        "index": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 1 },
+        "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "payload": {
+          "$ref": "#/$defs/base64",
+          "description": "An independently encoded fragment of the plan bytes, not a standalone execution plan."
+        }
+      }
+    },
+    "uint64": {
+      "description": "An unquoted decimal integer token. Decode and compare without rounding through binary64.",
+      "type": "integer", "minimum": 0, "maximum": 18446744073709551615
+    },
+    "callerKeyAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "status"],
+      "properties": {
+        "protocol": { "const": "ordered/v1" },
+        "status": { "enum": ["required", "snapshot", "unchanged", "unavailable", "conflict"] },
+        "generation": { "$ref": "#/$defs/uint64" },
+        "version": { "$ref": "#/$defs/uint64" }
+      },
+      "if": { "properties": { "status": { "enum": ["snapshot", "unchanged", "conflict"] } } },
+      "then": {
+        "required": ["generation", "version"],
+        "properties": { "generation": { "minimum": 1 }, "version": { "minimum": 1 } }
+      },
+      "else": {
+        "properties": { "generation": { "const": 0 }, "version": { "const": 0 } }
+      }
+    },
+    "callerKeySnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "keys"],
+      "properties": {
+        "version": { "$ref": "#/$defs/uint64", "description": "Unordered content version; it can repeat at a newer generation." },
+        "generation": { "$ref": "#/$defs/uint64", "description": "Authoritative Store generation. Omitted or zero indicates a legacy unordered snapshot." },
+        "keys": { "type": ["array", "null"], "items": { "$ref": "#/$defs/callerKeyEntry" } }
+      }
+    },
+    "callerKeyEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "name", "revision", "algorithm", "salt", "hash", "subject", "enabled"],
+      "properties": {
+        "namespace": { "type": "string" },
+        "name": { "type": "string" },
+        "revision": { "type": "string" },
+        "algorithm": { "type": "string" },
+        "salt": { "type": "string" },
+        "hash": { "type": "string" },
+        "subject": { "type": "string" },
+        "attrs": { "type": "object", "additionalProperties": { "type": "string" } },
+        "allowedModels": { "type": ["array", "null"], "items": { "type": "string" } },
+        "allowedEntries": { "type": "array", "items": { "type": "string" } },
+        "enabled": { "type": "boolean" },
+        "expiresAt": { "type": "string" }
+      }
+    }
+  }
+}

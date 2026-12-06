@@ -1,0 +1,456 @@
+package admin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/control/compiler"
+	"github.com/inferbraid/inferbraid/internal/control/release"
+	"github.com/inferbraid/inferbraid/internal/control/revocations"
+	"github.com/inferbraid/inferbraid/sdk/go/store"
+)
+
+func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
+	var request adminv1.PreviewRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	request.ReleaseGroup = defaultReleaseGroup(request.ReleaseGroup)
+	grant, ok := s.authorize(w, r, adminv1.PermissionReleasePreview, "", request.ReleaseGroup)
+	if !ok {
+		return
+	}
+	plan, issues, err := s.compileSelections(
+		r.Context(), request.ReleaseGroup, request.BaseRevision, request.Selections, grant,
+	)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	if len(issues) != 0 {
+		writeAPIError(w, &adminv1.APIError{
+			Code:    adminv1.ErrorDependencyUnsatisfied,
+			Message: "candidate declarations failed validation",
+			Status:  http.StatusUnprocessableEntity,
+			Issues:  issues,
+		})
+		return
+	}
+	if s.Store != nil {
+		if _, err := revocations.NewAuthority(s.Store).CheckPlan(r.Context(), request.ReleaseGroup, plan); err != nil {
+			s.writeServiceError(w, releaseDependencyError(err))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		adminv1.PreviewResponse
+		Diff PreviewDiff `json:"diff"`
+	}{
+		PreviewResponse: adminv1.PreviewResponse{Plan: plan},
+		Diff: PreviewDiff{
+			BaseRevision:      request.BaseRevision,
+			CandidateRevision: plan.Revision,
+			Selected:          plan.SelectedDeclarations,
+		},
+	})
+}
+
+func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
+	var request adminv1.ReleaseRequest
+	if !decodeJSON(w, r, &request) {
+		return
+	}
+	request.ReleaseGroup = defaultReleaseGroup(request.ReleaseGroup)
+	grant, ok := s.authorize(w, r, adminv1.PermissionReleaseCreate, "", request.ReleaseGroup)
+	if !ok {
+		return
+	}
+	if coordinator, ok := s.Coordinator.(*release.Coordinator); ok && coordinator.ReleaseGroup != request.ReleaseGroup {
+		writeAPIError(w, notFoundError("release group"))
+		return
+	}
+	if request.RequestID == "" {
+		writeAPIError(w, invalidArgumentError("requestId is required"))
+		return
+	}
+	if s.ReleaseSubmitter == nil {
+		writeAPIError(w, unavailableError("release submitter is not configured"))
+		return
+	}
+	fingerprint := releaseRequestFingerprint(request)
+	if s.Store != nil {
+		existing, err := s.readReleaseIdempotency(r.Context(), request.ReleaseGroup, request.RequestID)
+		if err != nil {
+			s.writeServiceError(w, err)
+			return
+		}
+		if existing != nil {
+			if existing.Fingerprint != fingerprint {
+				writeAPIError(w, &adminv1.APIError{
+					Code: adminv1.ErrorConflict, Status: http.StatusConflict,
+					Message: "requestId was already used with different release input",
+				})
+				return
+			}
+			s.writeIdempotentRelease(w, r, *existing)
+			return
+		}
+	}
+	plan, issues, err := s.compileSelections(
+		r.Context(), request.ReleaseGroup, request.BaseRevision, request.Selections, grant,
+	)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	if len(issues) != 0 {
+		writeAPIError(w, &adminv1.APIError{
+			Code:    adminv1.ErrorDependencyUnsatisfied,
+			Message: "candidate declarations failed validation",
+			Status:  http.StatusUnprocessableEntity,
+			Issues:  issues,
+		})
+		return
+	}
+	if err := s.ensurePlanDiscoveryBindings(r.Context(), plan); err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	submitted, err := s.ReleaseSubmitter.Submit(r.Context(), request, plan)
+	if err != nil {
+		s.writeServiceError(w, releaseDependencyError(err))
+		return
+	}
+	if s.Store != nil {
+		record, err := s.writeReleaseIdempotency(r.Context(), releaseIdempotency{
+			RequestID:         request.RequestID,
+			ReleaseGroup:      request.ReleaseGroup,
+			Fingerprint:       fingerprint,
+			ReleaseID:         submitted.ID,
+			CandidateRevision: submitted.CandidateRevision,
+			PlanDigest:        submitted.PlanDigest,
+			WarmDeadline:      s.releaseWarmDeadline(submitted.ID),
+		})
+		if err != nil {
+			s.writeServiceError(w, err)
+			return
+		}
+		if record.Fingerprint != fingerprint {
+			writeAPIError(w, &adminv1.APIError{
+				Code: adminv1.ErrorConflict, Status: http.StatusConflict,
+				Message: "requestId was already used with different release input",
+			})
+			return
+		}
+		if record.ReleaseID != submitted.ID {
+			s.writeIdempotentRelease(w, r, record)
+			return
+		}
+	}
+	writeJSON(w, http.StatusAccepted, submitted)
+}
+
+func releaseDependencyError(err error) error {
+	if !errors.Is(err, revocations.ErrPlanVersionRevoked) {
+		return err
+	}
+	return &adminv1.APIError{
+		Code: adminv1.ErrorDependencyUnsatisfied, Message: err.Error(), Status: http.StatusUnprocessableEntity,
+	}
+}
+
+func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
+	grant, ok := s.authorize(w, r, adminv1.PermissionReleaseRead, "", "")
+	if !ok {
+		return
+	}
+	reader, ok := s.ReleaseSubmitter.(ReleaseReader)
+	if !ok {
+		writeAPIError(w, unavailableError("release reader is not configured"))
+		return
+	}
+	currentRelease, err := reader.GetRelease(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	if len(grant.ReleaseGroups) != 0 && !grant.ReleaseGroups[currentRelease.ReleaseGroup] {
+		writeAPIError(w, &adminv1.APIError{
+			Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, currentRelease)
+}
+
+func (s *Server) compileSelections(
+	ctx context.Context,
+	releaseGroup, baseRevision string,
+	selections []adminv1.ResourceSelection,
+	grant TokenGrant,
+) (planv1.Plan, []adminv1.Issue, error) {
+	if s.Compiler == nil {
+		return planv1.Plan{}, nil, unavailableError("compiler is not configured")
+	}
+	input := compiler.Input{
+		ReleaseGroup:     releaseGroup,
+		Revision:         candidateRevision(releaseGroup, baseRevision, selections),
+		StrictEntryAuth:  s.StrictEntryAuth,
+		HostCapabilities: maps.Clone(s.HostCapabilities),
+	}
+	for _, selection := range selections {
+		namespace := normalizedNamespace(selection.Namespace)
+		if len(grant.Namespaces) != 0 && !grant.Namespaces[namespace] {
+			return planv1.Plan{}, nil, &adminv1.APIError{
+				Code: adminv1.ErrorForbidden, Message: "selected namespace is outside token scope",
+				Status: http.StatusForbidden,
+			}
+		}
+		if selection.Name == "" || selection.Revision == "" {
+			return planv1.Plan{}, nil, invalidArgumentError("selection name and revision are required")
+		}
+		switch strings.ToLower(selection.Kind) {
+		case "entry":
+			var value adminv1.Entry
+			if err := s.loadSelection(ctx, store.Key{
+				Namespace: namespace, Kind: "Entry", Name: selection.Name,
+			}, selection.Revision, &value); err != nil {
+				return planv1.Plan{}, nil, err
+			}
+			input.Entries = append(input.Entries, value)
+		case "modelroute", "model_route", "route":
+			var value adminv1.ModelRoute
+			if err := s.loadSelection(ctx, store.Key{
+				Namespace: namespace, Kind: "ModelRoute", Name: selection.Name,
+			}, selection.Revision, &value); err != nil {
+				return planv1.Plan{}, nil, err
+			}
+			input.Routes = append(input.Routes, value)
+		case "backendpool", "backend_pool", "pool":
+			var value adminv1.BackendPool
+			if err := s.loadSelection(ctx, store.Key{
+				Namespace: namespace, Kind: "BackendPool", Name: selection.Name,
+			}, selection.Revision, &value); err != nil {
+				return planv1.Plan{}, nil, err
+			}
+			input.Pools = append(input.Pools, value)
+		case "pluginversion", "plugin_version", "plugin":
+			var value adminv1.PluginVersion
+			if err := s.loadSelection(ctx, store.Key{
+				Namespace: namespace, Kind: "PluginVersion", Name: selection.Name,
+			}, selection.Revision, &value); err != nil {
+				return planv1.Plan{}, nil, err
+			}
+			input.Plugins = append(input.Plugins, value)
+		case "credential":
+			if s.Credentials == nil {
+				return planv1.Plan{}, nil, unavailableError("credential service is not configured")
+			}
+			value, err := s.Credentials.GetCredential(ctx, namespace, selection.Name)
+			if err != nil {
+				return planv1.Plan{}, nil, err
+			}
+			if value.Meta.Revision != selection.Revision {
+				return planv1.Plan{}, nil, preconditionError("selected credential revision is not current")
+			}
+			input.Credentials = append(input.Credentials, value)
+		default:
+			return planv1.Plan{}, nil, invalidArgumentError("unsupported selection kind " + selection.Kind)
+		}
+	}
+	plan, issues := s.Compiler.Compile(ctx, input)
+	return plan, issues, nil
+}
+
+func (s *Server) loadSelection(
+	ctx context.Context,
+	key store.Key,
+	revision string,
+	output any,
+) error {
+	if s.DeclarationVersions == nil && s.Store == nil {
+		return unavailableError("store is not configured")
+	}
+	var object store.Object
+	var err error
+	if s.DeclarationVersions != nil {
+		object, err = s.DeclarationVersions.ReadDeclarationVersion(ctx, key, revision)
+	} else {
+		object, err = s.Store.Snapshot(ctx, key)
+	}
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return &adminv1.APIError{
+				Code:    adminv1.ErrorDependencyUnsatisfied,
+				Message: fmt.Sprintf("selected %s %q is unavailable", key.Kind, key.Name),
+				Status:  http.StatusUnprocessableEntity,
+			}
+		}
+		return err
+	}
+	if object.Revision != revision {
+		return &adminv1.APIError{
+			Code:    adminv1.ErrorDependencyUnsatisfied,
+			Message: fmt.Sprintf("selected %s %q revision is unavailable", key.Kind, key.Name),
+			Status:  http.StatusUnprocessableEntity,
+		}
+	}
+	if err := json.Unmarshal(object.Payload, output); err != nil {
+		return fmt.Errorf("decode selected %s %q: %w", key.Kind, key.Name, err)
+	}
+	return nil
+}
+
+// releaseIdempotency is the authoritative retry record for one Admin
+// submission. The Store transaction decides the first writer; the record
+// keeps the original release identity, candidate, digest, and deadline.
+type releaseIdempotency struct {
+	RequestID         string    `json:"requestId"`
+	ReleaseGroup      string    `json:"releaseGroup"`
+	Fingerprint       string    `json:"fingerprint"`
+	ReleaseID         string    `json:"releaseId"`
+	CandidateRevision string    `json:"candidateRevision"`
+	PlanDigest        string    `json:"planDigest"`
+	WarmDeadline      time.Time `json:"warmDeadline"`
+}
+
+// releaseWarmDeadline reads the original deadline from the authoritative
+// release coordinator so the retry record never invents a new one.
+func (s *Server) releaseWarmDeadline(id string) time.Time {
+	reader, ok := s.Coordinator.(interface{ Snapshot() release.Snapshot })
+	if !ok || id == "" {
+		return time.Time{}
+	}
+	return reader.Snapshot().Releases[id].WarmDeadline
+}
+
+func releaseRequestFingerprint(request adminv1.ReleaseRequest) string {
+	ordered := append([]adminv1.ResourceSelection(nil), request.Selections...)
+	sort.Slice(ordered, func(i, j int) bool {
+		left, right := ordered[i], ordered[j]
+		return left.Namespace+"\x00"+left.Kind+"\x00"+left.Name+"\x00"+left.Revision <
+			right.Namespace+"\x00"+right.Kind+"\x00"+right.Name+"\x00"+right.Revision
+	})
+	payload, _ := json.Marshal(struct {
+		ReleaseGroup string                      `json:"releaseGroup"`
+		BaseRevision string                      `json:"baseRevision"`
+		Selections   []adminv1.ResourceSelection `json:"selections"`
+	}{request.ReleaseGroup, request.BaseRevision, ordered})
+	sum := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func releaseIdempotencyKey(group, requestID string) store.Key {
+	sum := sha256.Sum256([]byte(group + "\x00" + requestID))
+	return store.Key{Namespace: "_system", Kind: "release_request", Name: hex.EncodeToString(sum[:16])}
+}
+
+func (s *Server) readReleaseIdempotency(
+	ctx context.Context, group, requestID string,
+) (*releaseIdempotency, error) {
+	object, err := s.Store.Snapshot(ctx, releaseIdempotencyKey(group, requestID))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var record releaseIdempotency
+	if err := json.Unmarshal(object.Payload, &record); err != nil {
+		return nil, fmt.Errorf("decode release idempotency %q: %w", requestID, err)
+	}
+	return &record, nil
+}
+
+func (s *Server) writeReleaseIdempotency(
+	ctx context.Context, incoming releaseIdempotency,
+) (releaseIdempotency, error) {
+	key := releaseIdempotencyKey(incoming.ReleaseGroup, incoming.RequestID)
+	var result releaseIdempotency
+	err := s.Store.Txn(ctx, func(tx store.Txn) error {
+		object, err := tx.Get(ctx, key)
+		revision := ""
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return err
+		default:
+			var existing releaseIdempotency
+			if err := json.Unmarshal(object.Payload, &existing); err != nil {
+				return fmt.Errorf("decode release idempotency %q: %w", incoming.RequestID, err)
+			}
+			result = existing
+			return nil
+		}
+		payload, err := json.Marshal(incoming)
+		if err != nil {
+			return err
+		}
+		if err := tx.Put(ctx, store.Object{Key: key, Revision: "1", Payload: payload}, revision); err != nil {
+			return err
+		}
+		result = incoming
+		return nil
+	})
+	return result, err
+}
+
+func (s *Server) writeIdempotentRelease(
+	w http.ResponseWriter, r *http.Request, record releaseIdempotency,
+) {
+	reader, ok := s.ReleaseSubmitter.(ReleaseReader)
+	if !ok {
+		writeAPIError(w, unavailableError("release reader is not configured"))
+		return
+	}
+	current, err := reader.GetRelease(r.Context(), record.ReleaseID)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	if current.ID == "" {
+		writeAPIError(w, &adminv1.APIError{
+			Code: adminv1.ErrorConflict, Status: http.StatusConflict,
+			Message: "original release for this requestId is unavailable",
+		})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, current)
+}
+
+func candidateRevision(
+	releaseGroup, baseRevision string,
+	selections []adminv1.ResourceSelection,
+) string {
+	ordered := append([]adminv1.ResourceSelection(nil), selections...)
+	sort.Slice(ordered, func(i, j int) bool {
+		left, right := ordered[i], ordered[j]
+		return left.Namespace+"\x00"+left.Kind+"\x00"+left.Name+"\x00"+left.Revision <
+			right.Namespace+"\x00"+right.Kind+"\x00"+right.Name+"\x00"+right.Revision
+	})
+	payload, _ := json.Marshal(struct {
+		ReleaseGroup string                      `json:"releaseGroup"`
+		BaseRevision string                      `json:"baseRevision"`
+		Selections   []adminv1.ResourceSelection `json:"selections"`
+	}{releaseGroup, baseRevision, ordered})
+	sum := sha256.Sum256(payload)
+	return "candidate-" + hex.EncodeToString(sum[:16])
+}
+
+func defaultReleaseGroup(group string) string {
+	if group == "" {
+		return adminv1.DefaultReleaseGroup
+	}
+	return group
+}

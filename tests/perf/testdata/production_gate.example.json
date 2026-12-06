@@ -1,0 +1,19 @@
+{
+  "gateVersion": "production-gate-v1",
+  "candidateVersion": "REPLACE_WITH_RELEASE_TAG",
+  "workload": {
+    "requestRateRps": 0,
+    "concurrency": 0,
+    "windowSeconds": 0,
+    "inputTokenLengths": [0, 0],
+    "outputTokenLengths": [0, 0],
+    "longStreamShare": 0
+  },
+  "thresholds": {
+    "firstTokenP99Ms": 0,
+    "errorRateMax": 0,
+    "unexpectedStreamCutRateMax": 0,
+    "rtoSecondsMax": 0,
+    "rpoSecondsMax": 0
+  }
+}

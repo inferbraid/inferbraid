@@ -1,0 +1,40 @@
+[
+  {
+    "name": "cross-namespace-reference",
+    "input": {
+      "resource": "default/ModelRoute/mock-gpt",
+      "poolRef": "other/pool-a"
+    },
+    "error": {"status": 422, "code": "cross_namespace_reference", "fieldPath": "spec.targets[0].pool"}
+  },
+  {
+    "name": "ambiguous-entry-match",
+    "input": {
+      "entries": [
+        {"namespace": "default", "id": "chat-a", "listener": "data", "host": "chat.example.test", "pathPrefix": "/v1"},
+        {"namespace": "other", "id": "chat-b", "listener": "data", "host": "chat.example.test", "pathPrefix": "/v1"}
+      ]
+    },
+    "error": {"status": 422, "code": "entry_match_conflict", "fieldPath": "spec.pathPrefix"}
+  },
+  {
+    "name": "unknown-required-capability",
+    "input": {
+      "requiredCapabilities": [{"name": "example.required.never-supported", "version": "1"}]
+    },
+    "error": {"status": 422, "code": "unknown_required_capability", "fieldPath": "requiredCapabilities[0]"}
+  },
+  {
+    "name": "illegal-ack",
+    "input": {
+      "prepared": {
+        "releaseId": "release-1",
+        "candidateRevision": "revision-1",
+        "planDigest": "sha256:example",
+        "admissionGeneration": "admission-1",
+        "sessionGeneration": ""
+      }
+    },
+    "error": {"code": "missing_session_generation"}
+  }
+]

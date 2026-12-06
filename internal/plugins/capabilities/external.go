@@ -1,0 +1,52 @@
+// Package capabilities describes the features and stages wired into live Core.
+package capabilities
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/inferbraid/inferbraid/sdk/go/plugin"
+)
+
+const GRPCContract = "inferbraid.plugin.v1"
+
+// GRPCHostCapabilities reports what the live Protobuf/UDS carrier grants to
+// its plugins. The decision RPCs expose scoped inputs, not Core host services.
+// Standalone fixture carriers do not use this live policy.
+func GRPCHostCapabilities() plugin.CapabilitySet { return nil }
+
+func CheckGRPCPrivileges(required, permissions []string) error {
+	if len(permissions) != 0 {
+		return fmt.Errorf("live gRPC stages do not grant plugin permissions")
+	}
+	_, err := (plugin.Manifest{RequiredCapabilities: required}).CheckCapabilities(GRPCHostCapabilities())
+	return err
+}
+
+// ExternalStage reports the carrier/stage combinations enabled by the gateway.
+// The SDK's carrier matrix also includes stages available outside live releases.
+func ExternalStage(runtime plugin.Runtime, category plugin.Category, stage string) bool {
+	if runtime != plugin.RuntimeGRPC || !plugin.CarrierSupportsStage(runtime, category, stage) {
+		return false
+	}
+	switch category {
+	case plugin.CategoryL1:
+		return stage == plugin.StageMatch || stage == plugin.StageFilter
+	case plugin.CategoryL2:
+		return stage == plugin.StageFilter || stage == plugin.StageScore || stage == plugin.StagePick
+	default:
+		return false
+	}
+}
+
+// ExternalManifest admits only the public transport and stages that require
+// no additional host privileges. Other registrations remain test/SDK only.
+func ExternalManifest(m plugin.Manifest) bool {
+	if m.ContractVersion != GRPCContract || m.ImplementationID == "" || len(m.Stages) == 0 ||
+		CheckGRPCPrivileges(m.RequiredCapabilities, m.Permissions) != nil {
+		return false
+	}
+	return !slices.ContainsFunc(m.Stages, func(stage string) bool {
+		return !ExternalStage(m.Runtime, m.Category, stage)
+	})
+}

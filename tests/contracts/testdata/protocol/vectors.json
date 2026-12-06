@@ -1,0 +1,88 @@
+{
+  "vectors": [
+    {
+      "name": "tool-stream-call-ids",
+      "adapter": "openai-chat",
+      "case": "tool_stream",
+      "sse": "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_abc\",\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}]}}]}\n\ndata: {\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"q\\\"\"}}]}}]}\n\ndata: {\"model\":\"m\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\":\\\"x\\\"}\"}}]}}]}\n\ndata: {\"model\":\"m\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+      "expect": {
+        "callIds": ["call_abc"],
+        "argumentDeltas": ["{\"q\"", ":\"x\"}"],
+        "indexes": [0],
+        "finishReason": "tool_calls",
+        "ends": true
+      }
+    },
+    {
+      "name": "models-unauthorized-filter",
+      "adapter": "openai-chat",
+      "case": "models_list",
+      "catalog": [
+        {"id": "public-a", "owned_by": "inferbraid"},
+        {"id": "public-b", "owned_by": "inferbraid"},
+        {"id": "hidden-c", "owned_by": "inferbraid"}
+      ],
+      "allowedModels": [],
+      "expect": {
+        "ids": [],
+        "upstreamFetch": false
+      }
+    },
+    {
+      "name": "models-allowed-subset",
+      "adapter": "openai-chat",
+      "case": "models_list",
+      "catalog": [
+        {"id": "public-a", "owned_by": "inferbraid"},
+        {"id": "public-b", "owned_by": "inferbraid"},
+        {"id": "hidden-c", "owned_by": "inferbraid"}
+      ],
+      "allowedModels": ["public-a", "public-b"],
+      "expect": {
+        "ids": ["public-a", "public-b"],
+        "upstreamFetch": false
+      }
+    },
+    {
+      "name": "usage-fields-chat-partial-zero",
+      "adapter": "openai-chat",
+      "case": "usage",
+      "body": "{\"model\":\"m\",\"usage\":{\"prompt_tokens\":0,\"total_tokens\":3}}",
+      "expect": {
+        "availability": "partial",
+        "inputTokens": 0,
+        "totalTokens": 3,
+        "outputTokensAbsent": true
+      }
+    },
+    {
+      "name": "usage-fields-rerank-not-applicable",
+      "adapter": "rerank",
+      "case": "usage",
+      "expect": {
+        "availability": "not_applicable",
+        "inventedTokens": false
+      }
+    },
+    {
+      "name": "responses-state-validation-failure-zero-upstream",
+      "adapter": "openai-responses",
+      "case": "state_validation_failure",
+      "body": "{\"model\":\"m\",\"previous_response_id\":\"resp_missing\"}",
+      "expect": {
+        "ok": false,
+        "upstreamIntent": false,
+        "delivered": false
+      }
+    },
+    {
+      "name": "family-reject-unconvertible-multi-output",
+      "adapter": "anthropic-messages",
+      "case": "feature_reject",
+      "features": ["messages", "tools", "tool_stream", "multi_output"],
+      "expect": {
+        "rejectBeforeSend": true
+      }
+    }
+  ]
+}
