@@ -89,7 +89,7 @@ jobs:
           if [[ -n "$previous_commit" ]]; then
             export BUF_BREAKING_AGAINST=".git#ref=${previous_commit},subdir=api"
           else
-            echo "No previous reachable release tag; API compatibility comparison has no baseline."
+            echo "No previous reachable release tag; checking against the frozen v1 descriptor."
           fi
           make check-api test-contract
           git diff --check

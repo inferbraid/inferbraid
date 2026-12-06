@@ -46,7 +46,7 @@ InferBraid gives applications a stable model name and lets operators publish cha
 
 A version swap governs new requests. An in-flight request keeps references to the plan and plugin implementations it started with, subject to revocation rules. Rolling back uses a new release; it does not undo revocations. Publish through Admin rather than editing runtime snapshots by hand.
 
-The DP advertises its supported plan schemas when opening a control session. The CP publishes only a format that all admitted gate members support, and the DP verifies the plan identity and digest before use. `plan/v1` has frozen canonical bytes; see the [plan contract and mixed-version upgrade sequence](../api/plan/v1/README.md).
+The DP advertises its supported plan schemas and runtime capabilities when opening a control session. The CP checks the plan format and required capabilities against each admitted gate member before sending the candidate and before committing. The DP independently verifies the plan identity, digest, and compatibility before use. `plan/v1` has frozen canonical bytes; see the [plan contract and mixed-version upgrade sequence](../api/plan/v1/README.md).
 
 Revocation targets a pinned `namespace/name@version` within a release group. The CP rejects a new candidate that depends on a revoked version; the DP checks its local revocation view before new use. Hard revocation also cancels tracked local work after the DP applies it. CallerKey and discovery updates also use local views with expiry. A stale dependency can block new requests without adding an inference-time RPC to the CP.
 
@@ -70,7 +70,7 @@ Built-in implementations ship with Core. Third-party routing services run as sep
 - **Integrate an application.** Start with [binary or Docker deployment](quickstart.md). Use `/v1/chat/completions` for inference; use the Admin API or CLI for configuration. Keep the two credentials and listener addresses separate.
 - **Automate configuration.** Read the [OpenAPI document](../api/admin/v1/openapi.yaml) for request bodies and status. The [standalone example](../examples/standalone/) shows draft writes, explicit revision selections, release status, and a real gateway request without a hosted model.
 - **Add a routing decision.** Use the [third-party plugin guide](plugins.md) and [L2 scorer example](../examples/plugins/l2-score-grpc/). Test by publishing a plan and observing which backend actually handled the request.
-- **Change Core.** Start with the package that owns the behavior in the component table, and keep public interfaces under [`api/`](../api/) or [`sdk/go/`](../sdk/go/). Run `make check`, `make test-contract` for contract changes, and `make test-e2e` for gateway changes. See [CONTRIBUTING](../CONTRIBUTING.md) for toolchain details and the required checks.
+- **Change Core.** Start with the package that owns the behavior in the component table, and keep public interfaces under [`api/`](../api/) or [`sdk/go/`](../sdk/go/). Run `make check` for Core, Operator, and contract checks; run `make test-e2e` for gateway changes. See [CONTRIBUTING](../CONTRIBUTING.md) for toolchain details and the required checks.
 
 ## Current scope
 

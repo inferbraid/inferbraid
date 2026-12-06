@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 )
 
@@ -198,10 +200,47 @@ type CapabilityRequirement struct {
 	Version string `json:"version,omitempty"`
 }
 
+// Clone returns an independent copy without changing the wire representation
+// of the plan. Normalization is a separate operation.
+func (p Plan) Clone() Plan {
+	n := p
+	n.SelectedDeclarations = slices.Clone(p.SelectedDeclarations)
+	n.EntryMatches = slices.Clone(p.EntryMatches)
+	n.AuthorizedRoutes = slices.Clone(p.AuthorizedRoutes)
+	for i := range n.AuthorizedRoutes {
+		n.AuthorizedRoutes[i].PoolTargets = slices.Clone(p.AuthorizedRoutes[i].PoolTargets)
+		n.AuthorizedRoutes[i].RequiredCapabilities = slices.Clone(p.AuthorizedRoutes[i].RequiredCapabilities)
+	}
+	n.Pools = slices.Clone(p.Pools)
+	for i := range n.Pools {
+		pool := &n.Pools[i]
+		pool.Capabilities = maps.Clone(pool.Capabilities)
+		pool.StaticEndpoints = slices.Clone(pool.StaticEndpoints)
+		for j := range pool.StaticEndpoints {
+			ep := &pool.StaticEndpoints[j]
+			ep.Capabilities = maps.Clone(ep.Capabilities)
+		}
+	}
+	n.DiscoveryBindings = slices.Clone(p.DiscoveryBindings)
+	n.Stages = slices.Clone(p.Stages)
+	for i := range n.Stages {
+		stage := &n.Stages[i]
+		stage.AllowedPools = slices.Clone(stage.AllowedPools)
+		stage.Config = slices.Clone(stage.Config)
+		stage.ConfigJSON = slices.Clone(stage.ConfigJSON)
+	}
+	n.PluginVersions = slices.Clone(p.PluginVersions)
+	n.CredentialVersions = slices.Clone(p.CredentialVersions)
+	n.RequiredCapabilities = slices.Clone(p.RequiredCapabilities)
+	n.Capabilities = slices.Clone(p.Capabilities)
+	n.Bindings = maps.Clone(p.Bindings)
+	return n
+}
+
 // Normalized returns a canonical copy. Ordered pipeline stages and route
 // targets deliberately retain declaration order.
 func (p Plan) Normalized() Plan {
-	n := p
+	n := p.Clone()
 	if n.SchemaVersion == "" {
 		n.SchemaVersion = SchemaVersion
 	}
@@ -285,19 +324,25 @@ func (p Plan) Normalized() Plan {
 // keys, and Normalized fixes defaults and unordered collections.
 func (p Plan) CanonicalJSON() ([]byte, error) {
 	n := p.Normalized()
-	for i := range n.Stages {
-		config, err := canonicalRawJSON(n.Stages[i].Config)
+	return n.marshalCanonicalJSON()
+}
+
+// marshalCanonicalJSON canonicalizes the configs of an owned, normalized plan.
+func (p *Plan) marshalCanonicalJSON() ([]byte, error) {
+	for i := range p.Stages {
+		stage := &p.Stages[i]
+		config, err := canonicalRawJSON(stage.Config)
 		if err != nil {
-			return nil, fmt.Errorf("canonicalize stage %q config: %w", n.Stages[i].MountID, err)
+			return nil, fmt.Errorf("canonicalize stage %q config: %w", stage.MountID, err)
 		}
-		n.Stages[i].Config = config
-		configJSON, err := canonicalRawJSON(n.Stages[i].ConfigJSON)
+		stage.Config = config
+		configJSON, err := canonicalRawJSON(stage.ConfigJSON)
 		if err != nil {
-			return nil, fmt.Errorf("canonicalize stage %q compatibility config: %w", n.Stages[i].MountID, err)
+			return nil, fmt.Errorf("canonicalize stage %q compatibility config: %w", stage.MountID, err)
 		}
-		n.Stages[i].ConfigJSON = configJSON
+		stage.ConfigJSON = configJSON
 	}
-	b, err := json.Marshal(n)
+	b, err := json.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("marshal canonical execution plan: %w", err)
 	}
@@ -310,18 +355,22 @@ func (p Plan) ComputeDigest() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return digestBytes(b), nil
+}
+
+func digestBytes(b []byte) string {
 	sum := sha256.Sum256(b)
-	return DigestAlgorithm + ":" + hex.EncodeToString(sum[:]), nil
+	return DigestAlgorithm + ":" + hex.EncodeToString(sum[:])
 }
 
 // WithDigest returns the normalized plan with its digest populated.
 func (p Plan) WithDigest() (Plan, error) {
 	n := p.Normalized()
-	digest, err := n.ComputeDigest()
+	b, err := n.marshalCanonicalJSON()
 	if err != nil {
 		return Plan{}, err
 	}
-	n.Digest = digest
+	n.Digest = digestBytes(b)
 	return n, nil
 }
 

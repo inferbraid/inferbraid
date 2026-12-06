@@ -2,7 +2,6 @@
 package plan
 
 import (
-	"maps"
 	"sync"
 	"sync/atomic"
 
@@ -295,51 +294,5 @@ func identityOf(p planv1.Plan) Identity {
 
 // Clone returns a deep copy suitable for crossing an ownership boundary.
 func Clone(p planv1.Plan) planv1.Plan {
-	out := p
-	out.SelectedDeclarations = append([]planv1.ResourceVersion(nil), p.SelectedDeclarations...)
-	out.EntryMatches = append([]planv1.EntryMatch(nil), p.EntryMatches...)
-	out.AuthorizedRoutes = make([]planv1.AuthorizedRoute, len(p.AuthorizedRoutes))
-	for i := range p.AuthorizedRoutes {
-		out.AuthorizedRoutes[i] = p.AuthorizedRoutes[i]
-		out.AuthorizedRoutes[i].PoolTargets = append(
-			[]planv1.PoolTarget(nil),
-			p.AuthorizedRoutes[i].PoolTargets...,
-		)
-		out.AuthorizedRoutes[i].RequiredCapabilities = append(
-			[]string(nil),
-			p.AuthorizedRoutes[i].RequiredCapabilities...,
-		)
-	}
-	out.Pools = make([]planv1.BackendPool, len(p.Pools))
-	for i := range p.Pools {
-		out.Pools[i] = p.Pools[i]
-		out.Pools[i].Capabilities = cloneMap(p.Pools[i].Capabilities)
-		out.Pools[i].StaticEndpoints = make([]planv1.StaticEndpoint, len(p.Pools[i].StaticEndpoints))
-		for j := range p.Pools[i].StaticEndpoints {
-			out.Pools[i].StaticEndpoints[j] = p.Pools[i].StaticEndpoints[j]
-			out.Pools[i].StaticEndpoints[j].Capabilities = cloneMap(
-				p.Pools[i].StaticEndpoints[j].Capabilities,
-			)
-		}
-	}
-	out.DiscoveryBindings = append([]planv1.DiscoveryBinding(nil), p.DiscoveryBindings...)
-	out.Stages = make([]planv1.Stage, len(p.Stages))
-	for i := range p.Stages {
-		out.Stages[i] = p.Stages[i]
-		out.Stages[i].Config = append([]byte(nil), p.Stages[i].Config...)
-		out.Stages[i].ConfigJSON = append([]byte(nil), p.Stages[i].ConfigJSON...)
-	}
-	out.PluginVersions = append([]planv1.PinnedPluginVersion(nil), p.PluginVersions...)
-	out.CredentialVersions = append([]planv1.PinnedCredentialVersion(nil), p.CredentialVersions...)
-	out.RequiredCapabilities = append(
-		[]planv1.CapabilityRequirement(nil),
-		p.RequiredCapabilities...,
-	)
-	out.Capabilities = append([]string(nil), p.Capabilities...)
-	out.Bindings = cloneMap(p.Bindings)
-	return out
-}
-
-func cloneMap(in map[string]string) map[string]string {
-	return maps.Clone(in)
+	return p.Clone()
 }

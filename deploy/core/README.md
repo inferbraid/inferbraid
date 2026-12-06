@@ -52,7 +52,9 @@ Preserve the documented drain/isolation requirements during rolling upgrades.
 - Keep Admin, control sync, and metrics on the management network. Terminate
   caller TLS at a trusted ingress and block direct access to plaintext
   listeners. If you proxy the Dashboard, overwrite `X-Forwarded-Proto` there.
-  Use `--production` and do not enable development bypasses.
+  Use `--production` and do not enable development bypasses. The split
+  service identity headers without certificate SAN verification are for
+  development only, not a substitute for mTLS client identity.
 - Back up the Store and its wrapping key together. Validate restore, rollback,
   and draining on the chosen topology. The local PostgreSQL recovery probe
   measures withdrawal Store reopen, not infrastructure failover or restore.

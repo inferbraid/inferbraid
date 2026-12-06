@@ -11,7 +11,7 @@ Implement a public gRPC service and run it behind a local Unix socket. Your plug
 | `L2.Filter` | `BackendPool.l2Pipeline.filter` | Replica IDs that may continue within a `self_hosted` pool |
 | `L2.Score` | `BackendPool.l2Pipeline.score` | A finite score in `[0, 1]` per scored candidate; the host combines scores and selects a replica |
 
-Other external stages, including authentication, leases, transforms, and observers, are not enabled in the live gateway. Neither are TCP, WASM, or CEL for this path. An RPC in the schema does not imply support. `Explain` and Shadow do not call these external services.
+Other external stages, including authentication, leases, transforms, and observers, are not enabled in the live gateway. Neither are TCP, WASM, or CEL for this path. The [Go SPI stage catalog](../sdk/go/plugin/stages.go) defines where a stage is valid; that alone does not make it executable in Core. An RPC in the schema does not imply support. `Explain` and Shadow do not call these external services.
 
 ## 1. Run the example
 
@@ -31,7 +31,7 @@ Use [`plugin.proto`](../api/plugin/v1/plugin.proto) to generate bindings for you
 
 Implement `PluginInfo.Describe`, `PluginInfo.ValidateConfig`, and the declared methods of the `L1` or `L2` service. For a scorer named `demo-score@v1`:
 
-1. **`Describe`** returns `name=demo-score`, `version=v1`, `category=l2`, `runtime=grpc`, `stages=["Score"]`, `implementation_id=example/l2-score-grpc/1`, and `contract_version=inferbraid.plugin.v1`. The supported path accepts no additional required host capabilities or permissions.
+1. **`Describe`** returns `name=demo-score`, `version=v1`, `category=l2`, `runtime=grpc`, `stages=["Score"]`, `implementation_id=example/l2-score-grpc/1`, and `contract_version=inferbraid.plugin.v1`. The supported path accepts no additional required host capabilities or permissions. A manifest is a declaration, not a grant; the host checks permissions for the exact mount before creating an instance.
 2. **`ValidateConfig`** checks the JSON mount configuration. The example expects a `preferredId`, as in `{"preferredId":"preferred"}`. Use the `config` on each decision request: different mounts of the same version can have different configurations. Do not copy one mount's config into service-wide state.
 3. **`Score`** returns each scored ID once, and only for IDs in `candidates`. A missing score is distinct from a score of zero. An empty result does not satisfy a required scoring stage. Respect the RPC deadline and cancellation.
 

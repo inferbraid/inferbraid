@@ -67,9 +67,10 @@ func TestHolderProtectsNestedPlanDataFromAliasing(t *testing.T) {
 			}},
 		}},
 		Stages: []planv1.Stage{{
-			MountID:    "stage-1",
-			Config:     json.RawMessage(`{"mode":"strict"}`),
-			ConfigJSON: []byte(`{"legacy":true}`),
+			MountID:      "stage-1",
+			Config:       json.RawMessage(`{"mode":"strict"}`),
+			ConfigJSON:   []byte(`{"legacy":true}`),
+			AllowedPools: []string{"pool-1"},
 		}},
 		Capabilities: []string{"chat.v1"},
 		Bindings:     map[string]string{"pool-1": "binding-1"},
@@ -80,6 +81,7 @@ func TestHolderProtectsNestedPlanDataFromAliasing(t *testing.T) {
 	original.Pools[0].Capabilities["protocol"] = "mutated"
 	original.Pools[0].StaticEndpoints[0].Capabilities["zone"] = "mutated"
 	original.Stages[0].Config[0] = 'x'
+	original.Stages[0].AllowedPools[0] = "mutated"
 	original.Capabilities[0] = "mutated"
 	original.Bindings["pool-1"] = "mutated"
 
@@ -91,6 +93,7 @@ func TestHolderProtectsNestedPlanDataFromAliasing(t *testing.T) {
 		first.Pools[0].Capabilities["protocol"] != "chat" ||
 		first.Pools[0].StaticEndpoints[0].Capabilities["zone"] != "a" ||
 		string(first.Stages[0].Config) != `{"mode":"strict"}` ||
+		first.Stages[0].AllowedPools[0] != "pool-1" ||
 		first.Capabilities[0] != "chat.v1" ||
 		first.Bindings["pool-1"] != "binding-1" {
 		t.Fatalf("stored plan was aliased: %+v", first)

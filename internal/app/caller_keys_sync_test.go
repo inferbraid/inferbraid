@@ -6,8 +6,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	dpcallerkeys "github.com/inferbraid/inferbraid/internal/dataplane/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/auth/apikey"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
+	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
 func TestSplitCallerKeyExchangeAdvancesWithoutContentChange(t *testing.T) {
@@ -120,6 +123,84 @@ func TestSplitCallerKeyExchangeAdvancesWithoutContentChange(t *testing.T) {
 	if unavailable.CallerKeys != nil || unavailable.CallerKeyAuthority == nil ||
 		unavailable.CallerKeyAuthority.Status != syncv1.CallerKeySyncUnavailable {
 		t.Fatal("a failed Store read must be distinguished from an unchanged response")
+	}
+}
+
+func TestSplitCallerKeyExchangeComparesHighBitVersionExactly(t *testing.T) {
+	const instance, group = "test-dp", "exact-caller-keys"
+	// This fixed Store projection hashes to an odd uint64 above 2^63.
+	const version uint64 = 16_744_025_699_505_758_023
+	st, err := sqlite.Open(t.TempDir() + "/keys.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
+	ctx := t.Context()
+	if err := st.Txn(ctx, func(tx store.Txn) error {
+		return tx.Put(ctx, store.Object{
+			Key: store.Key{Namespace: "default", Kind: callerkeys.StoreKind, Name: "exact"}, Revision: "ckv-2",
+			Payload: []byte(`{"callerKey":{"meta":{"namespace":"default","name":"exact","revision":"ckv-2"},` +
+				`"spec":{"subject":"exact","enabled":true}},"algorithm":"sha256","salt":"00","hash":"` +
+				strings.Repeat("ab", 32) + `"}`),
+		}, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cp := &controlPlaneRuntime{
+		store: st, group: group, bindings: credentials.NewMemoryBindings(),
+		callerKeys: callerkeys.NewAuthority(st), sessions: make(map[string]*remoteSession),
+	}
+	exchange := func(body string, status int) controlExchangeResponse {
+		t.Helper()
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, controlExchangePath, strings.NewReader(body))
+		r.Header.Set("X-InferBraid-Service-ID", instance)
+		r.Header.Set("X-InferBraid-Release-Group", group)
+		r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Raw: []byte("mock authenticated peer")}}}
+		w := httptest.NewRecorder()
+		cp.handleExchange(w, r)
+		if w.Code != status {
+			t.Fatalf("exchange status=%d, want %d; body=%s", w.Code, status, w.Body)
+		}
+		var response controlExchangeResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	hello := exchange(`{"messages":[{"hello":{"instanceId":"test-dp","appliedRevision":"","syncVersions":["sync/v1"]}}]}`, http.StatusOK)
+	poll := fmt.Sprintf(`{"connectionId":%q,"callerKeyGeneration":`, hello.ConnectionID)
+	snapshot := exchange(poll+`0}`, http.StatusOK)
+	if snapshot.CallerKeys == nil || snapshot.CallerKeys.Version != version ||
+		snapshot.CallerKeyAuthority == nil || snapshot.CallerKeyAuthority.Version != version {
+		t.Fatalf("snapshot or authority rounded a high-bit version: %+v %+v", snapshot.CallerKeys, snapshot.CallerKeyAuthority)
+	}
+	cursor := fmt.Sprintf(`%d,"callerKeyVersion":`, snapshot.CallerKeys.Generation)
+	unchanged := exchange(poll+cursor+fmt.Sprintf(`%d}`, version), http.StatusOK)
+	if unchanged.CallerKeys != nil || unchanged.CallerKeyAuthority == nil ||
+		unchanged.CallerKeyAuthority.Status != syncv1.CallerKeySyncUnchanged || unchanged.CallerKeyAuthority.Version != version {
+		t.Fatalf("exact cursor was not confirmed: %+v", unchanged.CallerKeyAuthority)
+	}
+	conflict := exchange(poll+cursor+fmt.Sprintf(`%d}`, version+1), http.StatusOK)
+	if conflict.CallerKeys != nil || conflict.CallerKeyAuthority == nil ||
+		conflict.CallerKeyAuthority.Status != syncv1.CallerKeySyncConflict {
+		t.Fatalf("adjacent high-bit cursor was not rejected: %+v", conflict.CallerKeyAuthority)
+	}
+	for _, malformed := range []string{
+		`"16744025699505758023"`, `16744025699505758023.0`, `16744025699505758023e0`, `18446744073709551616`, `-1`,
+	} {
+		exchange(poll+cursor+malformed+`}`, http.StatusBadRequest)
+	}
+
+	view := dpcallerkeys.NewView()
+	if _, status := applyCallerKeyUpdate(view, snapshot, time.Now(), true); status != syncv1.CallerKeySyncSnapshot || !view.Fresh() {
+		t.Fatal("data plane did not install the exact snapshot")
+	}
+	if _, status := applyCallerKeyUpdate(view, unchanged, time.Now(), true); status != syncv1.CallerKeySyncUnchanged || !view.Fresh() {
+		t.Fatal("data plane did not confirm the exact cursor")
+	}
+	unchanged.CallerKeyAuthority.Version++
+	if _, status := applyCallerKeyUpdate(view, unchanged, time.Now(), true); status != "invalid_proof" || view.Fresh() {
+		t.Fatal("data plane accepted a confirmation for an adjacent high-bit version")
 	}
 }
 

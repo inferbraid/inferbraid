@@ -338,7 +338,6 @@ func (s *compileState) selectEntries() {
 			if authOK {
 				authMountID = auth.MountID
 				s.plan.Stages = append(s.plan.Stages, auth)
-				s.required[capabilities.PluginAuth] = capabilities.PlanVersion1
 			}
 		}
 		for i, mount := range entry.Spec.AuthPipeline {
@@ -806,6 +805,7 @@ type resolvedPlugin struct {
 	carrier          string
 	implementationID string
 	stages           []string
+	planCapability   string
 	requiredCaps     []string
 	declaration      *adminv1.PluginVersion
 	executionState   string
@@ -916,6 +916,9 @@ func (s *compileState) compileMount(
 	failurePolicy, ok := s.validateMountGovernance(resolved, mount, where, optional)
 	if !ok {
 		return planv1.Stage{}, false
+	}
+	if resolved.planCapability != "" {
+		s.required[resolved.planCapability] = capabilities.PlanVersion1
 	}
 	return planv1.Stage{
 		MountID:               where.mountID,
@@ -1137,9 +1140,11 @@ func (s *compileState) resolvePlugin(namespace, active string) (resolvedPlugin, 
 	// the compiler whitelist.
 	state := CapabilityPreheatable
 	note := "declared plugin versions stay preheatable unless they match an executable builtin"
-	if _, ok := executableBuiltinDeclaration(name, declaration.Spec); ok {
+	var planCapability string
+	if builtin, ok := executableBuiltinDeclaration(name, declaration.Spec); ok {
 		state = CapabilityExecutable
 		note = "declared builtin is limited to the compiler whitelist"
+		planCapability = builtin.planCapability
 	} else if s.executableExternalDeclaration(active, declaration.Spec) {
 		state = CapabilityExecutable
 		note = "external plugin matches a trusted gateway registration"
@@ -1151,6 +1156,7 @@ func (s *compileState) resolvePlugin(namespace, active string) (resolvedPlugin, 
 		carrier:          declaration.Spec.Carrier,
 		implementationID: declaration.Spec.ImplementationID,
 		stages:           append([]string(nil), declaration.Spec.Stages...),
+		planCapability:   planCapability,
 		requiredCaps:     append([]string(nil), declaration.Spec.RequiredCapabilities...),
 		declaration:      &declaration,
 		executionState:   state,
@@ -1321,9 +1327,6 @@ func (s *compileState) finishPlan() {
 	for _, credential := range s.pinnedCreds {
 		s.plan.CredentialVersions = append(s.plan.CredentialVersions, credential)
 	}
-	if containsPlugin(s.plan.PluginVersions, "openai-chat") {
-		s.required[capabilities.Chat] = capabilities.PlanVersion1
-	}
 	for _, name := range slices.Sorted(maps.Keys(s.required)) {
 		version := s.required[name]
 		if s.input.HostCapabilities != nil {
@@ -1374,8 +1377,9 @@ var builtinPlugins = map[string]resolvedPlugin{
 	},
 	"api-key": {
 		name: "api-key", version: "builtin-v1", category: "auth", carrier: "builtin",
-		implementationID: "builtin/api-key/1", stages: []string{"Authenticate"},
+		implementationID: "builtin/api-key/1", stages: []string{plugin.StageAuthenticate},
 		executionState: CapabilityExecutable,
+		planCapability: capabilities.PluginAuth,
 	},
 	"healthy": {
 		name: "healthy", version: "builtin-v1", category: "l2", carrier: "builtin",
@@ -1401,8 +1405,9 @@ var builtinPlugins = map[string]resolvedPlugin{
 	},
 	"openai-chat": {
 		name: "openai-chat", version: "builtin-v1", category: "protocol", carrier: "builtin",
-		implementationID: "builtin/openai-chat/1", stages: []string{"Decode", "EncodeUpstream"},
+		implementationID: "builtin/openai-chat/1", stages: []string{plugin.StageDecode, plugin.StageEncodeUpstream},
 		executionState: CapabilityExecutable,
+		planCapability: capabilities.Chat,
 	},
 	"passthrough": {
 		name: "passthrough", version: "builtin-v1", category: "protocol", carrier: "builtin",
@@ -1632,13 +1637,4 @@ func cloneRaw(input json.RawMessage) json.RawMessage {
 
 func contains(values []string, value string) bool {
 	return slices.Contains(values, value)
-}
-
-func containsPlugin(values []planv1.PinnedPluginVersion, name string) bool {
-	for _, value := range values {
-		if value.Name == name {
-			return true
-		}
-	}
-	return false
 }

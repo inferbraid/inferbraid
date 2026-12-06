@@ -102,7 +102,7 @@ jobs:
         run: |
           base_files=$(git ls-tree -r --name-only "$PR_BASE_SHA" -- api/)
           if [[ "$base_files"$'\n' != *".proto"$'\n'* ]]; then
-            echo "::notice::PR base contains no .proto files; skipping only the breaking-change comparison."
+            echo "::notice::PR base contains no .proto files; checking against the frozen v1 descriptor."
             exit 0
           fi
           echo "BUF_BREAKING_AGAINST=.git#ref=${PR_BASE_SHA},subdir=api" >> "$GITHUB_ENV"

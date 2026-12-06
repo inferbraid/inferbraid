@@ -1,0 +1,39 @@
+{
+  "releaseGroup": "default",
+  "revision": "vector-1",
+  "digest": "ignored",
+  "selectedDeclarations": [
+    {"namespace": "default", "kind": "BackendPool", "name": "b", "revision": "2"},
+    {"namespace": "default", "kind": "BackendPool", "name": "a", "revision": "1"}
+  ],
+  "authorizedRoutes": [
+    {
+      "entryId": "chat",
+      "routeKey": "chat",
+      "operationId": "openai.chat",
+      "poolTargets": [{"poolId": "b", "weight": 20}, {"poolId": "a", "weight": 80}],
+      "requiredCapabilities": ["streaming", "chat.v1"]
+    }
+  ],
+  "pools": [
+    {"id": "b", "uid": "b-1", "kind": "self_hosted", "protocolMountId": "upstream-b"},
+    {"id": "a", "uid": "a-1", "kind": "self_hosted", "protocolMountId": "upstream-a"}
+  ],
+  "stages": [
+    {
+      "mountId": "m2", "scope": "pool/b", "category": "l2", "stage": "Score",
+      "pluginName": "example-score", "pluginVersion": "v1", "carrier": "grpc",
+      "config": {"z": [4.0, null], "a": {"b": "<>&", "a": 1.0e2}}
+    },
+    {
+      "mountId": "m1", "scope": "pool/a", "category": "l2", "stage": "Score",
+      "pluginName": "example-score", "pluginVersion": "v1", "carrier": "grpc",
+      "scoreWeight": 0.125, "configJson": "eyJ4IjogMi4wfQ=="
+    }
+  ],
+  "requiredCapabilities": [
+    {"name": "static-endpoints", "version": "1"}, {"name": "chat.v1", "version": "1"}
+  ],
+  "capabilities": ["static-endpoints", "chat.v1"],
+  "bindings": {"z": "b", "a": "a"}
+}

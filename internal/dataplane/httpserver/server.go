@@ -137,18 +137,10 @@ type Runtime struct {
 	// keep using the same observer instances during rotation.
 	Observers map[string]plugin.Observer
 	UseGuard  UseGuard
-	// ProtocolUses gates the built-in protocol work performed inline by HTTP.
+	// ProtocolUses gates inline built-in protocol work by the compiled mount ID.
 	ProtocolUses map[string]func(context.Context) error
-}
 
-func (r *Runtime) checkProtocolUse(ctx context.Context, namespace, scope string) error {
-	if namespace != "" && namespace != "default" {
-		scope = namespace + "/" + scope
-	}
-	if check := r.ProtocolUses[scope]; check != nil {
-		return check(ctx)
-	}
-	return nil
+	protocolBindings map[inlineProtocolBinding]func(context.Context) error
 }
 
 // New constructs a data-plane HTTP server.
@@ -379,7 +371,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		emitRequest(requestFailed, "auth_failed", "auth_failed", "", 0)
 		return
 	}
-	if err := runtime.checkProtocolUse(r.Context(), entry.Namespace, "entry/"+entry.EntryID); err != nil {
+	if err := runtime.checkProtocolUse(r.Context(), applied.Stages, entryProtocolBinding(entry)); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "protocol_unavailable"})
 		emitRequest(requestFailed, "protocol_unavailable", "protocol_unavailable", "", 0)
 		return
@@ -520,6 +512,11 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			}
 			return
 		}
+		if err := runtime.checkProtocolUse(r.Context(), applied.Stages, poolProtocolBinding(decision.Pool)); err != nil {
+			failureKind, resultLabel = "protocol_unavailable", "protocol_unavailable"
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "protocol_unavailable"})
+			return
+		}
 		decisionBody := body
 		if decision.Pool.UpstreamModel != "" {
 			decisionBody, err = replaceJSONModel(body, decision.Pool.UpstreamModel)
@@ -533,11 +530,6 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		if err != nil {
 			failureKind, resultLabel = "invalid_target", "invalid_target"
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "invalid_target"})
-			return
-		}
-		if err := runtime.checkProtocolUse(r.Context(), decision.Pool.Namespace, "pool/"+decision.Pool.ID); err != nil {
-			failureKind, resultLabel = "protocol_unavailable", "protocol_unavailable"
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "protocol_unavailable"})
 			return
 		}
 		guard := runtime.UseGuard

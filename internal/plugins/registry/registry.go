@@ -200,7 +200,7 @@ func validateManifest(m plugin.Manifest) error {
 			return fmt.Errorf("duplicate stage %q", stage)
 		}
 		seen[stage] = struct{}{}
-		if !stageBelongsToCategory(m.Category, stage) {
+		if !plugin.KnownStage(m.Category, stage) {
 			return fmt.Errorf("stage %q is invalid for category %q", stage, m.Category)
 		}
 		if !plugin.CarrierSupportsStage(m.Runtime, m.Category, stage) {
@@ -220,40 +220,6 @@ func knownCategory(category plugin.Category) bool {
 	default:
 		return false
 	}
-}
-
-func stageBelongsToCategory(category plugin.Category, stage string) bool {
-	switch category {
-	case plugin.CategoryProtocol:
-		return oneOf(stage, plugin.StageIdentify, plugin.StageDecode, plugin.StageEncode,
-			plugin.StageEncodeUpstream, plugin.StageDecodeUpstream)
-	case plugin.CategoryAuth:
-		return oneOf(stage, plugin.StageAuthenticate, plugin.StageVerify, plugin.StageEnrich)
-	case plugin.CategoryL1:
-		return oneOf(stage, plugin.StageRequestAdmit, plugin.StageMatch, plugin.StageFilter,
-			plugin.StageSelect, plugin.StageAdmit, plugin.StageFailover,
-			plugin.StageRenewLease, plugin.StageReleaseLease, plugin.StageOnFinish)
-	case plugin.CategoryL2:
-		return oneOf(stage, plugin.StageFilter, plugin.StageScore, plugin.StagePick,
-			plugin.StagePostSchedule, plugin.StageRenewLease, plugin.StageReleaseLease,
-			plugin.StageOnFinish)
-	case plugin.CategoryTransform:
-		return oneOf(stage, plugin.StagePreRoute, plugin.StageUpstream, plugin.StageResponse)
-	case plugin.CategoryObserver:
-		return stage == plugin.StageConsumeEvents
-	case plugin.CategoryMetricsCollector:
-		return stage == plugin.StageCollectSignals
-	case plugin.CategoryStore:
-		return false
-	case plugin.CategoryUpstreamExecutor:
-		return stage == plugin.StageExecute
-	default:
-		return false
-	}
-}
-
-func oneOf(value string, choices ...string) bool {
-	return slices.Contains(choices, value)
 }
 
 type schema interface {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -22,6 +23,8 @@ var (
 	ErrStaleSession = errors.New("discovery: stale control session")
 	// ErrStaleRefresh means an authoritative result would replace newer data.
 	ErrStaleRefresh = errors.New("discovery: stale refresh")
+	// ErrStaleInventory means an endpoint update regresses or conflicts with the local inventory.
+	ErrStaleInventory = errors.New("discovery: stale endpoint inventory")
 	// ErrUnknown means the partition has never received an authoritative view.
 	ErrUnknown = errors.New("discovery: local view unknown")
 	// ErrExpired means freshness required for a new attempt has elapsed.
@@ -108,6 +111,9 @@ func (v *View) ApplySnapshot(message syncv1.Snapshot) (*syncv1.Resync, error) {
 	}
 	key := scopeKey(message.Scope)
 	current, exists := v.partitions[key]
+	if err := validateInventoryUpdate(message.Scope, current, message.Version, message.Digest); err != nil {
+		return nil, err
+	}
 	if exists && current.Baseline == message.Baseline &&
 		current.Version == message.Version && current.Digest == message.Digest {
 		return nil, nil
@@ -151,6 +157,9 @@ func (v *View) ApplyDelta(message syncv1.Delta) (*syncv1.Resync, error) {
 			KnownVersion: current.Version, Reason: "cursor_gap",
 			SessionGeneration: v.session,
 		}, ErrGap
+	}
+	if err := validateInventoryUpdate(message.Scope, current, message.Version, message.Digest); err != nil {
+		return nil, err
 	}
 	v.partitions[key] = Partition{
 		Scope: message.Scope, Baseline: message.Baseline,
@@ -215,6 +224,12 @@ func (v *View) ApplyRefresh(result syncv1.RefreshResult) error {
 	if result.Snapshot != nil {
 		if result.Version == "" || result.Digest != Digest(result.Snapshot) {
 			return fmt.Errorf("discovery: refresh digest mismatch")
+		}
+		if err := validateInventoryUpdate(result.Scope, current, result.Version, result.Digest); err != nil {
+			if errors.Is(err, ErrStaleInventory) {
+				return fmt.Errorf("%w: %w", ErrStaleRefresh, err)
+			}
+			return err
 		}
 		current = Partition{
 			Scope: result.Scope, Baseline: result.Version, Version: result.Version,
@@ -334,6 +349,25 @@ func Digest(payload []byte) string {
 func (v *View) validateSessionLocked(generation string) error {
 	if v.session == "" || generation != v.session {
 		return ErrStaleSession
+	}
+	return nil
+}
+
+// Endpoint inventory versions are positive, canonical decimal uint64 values
+// written by the authority. Unlike delta baselines, they order contents across
+// full replacements and control-session rotations. Other streams are opaque.
+func validateInventoryUpdate(scope syncv1.StreamScope, current Partition, version, digest string) error {
+	if scope.Kind != syncv1.StreamEndpoints {
+		return nil
+	}
+	next, err := strconv.ParseUint(version, 10, 64)
+	if err != nil || next == 0 || strconv.FormatUint(next, 10) != version {
+		return fmt.Errorf("discovery: invalid endpoint inventory version %q", version)
+	}
+	// All writes to an endpoint partition pass through this check.
+	previous, _ := strconv.ParseUint(current.Version, 10, 64)
+	if next < previous || (next == previous && digest != current.Digest) {
+		return ErrStaleInventory
 	}
 	return nil
 }

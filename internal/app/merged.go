@@ -793,7 +793,7 @@ func (d *dataPlaneRuntime) prepareRuntime(
 		mount := &runtimeMount{}
 		pins[stage.MountID] = mount
 		if spec.Category == plugin.CategoryProtocol && (spec.Stage == plugin.StageDecode || spec.Stage == plugin.StageEncodeUpstream) {
-			protocolUses[stage.Scope] = mount.checkEmbeddedUse
+			protocolUses[stage.MountID] = mount.checkEmbeddedUse
 		}
 		if stage.Category == string(plugin.CategoryObserver) && stage.Stage == plugin.StageConsumeEvents {
 			observers[stage.MountID] = mount
@@ -804,6 +804,12 @@ func (d *dataPlaneRuntime) prepareRuntime(
 		if err := registerMount(runner, stage, mount); err != nil {
 			return nil, err
 		}
+	}
+	runtime := &httpserver.Runtime{
+		Runner: runner, Observers: observers, UseGuard: d.useGuard, ProtocolUses: protocolUses,
+	}
+	if err := runtime.PrepareProtocolBindings(plan); err != nil {
+		return nil, err
 	}
 	schedulers, err := newPlanSignalSchedulers(plan, d.signalStore, collectors)
 	if err != nil {
@@ -836,13 +842,11 @@ func (d *dataPlaneRuntime) prepareRuntime(
 	if err != nil {
 		return nil, err
 	}
+	runtime.Credentials = outbound
 	return &preparedRuntime{
 		host: d.host, snapshot: snapshot, mounts: pins,
 		schedulers: schedulers,
-		value: &httpserver.Runtime{
-			Runner: runner, Credentials: outbound,
-			Observers: observers, UseGuard: d.useGuard, ProtocolUses: protocolUses,
-		},
+		value:      runtime,
 	}, nil
 }
 

@@ -166,7 +166,7 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	}
 
 	adminServer := admin.New(st, reg)
-	adminServer.HostCapabilities = capabilities.NewCore(reg.List(), runtime.discovery != nil).Plan()
+	adminServer.HostCapabilities = capabilities.NewCore(builtin.CoreCapabilityManifests(reg.List()), runtime.discovery != nil).Plan()
 	adminServer.StrictEntryAuth = opt.Production
 	registerOperatorToken(adminServer, opt.operatorToken)
 	adminServer.Coordinator = coordinator
@@ -428,7 +428,6 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 	if drain != nil {
 		output = append(output, syncv1.ControlMessage{Drain: drain})
 	}
-	output = append(output, coordinator.CommandsForSession(session.instanceID, session.generation)...)
 	output, err = c.appendRevocationUpdates(r.Context(), session, snapshot.RevocationWatermark, output)
 	if err != nil {
 		writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "revocations_unavailable"})
@@ -440,14 +439,43 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 			session.instanceID, session.generation, session.discoveryTracker,
 		)...)
 	}
-	output = prioritizeControlMessages(output)
 	member, sessionKnown := snapshot.Members[session.instanceID]
 	sessionBound := sessionKnown && session.generation != "" && member.SessionGeneration == session.generation
 	callerKeyProof, callerKeySnap := c.callerKeyUpdate(r.Context(), request, sessionBound)
+	planCommands := coordinator.CommandsForSession(session.instanceID, session.generation)
+	sendShards := true
+	if len(planCommands) != 0 {
+		// Another CP can replace the session or advance the release while
+		// this exchange prepares its other updates. Select commands and
+		// their shards from a fresh authoritative view before delivery.
+		current, err := release.OpenCoordinator(r.Context(), c.group, c.store, []string{"sync/v1"})
+		if err != nil {
+			writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store_unavailable"})
+			return
+		}
+		latest := current.Snapshot()
+		if m, ok := latest.Members[session.instanceID]; !ok || m.SessionGeneration != session.generation {
+			writeAppJSON(w, http.StatusConflict, map[string]string{"error": "stale_or_replayed_connection"})
+			return
+		}
+		// If newer revocations appeared, the next exchange must deliver
+		// them before sending the plan. Preserve already queued shards.
+		sendShards = latest.RevocationWatermark == snapshot.RevocationWatermark
+		planCommands = nil
+		if sendShards {
+			planCommands = current.CommandsForSession(session.instanceID, session.generation)
+			snapshot = latest
+		}
+	}
+	output = prioritizeControlMessages(append(output, planCommands...))
+	var shards []planShard
+	if sendShards {
+		shards = c.nextCommandPlanShard(session, snapshot, output)
+	}
 	response := controlExchangeResponse{
 		ConnectionID:       session.connectionID,
 		Messages:           output,
-		PlanShards:         c.nextCommandPlanShard(session, snapshot, output),
+		PlanShards:         shards,
 		CallerKeys:         callerKeySnap,
 		CallerKeyAuthority: callerKeyProof,
 	}

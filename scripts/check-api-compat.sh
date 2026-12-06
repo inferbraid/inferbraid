@@ -6,11 +6,12 @@ cd "$root"
 
 buf="${BUF:-buf}"
 baseline="${BUF_BREAKING_AGAINST:-}"
+frozen="$root/scripts/api-v1.baseline.binpb"
 
-if [[ -z "$baseline" ]]; then
-  echo "SKIP: API breaking check has no baseline. Set BUF_BREAKING_AGAINST (CI does this for pull requests)."
-  exit 0
+echo "Checking API compatibility against the frozen v1 descriptor"
+"$buf" breaking api --against "$frozen"
+
+if [[ -n "$baseline" ]]; then
+  echo "Checking API compatibility against $baseline"
+  "$buf" breaking api --against "$baseline"
 fi
-
-echo "Checking API compatibility against $baseline"
-"$buf" breaking api --against "$baseline"

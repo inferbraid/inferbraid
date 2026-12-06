@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
+	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -180,6 +183,45 @@ func TestCompileRejectsUnknownPluginRequiredCapability(t *testing.T) {
 	_, issues := compiler.New().Compile(context.Background(), in)
 	assertIssueCode(t, issues, compiler.IssueUnsupportedCapability)
 }
+
+func TestCompileDoesNotInferPlanCapabilityFromExternalPluginName(t *testing.T) {
+	in := staticChatInput()
+	in.Entries[0].Spec.Protocol.Active = "passthrough@builtin"
+	for i := range in.Pools {
+		in.Pools[i].Spec.Protocol.Active = "passthrough@builtin"
+	}
+	in.Pools[0].Spec.L2Pipeline.Score = []adminv1.PluginMount{{Active: "openai-chat@v2"}}
+	m := plugin.Manifest{
+		Name: "openai-chat", Version: "v2", ImplementationID: "test/chat-name-scorer",
+		Category: plugin.CategoryL2, Runtime: plugin.RuntimeGRPC, Stages: []string{plugin.StageScore},
+		ContractVersion: capabilities.GRPCContract,
+	}
+	in.Plugins = []adminv1.PluginVersion{{
+		Meta: adminv1.ResourceMeta{Namespace: "default", Name: m.Name, Revision: "decl-scorer"},
+		Spec: adminv1.PluginVersionSpec{
+			Version: m.Version, ImplementationID: m.ImplementationID,
+			Category: string(m.Category), Carrier: string(m.Runtime), Stages: m.Stages,
+		},
+	}}
+	reg := registry.New()
+	reg.MustRegister(catalogTestFactory{manifest: m})
+	compiled, issues := compiler.NewWithRegistry(reg).Compile(t.Context(), in)
+	if len(issues) != 0 {
+		t.Fatalf("compile issues = %#v", issues)
+	}
+	if slices.ContainsFunc(compiled.RequiredCapabilities, func(r planv1.CapabilityRequirement) bool {
+		return r.Name == capabilities.Chat
+	}) {
+		t.Fatalf("external scorer added a protocol capability: %+v", compiled.RequiredCapabilities)
+	}
+}
+
+type catalogTestFactory struct {
+	plugin.Factory
+	manifest plugin.Manifest
+}
+
+func (f catalogTestFactory) Manifest() plugin.Manifest { return f.manifest }
 
 func TestCompileDeduplicatesCredentialVersions(t *testing.T) {
 	t.Parallel()

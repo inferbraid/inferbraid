@@ -18,6 +18,7 @@ import (
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/control/revocations"
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
@@ -58,6 +59,9 @@ type MemberRecord struct {
 	State               MemberState `json:"state"`
 	SelectedSyncVersion string      `json:"selectedSyncVersion"`
 	PlanVersions        []string    `json:"planVersions,omitempty"`
+	// Capabilities belong only to SessionGeneration. Absence and an empty
+	// advertisement both mean no proof of any runtime capability.
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // ReleaseRequest contains immutable candidate identity and warm constraints.
@@ -111,7 +115,7 @@ type ReleaseRecord struct { //nolint:revive // Preserve the established exported
 	CommittedAt         *time.Time                 `json:"committedAt,omitempty"`
 
 	// Derived from the immutable Plan bytes; never separately persisted.
-	planVersion string
+	compatibility planCompatibility
 }
 
 // CommitRecord is an immutable audit record for a desired-pointer advance.
@@ -258,6 +262,7 @@ func (c *Coordinator) Snapshot() Snapshot {
 	for id, member := range c.state.Members {
 		cloned := *member
 		cloned.PlanVersions = slices.Clone(member.PlanVersions)
+		cloned.Capabilities = slices.Clone(member.Capabilities)
 		out.Members[id] = cloned
 	}
 	for id, record := range c.state.Releases {
@@ -280,10 +285,10 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 	if err := validateReleaseRequest(c.ReleaseGroup, req); err != nil {
 		return ReleaseRecord{}, err
 	}
-	planVersion, planVersionErr := readPlanVersion(req.Plan)
+	compatibility, planErr := readPlanCompatibility(req.Plan)
 	var checkedWatermark *uint64
 	var checkErr error
-	if planVersionErr == nil && c.supportsPlanVersion(planVersion) {
+	if planErr == nil && c.supportsPlanVersion(compatibility.Version) {
 		checkedWatermark, checkErr = c.checkCandidateRevocations(ctx, req.Plan)
 	}
 	var result ReleaseRecord
@@ -296,11 +301,11 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 			result = cloneReleaseRecord(existing)
 			return nil
 		}
-		if planVersionErr != nil {
-			return planVersionErr
+		if planErr != nil {
+			return planErr
 		}
-		if !c.supportsPlanVersion(planVersion) {
-			return fmt.Errorf("release: control plane does not support plan schema %q", planVersion)
+		if !c.supportsPlanVersion(compatibility.Version) {
+			return fmt.Errorf("release: control plane does not support plan schema %q", compatibility.Version)
 		}
 		if checkErr != nil {
 			return checkErr
@@ -332,7 +337,7 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 			CandidateRevision:   req.CandidateRevision,
 			PlanDigest:          req.PlanDigest,
 			Plan:                append([]byte(nil), req.Plan...),
-			planVersion:         planVersion,
+			compatibility:       compatibility,
 			WarmDeadline:        req.WarmDeadline,
 			RevocationWatermark: req.RevocationWatermark,
 			Status:              StatusWarming,
@@ -350,8 +355,12 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 			if member.State != MemberReady || member.AdmissionGeneration == "" {
 				continue
 			}
-			if !c.canUsePlan(member, record) {
-				return fmt.Errorf("release: admitted member %q does not support plan schema %q", id, planVersion)
+			switch reason, requirement := c.planIncompatibility(member, record); reason {
+			case unsupportedPlanVersion:
+				return fmt.Errorf("release: admitted member %q does not support plan schema %q", id, compatibility.Version)
+			case unsupportedPlanCapability:
+				return fmt.Errorf("release: admitted member %q lacks required plan capability %q (version %q)",
+					id, requirement.Name, requirement.Version)
 			}
 			record.Gate[id] = GateMember{
 				InstanceID:          id,
@@ -397,35 +406,6 @@ func (c *Coordinator) checkCandidateRevocations(ctx context.Context, data []byte
 	return revocations.NewAuthority(c.Store).CheckPlan(ctx, c.ReleaseGroup, plan)
 }
 
-// StartPrepare is the compatibility entry point for callers that already
-// constructed the sync Prepare message.
-func (c *Coordinator) StartPrepare(p syncv1.Prepare) error {
-	group := p.ReleaseGroup
-	if group == "" {
-		group = c.ReleaseGroup
-	}
-	if group != c.ReleaseGroup {
-		return fmt.Errorf("release: prepare group mismatch")
-	}
-	snap := c.Snapshot()
-	if existing, ok := snap.Releases[p.ReleaseID]; ok {
-		if existing.CandidateRevision == p.CandidateRevision &&
-			existing.PlanDigest == p.PlanDigest {
-			return nil
-		}
-		return store.ErrConflict
-	}
-	_, err := c.BeginRelease(context.Background(), ReleaseRequest{
-		ReleaseID:           p.ReleaseID,
-		BaseRevision:        snap.CommittedRevision,
-		CandidateRevision:   p.CandidateRevision,
-		PlanDigest:          p.PlanDigest,
-		WarmDeadline:        time.Now().UTC().Add(5 * time.Minute),
-		RevocationWatermark: snap.RevocationWatermark,
-	})
-	return err
-}
-
 // HandleHello registers a new current control session. It never grants admission.
 func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.HelloAck, *syncv1.Nack, error) {
 	if h.InstanceID == "" {
@@ -439,6 +419,7 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 	if !slices.ContainsFunc(planVersions, c.supportsPlanVersion) {
 		return syncv1.HelloAck{}, &syncv1.Nack{Stage: "hello", Reason: "no_common_plan_version"}, nil
 	}
+	advertised := capabilities.NormalizeHello(h.Capabilities)
 	var ack syncv1.HelloAck
 	err := c.mutate(ctx, func(state *groupState, _ store.Txn) error {
 		state.NextSessionGen++
@@ -451,6 +432,7 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 		member.SessionGeneration = session
 		member.SelectedSyncVersion = selected
 		member.PlanVersions = planVersions
+		member.Capabilities = advertised
 		member.AwaitingApply = h.AppliedRevision == "" ||
 			h.AppliedRevision != member.AppliedRevision || member.AppliedPlanDigest == ""
 		if state.DesiredRevision != "" && !c.canUsePlan(member, state.Releases[state.DesiredReleaseID]) {
@@ -465,10 +447,10 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 		if warming := state.Releases[state.WarmingReleaseID]; warming != nil {
 			delete(warming.PreparedACKs, h.InstanceID)
 			if gate, ok := warming.Gate[h.InstanceID]; ok {
-				if !c.canUsePlan(member, warming) {
+				if reason, _ := c.planIncompatibility(member, warming); reason != "" {
 					// A replacement is not isolation. Keep the existing
 					// admission and fail the release, not the member.
-					failReleaseLocked(state, warming, unsupportedPlanVersion, time.Now().UTC())
+					failReleaseLocked(state, warming, reason, time.Now().UTC())
 				} else {
 					gate.SessionGeneration = session
 					gate.AdmissionGeneration = member.AdmissionGeneration
@@ -495,7 +477,7 @@ func (c *Coordinator) CommandsForMember(instanceID string) []syncv1.ControlMessa
 }
 
 // CommandsForSession binds delivery to the same current generation that
-// advertised the command's supported plan schema.
+// advertised support for the plan's schema and capabilities.
 func (c *Coordinator) CommandsForSession(instanceID, generation string) []syncv1.ControlMessage {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -571,8 +553,8 @@ func (c *Coordinator) HandlePrepared(ctx context.Context, instanceID string, pre
 			nack = prepareNack(prepared.ReleaseID, "plan_digest_mismatch")
 			return nil
 		}
-		if !c.canUsePlan(member, record) {
-			nack = prepareNack(prepared.ReleaseID, unsupportedPlanVersion)
+		if reason, _ := c.planIncompatibility(member, record); reason != "" {
+			nack = prepareNack(prepared.ReleaseID, reason)
 			return nil
 		}
 		gate, ok := record.Gate[instanceID]
@@ -742,22 +724,6 @@ func (c *Coordinator) AdvanceRevocationWatermark(ctx context.Context, watermark 
 	})
 }
 
-// CommittedActivate returns the group-level committed view for compatibility.
-// It is not a delivery command; use CommandsForSession to address a DP.
-func (c *Coordinator) CommittedActivate() (syncv1.Activate, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.state.DesiredRevision == "" {
-		return syncv1.Activate{}, false
-	}
-	return syncv1.Activate{
-		ReleaseID:    c.state.DesiredReleaseID,
-		ReleaseGroup: c.ReleaseGroup,
-		Revision:     c.state.DesiredRevision,
-		PlanDigest:   c.state.DesiredPlanDigest,
-	}, true
-}
-
 // HandleAppliedForSession records activation only for the current session.
 func (c *Coordinator) HandleAppliedForSession(ctx context.Context, instanceID string, applied syncv1.Applied) (*syncv1.Nack, error) {
 	var nack *syncv1.Nack
@@ -779,8 +745,8 @@ func (c *Coordinator) HandleAppliedForSession(ctx context.Context, instanceID st
 			nack = &syncv1.Nack{Stage: "applied", Reason: "plan_digest_mismatch"}
 			return nil
 		}
-		if !c.canUsePlan(member, state.Releases[state.DesiredReleaseID]) {
-			nack = &syncv1.Nack{Stage: "applied", Reason: unsupportedPlanVersion}
+		if reason, _ := c.planIncompatibility(member, state.Releases[state.DesiredReleaseID]); reason != "" {
+			nack = &syncv1.Nack{Stage: "applied", Reason: reason}
 			return nil
 		}
 		member.AppliedRevision = applied.Revision
@@ -846,8 +812,8 @@ func (c *Coordinator) HandleGuardedAdmission(
 			nack = &syncv1.Nack{Stage: "admission", Reason: "plan_mismatch"}
 			return nil
 		}
-		if !c.canUsePlan(member, state.Releases[state.DesiredReleaseID]) {
-			nack = &syncv1.Nack{Stage: "admission", Reason: unsupportedPlanVersion}
+		if reason, _ := c.planIncompatibility(member, state.Releases[state.DesiredReleaseID]); reason != "" {
+			nack = &syncv1.Nack{Stage: "admission", Reason: reason}
 			return nil
 		}
 		if member.AwaitingApply || member.AppliedRevision != request.Revision || member.AppliedPlanDigest != request.PlanDigest {
@@ -1044,7 +1010,7 @@ func (c *Coordinator) commitLocked(state *groupState, record *ReleaseRecord, now
 		failReleaseLocked(state, record, "revocation_changed", now)
 		return fmt.Errorf("revocation_changed")
 	}
-	if !c.supportsPlanVersion(record.planVersion) {
+	if !c.supportsPlanVersion(record.compatibility.Version) {
 		failReleaseLocked(state, record, unsupportedPlanVersion, now)
 		return errors.New(unsupportedPlanVersion)
 	}
@@ -1059,9 +1025,9 @@ func (c *Coordinator) commitLocked(state *groupState, record *ReleaseRecord, now
 		if member.AdmissionGeneration != gate.AdmissionGeneration {
 			return fmt.Errorf("stale_admission")
 		}
-		if !c.canUsePlan(member, record) {
-			failReleaseLocked(state, record, unsupportedPlanVersion, now)
-			return errors.New(unsupportedPlanVersion)
+		if reason, _ := c.planIncompatibility(member, record); reason != "" {
+			failReleaseLocked(state, record, reason, now)
+			return errors.New(reason)
 		}
 		ack, ok := record.PreparedACKs[id]
 		if !ok ||
@@ -1326,9 +1292,9 @@ func decodeGroupState(group string, payload []byte) (*groupState, error) {
 	}
 	for _, id := range []string{state.WarmingReleaseID, state.DesiredReleaseID} {
 		if record := state.Releases[id]; record != nil {
-			// Old or corrupt payloads without a recognized schema are
-			// not dispatchable, but do not prevent loading the group.
-			record.planVersion, _ = readPlanVersion(record.Plan)
+			// Corrupt payloads and unknown schemas are not dispatchable,
+			// but do not prevent loading the group.
+			record.compatibility, _ = readPlanCompatibility(record.Plan)
 		}
 	}
 	return state, nil
@@ -1344,6 +1310,7 @@ func cloneGroupState(state *groupState) (*groupState, error) {
 
 func cloneReleaseRecord(record *ReleaseRecord) ReleaseRecord {
 	clone := *record
+	clone.compatibility.Requirements = slices.Clone(record.compatibility.Requirements)
 	clone.Plan = append([]byte(nil), record.Plan...)
 	clone.Gate = make(map[string]GateMember, len(record.Gate))
 	maps.Copy(clone.Gate, record.Gate)

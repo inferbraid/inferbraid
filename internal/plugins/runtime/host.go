@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -58,9 +59,6 @@ type MountSpec struct {
 	// Governance is projected verbatim from planv1.Stage. A zero value keeps
 	// the fail-closed default used by plans compiled before schema governance.
 	Governance plugin.MountGovernance
-	// RequiredPermissions are checked against the immutable manifest before
-	// any instance is warmed.
-	RequiredPermissions []string
 }
 
 // Plan is the immutable runtime portion of one execution-plan revision.
@@ -69,6 +67,10 @@ type Plan struct {
 	Mounts           []MountSpec
 	HostCapabilities plugin.CapabilitySet
 	PluginUse        PluginUseGuard
+	// PermissionsByMount is trusted, local host policy, never wire plan or
+	// plugin configuration. An absent mount has no grants. Core currently
+	// grants no privileged host access to request stages.
+	PermissionsByMount map[string][]string
 	// CarrierCapabilities overrides the default host set for a carrier. A
 	// present nil set explicitly denies all capability claims.
 	CarrierCapabilities map[plugin.Runtime]plugin.CapabilitySet
@@ -253,7 +255,13 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	if !ok {
 		host = plan.HostCapabilities
 	}
-	projection, err := plugin.ProjectStage(manifest, spec.Stage, host, spec.RequiredPermissions)
+	grants := plan.PermissionsByMount[spec.ID]
+	for _, permission := range manifest.Permissions {
+		if !slices.Contains(grants, permission) {
+			return fmt.Errorf("plugin runtime: mount %s is not granted permission %q", spec.ID, permission)
+		}
+	}
+	projection, err := plugin.ProjectStage(manifest, spec.Stage, host, grants)
 	if err != nil {
 		return fmt.Errorf("plugin runtime: mount %s: %w", spec.ID, err)
 	}
@@ -478,6 +486,7 @@ func (r *Ref) Projection() (plugin.StageProjection, bool) {
 	}
 	out := r.mount.projection
 	out.MountID = r.mount.spec.ID
+	out.Permissions = slices.Clone(out.Permissions)
 	out.Capabilities = cloneCapabilities(out.Capabilities)
 	return out, true
 }

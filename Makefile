@@ -157,7 +157,7 @@ proto-lint: ## Lint Protobuf schemas; missing Buf is an error
 	@./scripts/check-tool-version.sh buf "$(BUF)" "$(BUF_VERSION)"
 	cd api && $(BUF) lint . --config ../scripts/buf.lint.yaml
 
-check-api: proto-lint check-generated ## Check schemas, generation, and configured compatibility baseline
+check-api: proto-lint check-generated ## Check schemas, generation, and Protobuf compatibility
 	@BUF="$(BUF)" ./scripts/check-api-compat.sh
 
 check-toolchain: ## Verify the pinned local Go and golangci-lint versions
@@ -175,7 +175,7 @@ cover: ## Unit tests with coverage
 clean: ## Remove build artifacts
 	rm -rf $(BIN_DIR) dist $(COVERPROFILE) coverage.html
 
-check: check-core check-operator ## Run local read-only Core and Operator gates
+check: check-api check-core check-operator ## Run read-only gates including API compatibility and contracts
 
 ci: check-core check-operator ## Run CI-safe gates without rewriting sources
 

@@ -11,7 +11,7 @@
 | `L2.Filter` | `BackendPool.l2Pipeline.filter` | 在 `self_hosted` 池内筛选候选副本 |
 | `L2.Score` | `BackendPool.l2Pipeline.score` | 给候选副本返回 `[0, 1]` 的有限数值评分，由宿主合成并选点 |
 
-认证、租约、变换和观测等外置阶段，以及 TCP、WASM、CEL，未接入这条正式发布路径。Protobuf 文件里存在某个 RPC，不表示 Core 可以发布它；`Explain` 和 Shadow 不调用本指南中的外置服务。
+认证、租约、变换和观测等外置阶段，以及 TCP、WASM、CEL，未接入这条正式发布路径。[Go SPI 阶段目录](../sdk/go/plugin/stages.go)定义阶段可用于哪些类别和载体，不等同于 Core 已接入该实现。Protobuf 文件里存在某个 RPC，不表示 Core 可以发布它；`Explain` 和 Shadow 不调用本指南中的外置服务。
 
 ## 1. 运行第一个插件
 
@@ -29,7 +29,7 @@ bash ./examples/plugins/l2-score-grpc/run.sh
 
 实现 `PluginInfo.Describe` 和 `PluginInfo.ValidateConfig`，再实现 `L1` 或 `L2` 服务中声明的 RPC。以 `demo-score@v1` 的 `L2.Score` 为例：
 
-1. `Describe` 返回 `name=demo-score`、`version=v1`、`category=l2`、`runtime=grpc`、`stages=["Score"]`、`implementation_id=example/l2-score-grpc/1` 和 `contract_version=inferbraid.plugin.v1`。不要要求额外宿主能力或权限。
+1. `Describe` 返回 `name=demo-score`、`version=v1`、`category=l2`、`runtime=grpc`、`stages=["Score"]`、`implementation_id=example/l2-score-grpc/1` 和 `contract_version=inferbraid.plugin.v1`。当前路径不开放额外宿主能力或权限。插件清单只是声明，宿主在创建实例前按具体挂载校验授权。
 2. `ValidateConfig` 校验挂载的 JSON；示例要求 `{"preferredId":"preferred"}`。从每次请求的 `config` 读取当前挂载配置，不要在 `ValidateConfig` 里把它存成服务全局状态：同一版本可在多个池上以不同配置运行。
 3. `Score` 根据 `candidates` 返回 `candidate_id` 与 `score`。只返回传入的 ID，不重复打分。未评分与评分为零含义不同；必需评分阶段不能用空结果表示成功。按 RPC 的 deadline 和取消信号停止工作。
 

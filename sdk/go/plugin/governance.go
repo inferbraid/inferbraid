@@ -42,23 +42,6 @@ type StageProjection struct {
 	Capabilities CapabilitySet
 }
 
-// OptionalStage reports whether a stage may degrade to a declared skip.
-// Authentication, admission, hard filters and transport are never optional.
-func OptionalStage(category Category, stage string) bool {
-	switch category {
-	case CategoryMetricsCollector:
-		return stage == StageCollectSignals
-	case CategoryObserver:
-		return stage == StageConsumeEvents
-	case CategoryL1:
-		return stage == StageMatch
-	case CategoryL2:
-		return stage == StageScore || stage == StageFilter
-	default:
-		return false
-	}
-}
-
 // ValidateGovernance rejects illegal policy/timeout combinations before a
 // candidate plan becomes active. required means the declared mount is mandatory
 // for the request path; optional degradation is only available when both the

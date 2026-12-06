@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
+
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
@@ -20,6 +22,26 @@ import (
 
 func TestSplitExchangePlanVersionsAndPendingShards(t *testing.T) {
 	const group, instance = "split-plan-versions", "dp"
+	const contract = "../../api/sync/v1/http-exchange.schema.json#/$defs/"
+	compiler := jsonschema.NewCompiler()
+	requestSchema, err := compiler.Compile(contract + "request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseSchema, err := compiler.Compile(contract + "response")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWire := func(schema *jsonschema.Schema, wire []byte) {
+		t.Helper()
+		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(wire))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(value); err != nil {
+			t.Fatalf("exchange wire does not match schema: %v", err)
+		}
+	}
 	ctx := t.Context()
 	st, err := sqlite.Open(filepath.Join(t.TempDir(), "control.db"))
 	if err != nil {
@@ -37,6 +59,7 @@ func TestSplitExchangePlanVersionsAndPendingShards(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		assertWire(requestSchema, payload)
 		request := httptest.NewRequestWithContext(ctx, http.MethodPost, controlExchangePath, bytes.NewReader(payload))
 		request.Header.Set("X-InferBraid-Service-ID", instance)
 		request.Header.Set("X-InferBraid-Release-Group", group)
@@ -47,6 +70,9 @@ func TestSplitExchangePlanVersionsAndPendingShards(t *testing.T) {
 		runtime.handleExchange(response, request)
 		if response.Code != wantStatus {
 			t.Fatalf("exchange status=%d, want %d; body=%s", response.Code, wantStatus, response.Body)
+		}
+		if response.Code == http.StatusOK {
+			assertWire(responseSchema, response.Body.Bytes())
 		}
 		var result controlExchangeResponse
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
@@ -126,4 +152,17 @@ func TestSplitExchangePlanVersionsAndPendingShards(t *testing.T) {
 		t.Fatalf("reconnect changed admission generation: %+v", member)
 	}
 	exchange(legacy.ConnectionID, http.StatusConflict)
+
+	third := submit("third", first.Revision, planShardSize)
+	restoring := exchange("", http.StatusOK, syncv1.ControlMessage{Hello: &syncv1.Hello{
+		InstanceID: instance, SyncVersions: []string{"sync/v1"},
+	}})
+	if len(restoring.Messages) != 3 || restoring.Messages[0].HelloAck == nil ||
+		restoring.Messages[1].Activate == nil || restoring.Messages[1].Activate.ReleaseID != first.Revision ||
+		restoring.Messages[2].Prepare == nil || restoring.Messages[2].Prepare.ReleaseID != third.Revision {
+		t.Fatalf("reconnect did not prioritize the committed activation: %+v", restoring.Messages)
+	}
+	if len(restoring.PlanShards) != 1 || restoring.PlanShards[0].ReleaseID != first.Revision {
+		t.Fatal("the first shard did not restore the committed plan before warming the candidate")
+	}
 }

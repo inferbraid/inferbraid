@@ -118,34 +118,3 @@ func (e *CapabilityError) Error() string {
 	}
 	return "unknown optional capability: " + e.Name
 }
-
-// CarrierSupportsStage reports the frozen per-carrier applicability matrix.
-// Only combinations with a real host call site and carrier signature appear
-// here. Auth Verify/Enrich and WASM L1 Filter are intentionally closed until
-// their request-path wiring is verified.
-func CarrierSupportsStage(runtime Runtime, category Category, stage string) bool {
-	if category == CategoryAuth && (stage == StageVerify || stage == StageEnrich) {
-		return false
-	}
-	switch runtime {
-	case RuntimeBuiltin:
-		return true
-	case RuntimeGRPC:
-		return category == CategoryAuth || category == CategoryL1 ||
-			category == CategoryL2 || category == CategoryTransform ||
-			category == CategoryObserver || category == CategoryMetricsCollector
-	case RuntimeWASM:
-		if category == CategoryL1 {
-			return stage == StageMatch || stage == StageSelect || stage == StageFailover
-		}
-		if category == CategoryL2 {
-			return stage == StageFilter || stage == StageScore || stage == StagePick
-		}
-		return category == CategoryTransform
-	case RuntimeCEL:
-		return (category == CategoryL1 && (stage == StageMatch || stage == StageFilter)) ||
-			(category == CategoryL2 && (stage == StageFilter || stage == StageScore))
-	default:
-		return false
-	}
-}

@@ -3,6 +3,7 @@ package builtin
 
 import (
 	"io"
+	"slices"
 
 	"github.com/inferbraid/inferbraid/internal/dataplane/signals"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/auth/apikey"
@@ -79,8 +80,7 @@ func RegisterAllWithHost(r *registry.Registry, host HostInterfaces) error {
 	if host.SignalStore != nil {
 		signalReader = host.SignalStore
 	}
-	factories := []plugin.Factory{
-		apikey.Factory{Store: host.CallerKeys},
+	factories := append(coreCapabilityFactories(host.CallerKeys),
 		jwtauth.Factory{},
 		forwardauth.Factory{HTTP: host.AuthHTTP},
 		headermatch.Factory{},
@@ -99,7 +99,6 @@ func RegisterAllWithHost(r *registry.Registry, host HostInterfaces) error {
 		bodypatch.Factory{},
 		passthrough.Factory{},
 		jsonpassthrough.Factory{},
-		openaichat.Factory{},
 		openaireponses.Factory{},
 		openaiembeddings.Factory{},
 		anthropicmessages.Factory{},
@@ -114,13 +113,38 @@ func RegisterAllWithHost(r *registry.Registry, host HostInterfaces) error {
 		vllm.Factory{},
 		sglang.Factory{},
 		genericprom.Factory{},
-	}
+	)
 	for _, f := range factories {
 		if err := r.Register(f); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// coreCapabilityFactories is the intentional inventory for Core's wire-level
+// protocol and primary authentication paths. Other registered factories may
+// be useful to tools or tests without providing these capabilities in Core.
+func coreCapabilityFactories(callerKeys apikey.KeyStore) []plugin.Factory {
+	return []plugin.Factory{openaichat.Factory{}, apikey.Factory{Store: callerKeys}}
+}
+
+// CoreCapabilityManifests selects the installed manifests for the Core
+// capability paths. Registration of a different plugin at the same stage
+// does not make that plugin a capability provider.
+func CoreCapabilityManifests(registered []plugin.Manifest) []plugin.Manifest {
+	var wired []plugin.Manifest
+	for _, factory := range coreCapabilityFactories(nil) {
+		provider := factory.Manifest()
+		index := slices.IndexFunc(registered, func(m plugin.Manifest) bool {
+			return m.Name == provider.Name && m.Version == provider.Version &&
+				m.Category == provider.Category && m.Runtime == provider.Runtime
+		})
+		if index >= 0 {
+			wired = append(wired, registered[index])
+		}
+	}
+	return wired
 }
 
 // RegisterDefaultPlanTypes installs the compile/warmup plan allow-list used by

@@ -82,11 +82,18 @@ func TestAuthoritativeRefreshUpdatesLocalViewAndOldGenerationCannotRenew(t *test
 
 	// A complete push can remove endpoints from new attempts immediately, but
 	// it does not extend freshness; the next authoritative refresh does.
-	removed := []byte(`{"endpoints":[]}`)
-	if _, err := bridge.Snapshot(syncv1.Snapshot{
-		Scope: scope, Baseline: "base", Version: "2", Digest: dpdiscovery.Digest(removed),
-		Payload: removed, SessionGeneration: "session-1",
-	}); err != nil {
+	removed, err := authority.ReplaceInventory(ctx, key, ctrldiscovery.ReplaceInventoryRequest{
+		WriterID: writer.WriterID, WriterGeneration: writer.Generation, Version: 3,
+		Endpoints: []ctrldiscovery.Endpoint{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	push, err := ctrldiscovery.SnapshotMessage("group-1", key, "session-1", removed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.Snapshot(push); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := bridge.Endpoints(scope, dpdiscovery.Strict); !errors.Is(err, dpdiscovery.ErrNoEligibleTarget) {
@@ -108,7 +115,7 @@ func TestAuthoritativeRefreshUpdatesLocalViewAndOldGenerationCannotRenew(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	ack2, err := service.Observe(ctx, key, round2, 3, []ctrldiscovery.Endpoint{{
+	ack2, err := service.Observe(ctx, key, round2, 4, []ctrldiscovery.Endpoint{{
 		ID: "ep-2", InstanceGeneration: "g2", Address: "http://127.0.0.1:8001",
 	}})
 	if err != nil {
@@ -137,13 +144,13 @@ func TestAuthoritativeRefreshUpdatesLocalViewAndOldGenerationCannotRenew(t *test
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.Observe(ctx, key, round2, 4, []ctrldiscovery.Endpoint{{
+	if _, err := service.Observe(ctx, key, round2, 5, []ctrldiscovery.Endpoint{{
 		ID: "ep-1", InstanceGeneration: "g1", Address: "http://127.0.0.1:8000",
 	}}); err == nil {
 		t.Fatal("old writer generation renewed an observation")
 	}
 	if err := bridge.ApplyRefresh(syncv1.RefreshResult{
-		RefreshID: "old-session", Scope: scope, Version: "3",
+		RefreshID: "old-session", Scope: scope, Version: "4",
 		Digest: "", SessionGeneration: "session-old",
 	}); !errors.Is(err, dpdiscovery.ErrStaleSession) {
 		t.Fatalf("old session refresh = %v", err)

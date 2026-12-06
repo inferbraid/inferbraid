@@ -19,20 +19,20 @@
   "streams": [
     {
       "kind": "config",
-      "snapshot": {"scope": {"kind": "config", "releaseGroup": "local"}, "baseline": "cfg-base-1", "version": "revision-1", "digest": "sha256:plan", "payload": "base64-plan", "sessionGeneration": "session-1"},
-      "delta": {"scope": {"kind": "config", "releaseGroup": "local"}, "baseline": "cfg-base-1", "previousVersion": "revision-1", "version": "revision-2", "digest": "sha256:plan-v2", "payload": "base64-plan-delta", "sessionGeneration": "session-1"},
+      "snapshot": {"scope": {"kind": "config", "releaseGroup": "local"}, "baseline": "cfg-base-1", "version": "revision-1", "digest": "sha256:plan", "payload": "cGxhbg==", "sessionGeneration": "session-1"},
+      "delta": {"scope": {"kind": "config", "releaseGroup": "local"}, "baseline": "cfg-base-1", "previousVersion": "revision-1", "version": "revision-2", "digest": "sha256:plan-v2", "payload": "cGxhbi1kZWx0YQ==", "sessionGeneration": "session-1"},
       "resync": {"scope": {"kind": "config", "releaseGroup": "local"}, "knownBaseline": "cfg-base-1", "knownVersion": "revision-1", "reason": "delta_gap", "sessionGeneration": "session-1"}
     },
     {
       "kind": "endpoints",
-      "snapshot": {"scope": {"kind": "endpoints", "poolUid": "pool-uid-a", "bindingId": "binding-a"}, "baseline": "endpoint-base-1", "version": "inventory-1", "digest": "sha256:endpoints", "payload": "base64-endpoints", "sessionGeneration": "session-1"},
-      "delta": {"scope": {"kind": "endpoints", "poolUid": "pool-uid-a", "bindingId": "binding-a"}, "baseline": "endpoint-base-1", "previousVersion": "inventory-1", "version": "inventory-2", "digest": "sha256:endpoints-v2", "payload": "base64-endpoint-delta", "sessionGeneration": "session-1"},
+      "snapshot": {"scope": {"kind": "endpoints", "poolUid": "pool-uid-a", "bindingId": "binding-a"}, "baseline": "endpoint-base-1", "version": "inventory-1", "digest": "sha256:endpoints", "payload": "ZW5kcG9pbnRz", "sessionGeneration": "session-1"},
+      "delta": {"scope": {"kind": "endpoints", "poolUid": "pool-uid-a", "bindingId": "binding-a"}, "baseline": "endpoint-base-1", "previousVersion": "inventory-1", "version": "inventory-2", "digest": "sha256:endpoints-v2", "payload": "ZW5kcG9pbnQtZGVsdGE=", "sessionGeneration": "session-1"},
       "resync": {"scope": {"kind": "endpoints", "poolUid": "pool-uid-a", "bindingId": "binding-a"}, "knownBaseline": "endpoint-base-1", "knownVersion": "inventory-1", "reason": "baseline_mismatch", "sessionGeneration": "session-1"}
     },
     {
       "kind": "revocations",
-      "snapshot": {"scope": {"kind": "revocations", "releaseGroup": "local"}, "baseline": "revoke-base-1", "version": "watermark-1", "digest": "sha256:revocations", "payload": "base64-revocations", "sessionGeneration": "session-1"},
-      "delta": {"scope": {"kind": "revocations", "releaseGroup": "local"}, "baseline": "revoke-base-1", "previousVersion": "watermark-1", "version": "watermark-2", "digest": "sha256:revocations-v2", "payload": "base64-revocation-delta", "sessionGeneration": "session-1"},
+      "snapshot": {"scope": {"kind": "revocations", "releaseGroup": "local"}, "baseline": "revoke-base-1", "version": "watermark-1", "digest": "sha256:revocations", "payload": "cmV2b2NhdGlvbnM=", "sessionGeneration": "session-1"},
+      "delta": {"scope": {"kind": "revocations", "releaseGroup": "local"}, "baseline": "revoke-base-1", "previousVersion": "watermark-1", "version": "watermark-2", "digest": "sha256:revocations-v2", "payload": "cmV2b2NhdGlvbi1kZWx0YQ==", "sessionGeneration": "session-1"},
       "resync": {"scope": {"kind": "revocations", "releaseGroup": "local"}, "knownBaseline": "revoke-base-1", "knownVersion": "watermark-1", "reason": "unknown_baseline", "sessionGeneration": "session-1"}
     }
   ],

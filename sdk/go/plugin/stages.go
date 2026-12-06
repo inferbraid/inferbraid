@@ -7,6 +7,90 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 )
 
+type stagePolicy uint8
+
+const (
+	builtinStage stagePolicy = 1 << iota
+	grpcStage
+	wasmStage
+	celStage
+	skipStage
+)
+
+// stagePolicies is the SDK's stage vocabulary, carrier support, and
+// optional-degradation policy. It describes the SPI, not what a specific
+// deployment has made publishable.
+var stagePolicies = map[Category]map[string]stagePolicy{
+	CategoryProtocol: {
+		StageIdentify: builtinStage, StageDecode: builtinStage, StageEncode: builtinStage,
+		StageEncodeUpstream: builtinStage, StageDecodeUpstream: builtinStage,
+	},
+	CategoryAuth: {
+		StageAuthenticate: builtinStage | grpcStage,
+		StageVerify:       0, // Reserved until request-path wiring is verified.
+		StageEnrich:       0,
+	},
+	CategoryL1: {
+		StageRequestAdmit: builtinStage | grpcStage,
+		StageMatch:        builtinStage | grpcStage | wasmStage | celStage | skipStage,
+		StageFilter:       builtinStage | grpcStage | celStage,
+		StageSelect:       builtinStage | grpcStage | wasmStage,
+		StageAdmit:        builtinStage | grpcStage,
+		StageFailover:     builtinStage | grpcStage | wasmStage,
+		StageRenewLease:   builtinStage | grpcStage,
+		StageReleaseLease: builtinStage | grpcStage,
+		StageOnFinish:     builtinStage | grpcStage,
+	},
+	CategoryL2: {
+		StageFilter:       builtinStage | grpcStage | wasmStage | celStage | skipStage,
+		StageScore:        builtinStage | grpcStage | wasmStage | celStage | skipStage,
+		StagePick:         builtinStage | grpcStage | wasmStage,
+		StagePostSchedule: builtinStage | grpcStage,
+		StageRenewLease:   builtinStage | grpcStage,
+		StageReleaseLease: builtinStage | grpcStage,
+		StageOnFinish:     builtinStage | grpcStage,
+	},
+	CategoryTransform: {
+		StagePreRoute: builtinStage | grpcStage | wasmStage,
+		StageUpstream: builtinStage | grpcStage | wasmStage,
+		StageResponse: builtinStage | grpcStage | wasmStage,
+	},
+	CategoryObserver:         {StageConsumeEvents: builtinStage | grpcStage | skipStage},
+	CategoryMetricsCollector: {StageCollectSignals: builtinStage | grpcStage | skipStage},
+	CategoryUpstreamExecutor: {StageExecute: builtinStage},
+}
+
+// KnownStage reports whether the SPI names this stage in the given category.
+// A reserved stage can be known without being supported by any carrier.
+func KnownStage(category Category, stage string) bool {
+	_, ok := stagePolicies[category][stage]
+	return ok
+}
+
+// CarrierSupportsStage reports SPI applicability for a known stage. Live
+// availability also requires a host call site and a pinned implementation.
+func CarrierSupportsStage(runtime Runtime, category Category, stage string) bool {
+	policy := stagePolicies[category][stage]
+	switch runtime {
+	case RuntimeBuiltin:
+		return policy&builtinStage != 0
+	case RuntimeGRPC:
+		return policy&grpcStage != 0
+	case RuntimeWASM:
+		return policy&wasmStage != 0
+	case RuntimeCEL:
+		return policy&celStage != 0
+	default:
+		return false
+	}
+}
+
+// OptionalStage reports whether a stage may degrade to a declared skip.
+// Authentication, admission, hard filters and transport are never optional.
+func OptionalStage(category Category, stage string) bool {
+	return stagePolicies[category][stage]&skipStage != 0
+}
+
 // L2Picker chooses one endpoint or a registered execution plan in one pool.
 type L2Picker interface {
 	Instance

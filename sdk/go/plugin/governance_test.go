@@ -69,6 +69,24 @@ func TestProjectStageChecksCarrierCapabilitiesAndPermissions(t *testing.T) {
 	}
 }
 
+func TestCarrierStageRulesRejectUnknownAndCrossCategoryStages(t *testing.T) {
+	t.Parallel()
+
+	for _, carrier := range []plugin.Runtime{plugin.RuntimeBuiltin, plugin.RuntimeGRPC, plugin.RuntimeWASM, plugin.RuntimeCEL} {
+		if !plugin.CarrierSupportsStage(carrier, plugin.CategoryL2, plugin.StageScore) {
+			t.Errorf("%s must support L2 Score", carrier)
+		}
+		if plugin.CarrierSupportsStage(carrier, plugin.CategoryL2, "UnwiredStage") ||
+			plugin.CarrierSupportsStage(carrier, plugin.CategoryL2, plugin.StageAuthenticate) {
+			t.Errorf("%s permits an unknown or cross-category stage", carrier)
+		}
+	}
+	if !plugin.CarrierSupportsStage(plugin.RuntimeGRPC, plugin.CategoryL1, plugin.StageReleaseLease) ||
+		!plugin.CarrierSupportsStage(plugin.RuntimeWASM, plugin.CategoryTransform, plugin.StageResponse) {
+		t.Fatal("declared SDK extension points were removed")
+	}
+}
+
 func TestVersionRegistryIsImmutableAndDeleteProtected(t *testing.T) {
 	t.Parallel()
 	r := plugin.NewVersionRegistry()

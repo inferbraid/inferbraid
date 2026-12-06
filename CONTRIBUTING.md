@@ -5,6 +5,7 @@
 - Go 1.26.0
 - `make`
 - golangci-lint 2.13.2
+- The pinned [API tools](#api-and-generated-artifacts) for `make check`
 - Node.js 22 and npm for Dashboard work
 - Docker for building or verifying the Core image
 
@@ -15,8 +16,10 @@ make build
 
 `make check` and `make ci` are read-only gates. They verify the pinned toolchain,
 formatting, module metadata, `go vet`, lint, tests, and the independent Operator
-gate. Neither target runs `go fmt` or `go mod tidy`; use the explicit `make fmt`
-and `make tidy` targets when updating sources or dependencies.
+gate. The test suite includes the contract tests. `make check` also runs
+`make check-api`; CI runs that target in the separate API job. Neither target
+runs `go fmt` or `go mod tidy`; use the explicit `make fmt` and `make tidy`
+targets when updating sources or dependencies.
 
 ## API and generated artifacts
 
@@ -42,17 +45,21 @@ and compares it with `api/gen` and the public plugin bindings. The lint policy
 keeps five documented naming exceptions for the existing wire layout; breaking
 changes require a versioned API migration. `make test-contract` also validates
 the live [Admin REST OpenAPI](api/admin/v1/openapi.yaml), [execution-plan JSON](api/plan/v1/),
-and [control sync HTTP envelope](api/sync/v1/). Set a common Git baseline to
-enable the Protobuf breaking-change check locally:
+and [control sync HTTP wire contract](api/sync/v1/). The frozen v1 descriptor
+is always checked, including when a pull request targets an empty branch or
+there is no previous release tag. Optionally compare another baseline that
+contains schemas:
 
 ```bash
 BUF_BREAKING_AGAINST='.git#branch=origin/main,subdir=api' make check-api
 ```
 
-Without that variable, only the compatibility comparison is explicitly skipped;
-lint and reproducibility still run. Pull-request CI always configures the target
-branch as the compatibility baseline. `make generate` intentionally writes the
-generated output under `api/gen/go`.
+Pull-request CI adds the exact target commit when it contains Protobuf schemas.
+The [frozen descriptor](scripts/api-v1.baseline.binpb) was generated from the
+schemas at `4e08da9` using the pinned `buf build api --as-file-descriptor-set
+-o scripts/api-v1.baseline.binpb`. It is compatibility input, not a binding
+that should be refreshed when adding fields. `make generate` intentionally
+writes the generated bindings under `api/gen/go`.
 
 ## Public Core releases
 
@@ -142,7 +149,7 @@ tests, and zero-test runs are failures.
 ## Pull requests
 
 1. Run `make check` and `make ci` locally.
-2. Run `make check-api` and `make test-contract` for schema or generated-artifact changes.
+2. Use `make check-api` and `make test-contract` to iterate on contract changes.
 3. Run the relevant external-dependency suite when the change affects it.
 4. Include tests for new packages.
 5. Do not claim untested protocol carriers or Store drivers as supported.

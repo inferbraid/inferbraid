@@ -426,13 +426,15 @@ func publish(
 	client *http.Client,
 	adminURL, requestID, base string,
 	revisions declarationRevisions,
+	extra ...adminv1.ResourceSelection,
 ) adminv1.Release {
 	t.Helper()
-	selections := []adminv1.ResourceSelection{
-		{Namespace: "default", Kind: "Entry", Name: "chat", Revision: revisions.Entry},
-		{Namespace: "default", Kind: "ModelRoute", Name: "mock-gpt", Revision: revisions.Route},
-		{Namespace: "default", Kind: "BackendPool", Name: "pool-a", Revision: revisions.Pool},
-	}
+	selections := make([]adminv1.ResourceSelection, 0, 3+len(extra))
+	selections = append(selections,
+		adminv1.ResourceSelection{Namespace: "default", Kind: "Entry", Name: "chat", Revision: revisions.Entry},
+		adminv1.ResourceSelection{Namespace: "default", Kind: "ModelRoute", Name: "mock-gpt", Revision: revisions.Route},
+		adminv1.ResourceSelection{Namespace: "default", Kind: "BackendPool", Name: "pool-a", Revision: revisions.Pool},
+	)
 	response := adminRequest(
 		t,
 		client,
@@ -441,7 +443,7 @@ func publish(
 		"",
 		adminv1.ReleaseRequest{
 			RequestID: requestID, ReleaseGroup: integrationGroup,
-			BaseRevision: base, Selections: selections,
+			BaseRevision: base, Selections: append(selections, extra...),
 		},
 	)
 	defer response.Body.Close()

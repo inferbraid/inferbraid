@@ -181,8 +181,9 @@ func TestHubDoesNotDeliverQueuedPlanToReplacedSession(t *testing.T) {
 	if out := hello(old, nil); len(out) != 1 || out[0].HelloAck == nil {
 		t.Fatalf("legacy Hello = %+v", out)
 	}
-	if err := h.Coordinator("default").StartPrepare(syncv1.Prepare{
+	if _, err := h.BeginRelease(ctx, "default", release.ReleaseRequest{
 		ReleaseID: "one", CandidateRevision: "one", PlanDigest: "digest-one",
+		Plan: []byte(`{"schemaVersion":"plan/v1","revision":"one"}`), WarmDeadline: time.Now().Add(time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +195,40 @@ func TestHubDoesNotDeliverQueuedPlanToReplacedSession(t *testing.T) {
 	if out := hello(current, []string{"plan/v1"}); len(out) != 2 || out[0].HelloAck == nil ||
 		out[1].Activate == nil || out[1].Activate.SessionGeneration != current.Generation {
 		t.Fatalf("replacement did not receive committed v1: %+v", out)
+	}
+	if out := h.Drain(old); len(out) != 0 {
+		t.Fatalf("replaced session received queued Activate: %+v", out)
+	}
+}
+
+func TestHubDoesNotDeliverPlanToReplacementWithoutCapabilities(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := sync.NewHub(nil, nil)
+	old := h.Connect("default", "dp")
+	hello := func(session *sync.Session, caps []string) []syncv1.ControlMessage {
+		t.Helper()
+		out, err := h.Handle(ctx, session, syncv1.ControlMessage{Hello: &syncv1.Hello{
+			SyncVersions: []string{"sync/v1"}, Capabilities: caps,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := hello(old, []string{"chat.v1@1"}); len(out) != 1 || out[0].HelloAck == nil {
+		t.Fatalf("capable Hello = %+v", out)
+	}
+	if _, err := h.BeginRelease(ctx, "default", release.ReleaseRequest{
+		ReleaseID: "one", CandidateRevision: "one", PlanDigest: "digest-one",
+		Plan:         []byte(`{"schemaVersion":"plan/v1","requiredCapabilities":[{"name":"chat.v1","version":"1"}]}`),
+		WarmDeadline: time.Now().Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current := h.Connect("default", "dp")
+	if out := hello(current, nil); len(out) != 1 || out[0].HelloAck == nil {
+		t.Fatalf("replacement without capabilities should receive only HelloAck: %+v", out)
 	}
 	if out := h.Drain(old); len(out) != 0 {
 		t.Fatalf("replaced session received queued Activate: %+v", out)

@@ -56,7 +56,7 @@ type dataPlaneRuntime struct {
 func newDataPlaneRuntime(host *pluginruntime.Host, runner *pipeline.Runner, signalStore *dpsignals.Store) *dataPlaneRuntime {
 	return &dataPlaneRuntime{
 		host: host, runner: runner, signalStore: signalStore,
-		caps: capabilities.NewCore(host.RegisteredManifests(), runner != nil && runner.Endpoints != nil),
+		caps: capabilities.NewCore(builtin.CoreCapabilityManifests(host.RegisteredManifests()), runner != nil && runner.Endpoints != nil),
 	}
 }
 
@@ -516,6 +516,11 @@ func (d *splitDataPlane) process(
 			}
 			if resync != nil {
 				replies = append(replies, syncv1.ControlMessage{Resync: resync})
+			}
+			if errors.Is(err, dpdiscovery.ErrStaleInventory) {
+				// The accepted partition and its cursor are unchanged. Keep
+				// the session and process the rest of the exchange.
+				continue
 			}
 			if err != nil {
 				return nil, err

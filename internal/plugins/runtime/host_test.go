@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,6 +50,80 @@ func (i *authInstance) Close(context.Context) error {
 		i.closed.Add(1)
 	}
 	return nil
+}
+
+func TestPrepareRejectsManifestPermissionWithoutHostGrant(t *testing.T) {
+	t.Parallel()
+
+	var created atomic.Int64
+	reg := registry.New()
+	reg.MustRegister(authFactory{
+		manifest: plugin.Manifest{
+			Name: "auth", Version: "v1", Runtime: plugin.RuntimeBuiltin, Category: plugin.CategoryAuth,
+			Stages: []string{plugin.StageAuthenticate}, Permissions: []string{"fixture.identity.read"},
+		},
+		create: func() plugin.Instance {
+			created.Add(1)
+			return &authInstance{}
+		},
+	})
+	host := pluginruntime.NewHost(reg)
+	t.Cleanup(func() { _ = host.Close(context.Background()) })
+	prepared, err := host.Prepare(t.Context(), pluginruntime.Plan{
+		Revision: "r1",
+		Mounts:   []pluginruntime.MountSpec{{ID: "entry-auth", PluginKey: "auth@v1", Stage: plugin.StageAuthenticate}},
+		PermissionsByMount: map[string][]string{
+			"another-mount": {"fixture.identity.read"},
+		},
+	})
+	if err == nil {
+		prepared.Discard()
+		t.Fatal("a manifest declaration was treated as a host permission grant")
+	}
+	if !strings.Contains(err.Error(), "fixture.identity.read") || created.Load() != 0 {
+		t.Fatalf("warmup result = %v, created = %d; want permission rejection before Create", err, created.Load())
+	}
+}
+
+func TestProjectionReturnsIsolatedHostGrant(t *testing.T) {
+	t.Parallel()
+
+	const permission = "fixture.identity.read"
+	reg := registry.New()
+	reg.MustRegister(authFactory{manifest: plugin.Manifest{
+		Name: "auth", Version: "v1", Runtime: plugin.RuntimeBuiltin, Category: plugin.CategoryAuth,
+		Stages: []string{plugin.StageAuthenticate}, Permissions: []string{permission},
+	}})
+	host := pluginruntime.NewHost(reg)
+	t.Cleanup(func() { _ = host.Close(context.Background()) })
+	prepared, err := host.Prepare(t.Context(), pluginruntime.Plan{
+		Revision: "r1",
+		Mounts:   []pluginruntime.MountSpec{{ID: "entry-auth", PluginKey: "auth@v1", Stage: plugin.StageAuthenticate}},
+		PermissionsByMount: map[string][]string{
+			"entry-auth": {permission},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Discard()
+	if err := host.Activate(prepared); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := host.Pin("entry-auth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ref.Release()
+	projection, ok := ref.Projection()
+	if !ok || projection.MountID != "entry-auth" || len(projection.Permissions) != 1 || projection.Permissions[0] != permission {
+		t.Fatalf("unexpected stage projection: %+v", projection)
+	}
+	projection.Permissions[0] = "changed"
+	next, ok := ref.Projection()
+	if !ok || next.Permissions[0] != permission {
+		t.Fatalf("caller changed the pinned projection: %+v", next)
+	}
 }
 
 func TestPrepareRejectsInvalidConfigAndRollsBack(t *testing.T) {

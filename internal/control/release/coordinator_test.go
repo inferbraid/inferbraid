@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/control/release"
@@ -140,13 +141,13 @@ func TestPrepareActivateHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prep := syncv1.Prepare{
+	if _, err := c.BeginRelease(ctx, release.ReleaseRequest{
 		ReleaseID:         "rel-1",
-		ReleaseGroup:      "default",
 		CandidateRevision: "rev-1",
 		PlanDigest:        "digest-abc",
-	}
-	if err := c.StartPrepare(prep); err != nil {
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-1"}`),
+		WarmDeadline:      time.Now().Add(time.Minute),
+	}); err != nil {
 		t.Fatal(err)
 	}
 	snap := c.Snapshot()
@@ -156,14 +157,14 @@ func TestPrepareActivateHappyPath(t *testing.T) {
 	if snap.Members["dp-1"].State != release.MemberPending || snap.Members["dp-2"].State != release.MemberPending {
 		t.Fatal("Hello sessions were admitted without RequestAdmission")
 	}
-	act, ok := c.CommittedActivate()
-	if !ok {
-		t.Fatal("expected activate")
+	commands := c.CommandsForSession("dp-1", hello.SessionGeneration)
+	if len(commands) != 1 || commands[0].Activate == nil {
+		t.Fatalf("expected Activate, got %+v", commands)
 	}
+	act := *commands[0].Activate
 	if act.Revision != "rev-1" || act.PlanDigest != "digest-abc" {
 		t.Fatalf("activate = %+v", act)
 	}
-	act.SessionGeneration = hello.SessionGeneration
 	if nack, err := c.HandleAppliedForSession(ctx, "dp-1", syncv1.Applied(act)); err != nil || nack != nil {
 		t.Fatalf("applied nack: %+v, error: %v", nack, err)
 	}
@@ -185,11 +186,15 @@ func TestPreparedStaleSessionNack(t *testing.T) {
 	if ack2.SessionGeneration != "2" {
 		t.Fatalf("session = %q", ack2.SessionGeneration)
 	}
-	_ = c.StartPrepare(syncv1.Prepare{
+	if _, err := c.BeginRelease(ctx, release.ReleaseRequest{
 		ReleaseID:         "rel-1",
 		CandidateRevision: "rev-1",
 		PlanDigest:        "d1",
-	})
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-1"}`),
+		WarmDeadline:      time.Now().Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	nack, err := c.HandlePrepared(ctx, "dp-1", syncv1.Prepared{
 		ReleaseID:         "rel-1",
 		CandidateRevision: "rev-1",
@@ -213,31 +218,26 @@ func TestAdmissionGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = c.StartPrepare(syncv1.Prepare{
+	if _, err := c.BeginRelease(ctx, release.ReleaseRequest{
 		ReleaseID:         "rel-1",
 		CandidateRevision: "rev-1",
 		PlanDigest:        "digest-abc",
-	})
-	_, err = c.HandlePrepared(ctx, "dp-1", syncv1.Prepared{
-		ReleaseID:         "rel-1",
-		CandidateRevision: "rev-1",
-		PlanDigest:        "digest-abc",
-		SessionGeneration: hello.SessionGeneration,
-	})
-	if err != nil {
+		Plan:              []byte(`{"schemaVersion":"plan/v1","revision":"rev-1"}`),
+		WarmDeadline:      time.Now().Add(time.Minute),
+	}); err != nil {
 		t.Fatal(err)
 	}
-	act, ok := c.CommittedActivate()
-	if !ok {
-		t.Fatal("expected activate")
+	commands := c.CommandsForSession("dp-1", hello.SessionGeneration)
+	if len(commands) != 1 || commands[0].Activate == nil {
+		t.Fatalf("expected Activate, got %+v", commands)
 	}
-	act.SessionGeneration = hello.SessionGeneration
+	act := *commands[0].Activate
 	if nack, err := c.HandleAppliedForSession(ctx, "dp-1", syncv1.Applied(act)); err != nil || nack != nil {
 		t.Fatalf("applied nack: %+v, error: %v", nack, err)
 	}
 	granted, nack, err := c.HandleRequestAdmissionForSession(ctx, "dp-1", syncv1.RequestAdmission(act))
-	if err != nil || nack != nil {
-		t.Fatalf("admission nack: %+v, error: %v", nack, err)
+	if err != nil || nack != nil || granted == nil {
+		t.Fatalf("admission grant: %+v, nack: %+v, error: %v", granted, nack, err)
 	}
 	if granted.AdmissionGeneration != "1" {
 		t.Fatalf("admission gen = %q", granted.AdmissionGeneration)

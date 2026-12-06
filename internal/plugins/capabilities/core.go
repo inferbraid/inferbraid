@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -25,22 +26,22 @@ type Core struct {
 	plan map[string]string
 }
 
-func NewCore(manifests []plugin.Manifest, dynamicDiscovery bool) Core {
+func NewCore(wiredBuiltins []plugin.Manifest, dynamicDiscovery bool) Core {
 	// Static endpoint resolution is intrinsic to the Core request pipeline.
 	plan := map[string]string{StaticEndpoints: PlanVersion1}
 	if dynamicDiscovery {
 		plan[DynamicDiscovery] = PlanVersion1
 	}
-	for _, m := range manifests {
+	for _, m := range wiredBuiltins {
 		if m.Runtime != plugin.RuntimeBuiltin || m.Version != "builtin" {
 			continue
 		}
 		switch {
-		case m.Name == "openai-chat" && m.Category == plugin.CategoryProtocol &&
+		case m.Category == plugin.CategoryProtocol &&
 			slices.Contains(m.Capabilities, Chat) && slices.Contains(m.Stages, plugin.StageDecode) &&
 			slices.Contains(m.Stages, plugin.StageEncodeUpstream):
 			plan[Chat] = PlanVersion1
-		case m.Name == "api-key" && m.Category == plugin.CategoryAuth &&
+		case m.Category == plugin.CategoryAuth &&
 			slices.Contains(m.Stages, plugin.StageAuthenticate):
 			plan[PluginAuth] = PlanVersion1
 		}
@@ -84,9 +85,33 @@ func Resolve(available map[string]string, name, version string) (string, bool) {
 	return got, ok && name != "" && (version == "" || got == version)
 }
 
+// NormalizeHello returns the sorted, distinct capability tokens advertised by
+// one session. An omitted or empty list asserts no capabilities.
+func NormalizeHello(advertised []string) []string {
+	var tokens []string
+	for _, token := range advertised {
+		if _, _, valid := splitToken(token); valid {
+			tokens = append(tokens, token)
+		}
+	}
+	slices.Sort(tokens)
+	return slices.Compact(tokens)
+}
+
 // MatchToken matches a wire requirement against a Hello capability.
+// A legacy bare name can satisfy only a requirement without a version pin.
 func MatchToken(token string, requirement planv1.CapabilityRequirement) bool {
-	name, version, _ := strings.Cut(token, "@")
-	return name != "" && name == requirement.Name &&
+	name, version, valid := splitToken(token)
+	return valid && name == requirement.Name &&
 		(requirement.Version == "" || version == requirement.Version)
+}
+
+func splitToken(token string) (name, version string, valid bool) {
+	name, version, versioned := strings.Cut(token, "@")
+	if name == "" || (versioned && (version == "" || strings.Contains(version, "@"))) ||
+		strings.ContainsAny(token, "*?[]") ||
+		strings.ContainsFunc(token, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return "", "", false
+	}
+	return name, version, true
 }
