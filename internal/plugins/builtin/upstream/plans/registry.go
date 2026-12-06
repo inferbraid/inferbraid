@@ -8,12 +8,18 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
+// Validator checks a plan-type payload against the kernel-authorized pool
+// before dispatch. Custom plan types register a Validator so new execution
+// plans can plug into the gateway without editing the core validator switch.
+type Validator func(raw []byte, planVersion string, granted GrantedPool, candidate plugin.Candidate) (ValidatedExecution, error)
+
 // Registration binds a plan type to the executor plugin that can run it.
 type Registration struct {
 	PlanType          string
-	ExecutorKey       string   // name@version
-	SupportedEngines  []string // empty means plan-type only (e.g. single-endpoint)
-	ReferenceOnlyNote string   // non-empty when engines are reference/mock only
+	ExecutorKey       string    // name@version
+	SupportedEngines  []string  // empty means plan-type only (e.g. single-endpoint)
+	ReferenceOnlyNote string    // non-empty when engines are reference/mock only
+	Validate          Validator // optional custom validator for extension plan types
 }
 
 // Registry is the compile/warmup allow-list for execution plan types.
@@ -121,4 +127,47 @@ func (r *Registry) RequireEngine(planType, engine string) error {
 			fmt.Sprintf("plan %q does not support engine protocol %q", planType, engine))
 	}
 	return nil
+}
+
+// RegisterEngine attaches an additional engine protocol dialect to an already
+// registered plan type so future engine plugins can extend a plan type without
+// modifying Core's built-in allow-list.
+func (r *Registry) RegisterEngine(planType, engine string) error {
+	if r == nil {
+		return plugin.NewError(plugin.KindInternal, "nil_registry", "plan registry is nil")
+	}
+	if planType == "" || engine == "" {
+		return plugin.NewError(plugin.KindInvalidOutput, "incomplete_engine_registration",
+			"planType and engine are required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	reg, ok := r.byType[planType]
+	if !ok {
+		return plugin.NewError(plugin.KindUnavailable, "unregistered_plan_type",
+			fmt.Sprintf("plan type %q is not registered", planType))
+	}
+	if !slices.Contains(reg.SupportedEngines, engine) {
+		reg.SupportedEngines = append(reg.SupportedEngines, engine)
+		r.byType[planType] = reg
+	}
+	return nil
+}
+
+// List returns a copy of all registered plan types.
+func (r *Registry) List() []Registration {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Registration, 0, len(r.byType))
+	for _, reg := range r.byType {
+		cp := reg
+		if len(reg.SupportedEngines) > 0 {
+			cp.SupportedEngines = append([]string(nil), reg.SupportedEngines...)
+		}
+		out = append(out, cp)
+	}
+	return out
 }

@@ -85,18 +85,21 @@ type DecisionRequest struct {
 	failoverPool    string
 }
 
-// Decision pins one pool and endpoint identity for a single upstream attempt.
+// Decision pins one pool and endpoint identity (plus optional multi-step
+// execution plan) for a single upstream attempt.
 type Decision struct {
-	Pool          planv1.BackendPool
-	Endpoint      planv1.StaticEndpoint
-	PlanType      string
-	ExecutionPlan []byte
-	Attempt       int
-	AttemptBudget int
-	coordinator   *attempt.Coordinator
-	request       DecisionRequest
-	health        *PoolHealth
-	pickCleanup   *pickInflightCleanup
+	Pool                planv1.BackendPool
+	Endpoint            planv1.StaticEndpoint
+	AuthorizedEndpoints []planv1.StaticEndpoint
+	PlanType            string
+	PlanVersion         string
+	ExecutionPlan       []byte
+	Attempt             int
+	AttemptBudget       int
+	coordinator         *attempt.Coordinator
+	request             DecisionRequest
+	health              *PoolHealth
+	pickCleanup         *pickInflightCleanup
 }
 
 // Finish releases endpoint, pool, and request leases through the pinned
@@ -484,7 +487,7 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			}
 		}
 		selectedEndpoint := endpointCandidates[0]
-		var planType string
+		var planType, planVersion string
 		var executionPlan []byte
 		for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StagePick) {
 			picker := r.L2Pickers[stage.MountID]
@@ -492,7 +495,7 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 				return Decision{}, unavailable("l2_unavailable", stage.MountID)
 			}
 			var result plugin.PickResult
-			_, err := invokeStage(ctx, stage, func(stageCtx context.Context) error {
+			_, err := invokeStage(stageContext(ctx, in, stage), stage, func(stageCtx context.Context) error {
 				var callErr error
 				result, callErr = picker.Pick(stageCtx, plugin.L2DecisionInput{
 					PoolID: pool.ID, Meta: in.Meta, Candidates: endpointCandidates,
@@ -515,6 +518,7 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			}
 			selectedEndpoint = candidate
 			planType = result.PlanType
+			planVersion = result.PlanVersion
 			executionPlan = append([]byte(nil), result.ExecutionPlan...)
 		}
 		endpoint, ok := endpointByIdentity(endpoints, selectedEndpoint.ID, selectedEndpoint.Generation)
@@ -525,13 +529,14 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			return Decision{}, err
 		}
 		return Decision{
-			Pool: pool, Endpoint: endpoint, PlanType: planType, ExecutionPlan: executionPlan,
+			Pool: pool, Endpoint: endpoint, AuthorizedEndpoints: slices.Clone(endpoints),
+			PlanType: planType, PlanVersion: planVersion, ExecutionPlan: executionPlan,
 			Attempt: in.Attempt, AttemptBudget: failoverBudget(in.Plan, in.Entry, in.Route),
 			coordinator: coordinator, request: in, health: r.Health, pickCleanup: pickCleanup,
 		}, nil
 	}
 	return Decision{
-		Pool: pool, Endpoint: endpoints[0],
+		Pool: pool, Endpoint: endpoints[0], AuthorizedEndpoints: slices.Clone(endpoints),
 		Attempt: in.Attempt, AttemptBudget: failoverBudget(in.Plan, in.Entry, in.Route),
 		coordinator: coordinator, request: in, health: r.Health, pickCleanup: pickCleanup,
 	}, nil

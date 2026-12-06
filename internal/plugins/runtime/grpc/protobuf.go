@@ -189,12 +189,26 @@ func (i *protobufL1) Filter(ctx context.Context, in plugin.L1DecisionInput) (plu
 	return plugin.FilterResult{CandidateIDs: out.GetCandidateIds()}, err
 }
 
+const maxExecutionPlanBytes = 64 << 10
+
 type protobufL2 struct{ *protobufInstance }
+
+func protobufScores(scores []plugin.CandidateScore) []*pluginv1.CandidateScore {
+	if len(scores) == 0 {
+		return nil
+	}
+	out := make([]*pluginv1.CandidateScore, 0, len(scores))
+	for _, s := range scores {
+		out = append(out, &pluginv1.CandidateScore{CandidateId: s.CandidateID, Score: s.Score})
+	}
+	return out
+}
 
 func (i *protobufL2) input(ctx context.Context, in plugin.L2DecisionInput) *pluginv1.L2DecisionRequest {
 	return &pluginv1.L2DecisionRequest{
 		Call: i.callContext(ctx), PoolId: in.PoolID, Meta: protobufMeta(in.Meta),
 		Candidates: protobufCandidates(in.Candidates), Config: i.config,
+		AggregatedScores: protobufScores(in.AggregatedScores),
 	}
 }
 
@@ -214,3 +228,36 @@ func (i *protobufL2) Score(ctx context.Context, in plugin.L2DecisionInput) (plug
 	}
 	return plugin.ScoreResult{Scores: scores}, nil
 }
+
+func (i *protobufL2) Pick(ctx context.Context, in plugin.L2DecisionInput) (plugin.PickResult, error) {
+	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in), i.l2.Pick)
+	if err != nil {
+		return plugin.PickResult{}, err
+	}
+	candidateID := strings.TrimSpace(out.GetCandidateId())
+	if candidateID == "" {
+		return plugin.PickResult{}, plugin.NewError(plugin.KindInvalidOutput, "missing_candidate", "pick returned empty candidate_id")
+	}
+	if err := validateSelect(in.Candidates, candidateID); err != nil {
+		return plugin.PickResult{}, err
+	}
+	rawPlan := out.GetExecutionPlan()
+	if len(rawPlan) > maxExecutionPlanBytes {
+		return plugin.PickResult{}, plugin.NewError(plugin.KindInvalidOutput, "execution_plan_too_large",
+			fmt.Sprintf("pick execution_plan exceeds %d bytes", maxExecutionPlanBytes))
+	}
+	return plugin.PickResult{
+		CandidateID:   candidateID,
+		PlanType:      strings.TrimSpace(out.GetPlanType()),
+		PlanVersion:   strings.TrimSpace(out.GetPlanVersion()),
+		ExecutionPlan: slices.Clone(rawPlan),
+	}, nil
+}
+
+var (
+	_ plugin.L1Matcher  = (*protobufL1)(nil)
+	_ plugin.L1Filterer = (*protobufL1)(nil)
+	_ plugin.L2Filterer = (*protobufL2)(nil)
+	_ plugin.L2Scorer   = (*protobufL2)(nil)
+	_ plugin.L2Picker   = (*protobufL2)(nil)
+)

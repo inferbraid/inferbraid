@@ -33,7 +33,7 @@ func ExternalStage(runtime plugin.Runtime, category plugin.Category, stage strin
 	case plugin.CategoryL1:
 		return stage == plugin.StageMatch || stage == plugin.StageFilter
 	case plugin.CategoryL2:
-		return stage == plugin.StageFilter || stage == plugin.StageScore
+		return stage == plugin.StageFilter || stage == plugin.StageScore || stage == plugin.StagePick
 	default:
 		return false
 	}

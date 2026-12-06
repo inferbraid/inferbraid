@@ -901,7 +901,7 @@ func (s *compileState) compileMount(
 			return planv1.Stage{}, false
 		}
 	}
-	if where.stage == "Pick" {
+	if where.stage == "Pick" && resolved.carrier == string(plugin.RuntimeBuiltin) && resolved.name == "pick" {
 		if err := validatePickConfig(config); err != nil {
 			s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", err.Error())
 			return planv1.Stage{}, false

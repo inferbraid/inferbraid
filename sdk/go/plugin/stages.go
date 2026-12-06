@@ -100,6 +100,7 @@ type L2Picker interface {
 type PickResult struct {
 	CandidateID   string
 	PlanType      string
+	PlanVersion   string
 	ExecutionPlan []byte
 }
 

@@ -1422,14 +1422,15 @@ func (*FinishResponse) Descriptor() ([]byte, []int) {
 }
 
 type L2DecisionRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Call          *CallContext           `protobuf:"bytes,1,opt,name=call,proto3" json:"call,omitempty"`
-	PoolId        string                 `protobuf:"bytes,2,opt,name=pool_id,json=poolId,proto3" json:"pool_id,omitempty"`
-	Meta          *RequestMeta           `protobuf:"bytes,3,opt,name=meta,proto3" json:"meta,omitempty"`
-	Candidates    []*Candidate           `protobuf:"bytes,4,rep,name=candidates,proto3" json:"candidates,omitempty"`
-	Config        []byte                 `protobuf:"bytes,5,opt,name=config,proto3" json:"config,omitempty"` // Mount configuration; validated during preparation.
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Call             *CallContext           `protobuf:"bytes,1,opt,name=call,proto3" json:"call,omitempty"`
+	PoolId           string                 `protobuf:"bytes,2,opt,name=pool_id,json=poolId,proto3" json:"pool_id,omitempty"`
+	Meta             *RequestMeta           `protobuf:"bytes,3,opt,name=meta,proto3" json:"meta,omitempty"`
+	Candidates       []*Candidate           `protobuf:"bytes,4,rep,name=candidates,proto3" json:"candidates,omitempty"`
+	Config           []byte                 `protobuf:"bytes,5,opt,name=config,proto3" json:"config,omitempty"`                                             // Mount configuration; validated during preparation.
+	AggregatedScores []*CandidateScore      `protobuf:"bytes,6,rep,name=aggregated_scores,json=aggregatedScores,proto3" json:"aggregated_scores,omitempty"` // Host-aggregated scores from prior L2.Score stages.
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *L2DecisionRequest) Reset() {
@@ -1493,6 +1494,13 @@ func (x *L2DecisionRequest) GetCandidates() []*Candidate {
 func (x *L2DecisionRequest) GetConfig() []byte {
 	if x != nil {
 		return x.Config
+	}
+	return nil
+}
+
+func (x *L2DecisionRequest) GetAggregatedScores() []*CandidateScore {
+	if x != nil {
+		return x.AggregatedScores
 	}
 	return nil
 }
@@ -2923,7 +2931,7 @@ const file_plugin_v1_plugin_proto_rawDesc = "" +
 	"\rFinishRequest\x121\n" +
 	"\x05lease\x18\x01 \x01(\v2\x1b.inferbraid.plugin.v1.LeaseR\x05lease\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"\x10\n" +
-	"\x0eFinishResponse\"\xf3\x01\n" +
+	"\x0eFinishResponse\"\xc6\x02\n" +
 	"\x11L2DecisionRequest\x125\n" +
 	"\x04call\x18\x01 \x01(\v2!.inferbraid.plugin.v1.CallContextR\x04call\x12\x17\n" +
 	"\apool_id\x18\x02 \x01(\tR\x06poolId\x125\n" +
@@ -2931,7 +2939,8 @@ const file_plugin_v1_plugin_proto_rawDesc = "" +
 	"\n" +
 	"candidates\x18\x04 \x03(\v2\x1f.inferbraid.plugin.v1.CandidateR\n" +
 	"candidates\x12\x16\n" +
-	"\x06config\x18\x05 \x01(\fR\x06config\"M\n" +
+	"\x06config\x18\x05 \x01(\fR\x06config\x12Q\n" +
+	"\x11aggregated_scores\x18\x06 \x03(\v2$.inferbraid.plugin.v1.CandidateScoreR\x10aggregatedScores\"M\n" +
 	"\rScoreResponse\x12<\n" +
 	"\x06scores\x18\x01 \x03(\v2$.inferbraid.plugin.v1.CandidateScoreR\x06scores\"I\n" +
 	"\x0eCandidateScore\x12!\n" +
@@ -3189,76 +3198,77 @@ var file_plugin_v1_plugin_proto_depIdxs = []int32{
 	35, // 23: inferbraid.plugin.v1.L2DecisionRequest.call:type_name -> inferbraid.plugin.v1.CallContext
 	36, // 24: inferbraid.plugin.v1.L2DecisionRequest.meta:type_name -> inferbraid.plugin.v1.RequestMeta
 	12, // 25: inferbraid.plugin.v1.L2DecisionRequest.candidates:type_name -> inferbraid.plugin.v1.Candidate
-	24, // 26: inferbraid.plugin.v1.ScoreResponse.scores:type_name -> inferbraid.plugin.v1.CandidateScore
-	35, // 27: inferbraid.plugin.v1.PostScheduleRequest.call:type_name -> inferbraid.plugin.v1.CallContext
-	35, // 28: inferbraid.plugin.v1.TransformRequest.call:type_name -> inferbraid.plugin.v1.CallContext
-	46, // 29: inferbraid.plugin.v1.TransformRequest.headers:type_name -> inferbraid.plugin.v1.TransformRequest.HeadersEntry
-	39, // 30: inferbraid.plugin.v1.TransformRequest.event:type_name -> inferbraid.plugin.v1.ChatEvent
-	47, // 31: inferbraid.plugin.v1.TransformResponse.headers:type_name -> inferbraid.plugin.v1.TransformResponse.HeadersEntry
-	39, // 32: inferbraid.plugin.v1.TransformResponse.event:type_name -> inferbraid.plugin.v1.ChatEvent
-	12, // 33: inferbraid.plugin.v1.CollectSignalsRequest.endpoints:type_name -> inferbraid.plugin.v1.Candidate
-	31, // 34: inferbraid.plugin.v1.SignalBatch.signals:type_name -> inferbraid.plugin.v1.Signal
-	33, // 35: inferbraid.plugin.v1.EventBatch.events:type_name -> inferbraid.plugin.v1.Event
-	38, // 36: inferbraid.plugin.v1.Event.usage:type_name -> inferbraid.plugin.v1.Usage
-	48, // 37: inferbraid.plugin.v1.RequestMeta.explicit_budget:type_name -> inferbraid.plugin.v1.RequestMeta.ExplicitBudgetEntry
-	38, // 38: inferbraid.plugin.v1.ChatEvent.usage:type_name -> inferbraid.plugin.v1.Usage
-	0,  // 39: inferbraid.plugin.v1.PluginInfo.Describe:input_type -> inferbraid.plugin.v1.DescribeRequest
-	2,  // 40: inferbraid.plugin.v1.PluginInfo.ValidateConfig:input_type -> inferbraid.plugin.v1.ValidateConfigRequest
-	4,  // 41: inferbraid.plugin.v1.Auth.Authenticate:input_type -> inferbraid.plugin.v1.AuthRequest
-	4,  // 42: inferbraid.plugin.v1.Auth.Verify:input_type -> inferbraid.plugin.v1.AuthRequest
-	4,  // 43: inferbraid.plugin.v1.Auth.Enrich:input_type -> inferbraid.plugin.v1.AuthRequest
-	8,  // 44: inferbraid.plugin.v1.L1.RequestAdmit:input_type -> inferbraid.plugin.v1.AdmitRequest
-	11, // 45: inferbraid.plugin.v1.L1.Match:input_type -> inferbraid.plugin.v1.L1DecisionRequest
-	11, // 46: inferbraid.plugin.v1.L1.Filter:input_type -> inferbraid.plugin.v1.L1DecisionRequest
-	11, // 47: inferbraid.plugin.v1.L1.Select:input_type -> inferbraid.plugin.v1.L1DecisionRequest
-	8,  // 48: inferbraid.plugin.v1.L1.Admit:input_type -> inferbraid.plugin.v1.AdmitRequest
-	16, // 49: inferbraid.plugin.v1.L1.Failover:input_type -> inferbraid.plugin.v1.FailoverRequest
-	18, // 50: inferbraid.plugin.v1.L1.RenewLease:input_type -> inferbraid.plugin.v1.LeaseRequest
-	18, // 51: inferbraid.plugin.v1.L1.ReleaseLease:input_type -> inferbraid.plugin.v1.LeaseRequest
-	20, // 52: inferbraid.plugin.v1.L1.OnFinish:input_type -> inferbraid.plugin.v1.FinishRequest
-	22, // 53: inferbraid.plugin.v1.L2.Filter:input_type -> inferbraid.plugin.v1.L2DecisionRequest
-	22, // 54: inferbraid.plugin.v1.L2.Score:input_type -> inferbraid.plugin.v1.L2DecisionRequest
-	22, // 55: inferbraid.plugin.v1.L2.Pick:input_type -> inferbraid.plugin.v1.L2DecisionRequest
-	26, // 56: inferbraid.plugin.v1.L2.PostSchedule:input_type -> inferbraid.plugin.v1.PostScheduleRequest
-	18, // 57: inferbraid.plugin.v1.L2.RenewLease:input_type -> inferbraid.plugin.v1.LeaseRequest
-	18, // 58: inferbraid.plugin.v1.L2.ReleaseLease:input_type -> inferbraid.plugin.v1.LeaseRequest
-	20, // 59: inferbraid.plugin.v1.L2.OnFinish:input_type -> inferbraid.plugin.v1.FinishRequest
-	27, // 60: inferbraid.plugin.v1.Transform.PreRoute:input_type -> inferbraid.plugin.v1.TransformRequest
-	27, // 61: inferbraid.plugin.v1.Transform.Upstream:input_type -> inferbraid.plugin.v1.TransformRequest
-	27, // 62: inferbraid.plugin.v1.Transform.Response:input_type -> inferbraid.plugin.v1.TransformRequest
-	29, // 63: inferbraid.plugin.v1.MetricsCollector.CollectSignals:input_type -> inferbraid.plugin.v1.CollectSignalsRequest
-	32, // 64: inferbraid.plugin.v1.Observer.ConsumeEvents:input_type -> inferbraid.plugin.v1.EventBatch
-	1,  // 65: inferbraid.plugin.v1.PluginInfo.Describe:output_type -> inferbraid.plugin.v1.DescribeResponse
-	3,  // 66: inferbraid.plugin.v1.PluginInfo.ValidateConfig:output_type -> inferbraid.plugin.v1.ValidateConfigResponse
-	6,  // 67: inferbraid.plugin.v1.Auth.Authenticate:output_type -> inferbraid.plugin.v1.AuthResponse
-	6,  // 68: inferbraid.plugin.v1.Auth.Verify:output_type -> inferbraid.plugin.v1.AuthResponse
-	6,  // 69: inferbraid.plugin.v1.Auth.Enrich:output_type -> inferbraid.plugin.v1.AuthResponse
-	9,  // 70: inferbraid.plugin.v1.L1.RequestAdmit:output_type -> inferbraid.plugin.v1.AdmitResponse
-	13, // 71: inferbraid.plugin.v1.L1.Match:output_type -> inferbraid.plugin.v1.MatchResponse
-	14, // 72: inferbraid.plugin.v1.L1.Filter:output_type -> inferbraid.plugin.v1.FilterResponse
-	15, // 73: inferbraid.plugin.v1.L1.Select:output_type -> inferbraid.plugin.v1.SelectResponse
-	9,  // 74: inferbraid.plugin.v1.L1.Admit:output_type -> inferbraid.plugin.v1.AdmitResponse
-	17, // 75: inferbraid.plugin.v1.L1.Failover:output_type -> inferbraid.plugin.v1.FailoverResponse
-	19, // 76: inferbraid.plugin.v1.L1.RenewLease:output_type -> inferbraid.plugin.v1.LeaseResponse
-	19, // 77: inferbraid.plugin.v1.L1.ReleaseLease:output_type -> inferbraid.plugin.v1.LeaseResponse
-	21, // 78: inferbraid.plugin.v1.L1.OnFinish:output_type -> inferbraid.plugin.v1.FinishResponse
-	14, // 79: inferbraid.plugin.v1.L2.Filter:output_type -> inferbraid.plugin.v1.FilterResponse
-	23, // 80: inferbraid.plugin.v1.L2.Score:output_type -> inferbraid.plugin.v1.ScoreResponse
-	25, // 81: inferbraid.plugin.v1.L2.Pick:output_type -> inferbraid.plugin.v1.PickResponse
-	9,  // 82: inferbraid.plugin.v1.L2.PostSchedule:output_type -> inferbraid.plugin.v1.AdmitResponse
-	19, // 83: inferbraid.plugin.v1.L2.RenewLease:output_type -> inferbraid.plugin.v1.LeaseResponse
-	19, // 84: inferbraid.plugin.v1.L2.ReleaseLease:output_type -> inferbraid.plugin.v1.LeaseResponse
-	21, // 85: inferbraid.plugin.v1.L2.OnFinish:output_type -> inferbraid.plugin.v1.FinishResponse
-	28, // 86: inferbraid.plugin.v1.Transform.PreRoute:output_type -> inferbraid.plugin.v1.TransformResponse
-	28, // 87: inferbraid.plugin.v1.Transform.Upstream:output_type -> inferbraid.plugin.v1.TransformResponse
-	28, // 88: inferbraid.plugin.v1.Transform.Response:output_type -> inferbraid.plugin.v1.TransformResponse
-	30, // 89: inferbraid.plugin.v1.MetricsCollector.CollectSignals:output_type -> inferbraid.plugin.v1.SignalBatch
-	34, // 90: inferbraid.plugin.v1.Observer.ConsumeEvents:output_type -> inferbraid.plugin.v1.EventAck
-	65, // [65:91] is the sub-list for method output_type
-	39, // [39:65] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	24, // 26: inferbraid.plugin.v1.L2DecisionRequest.aggregated_scores:type_name -> inferbraid.plugin.v1.CandidateScore
+	24, // 27: inferbraid.plugin.v1.ScoreResponse.scores:type_name -> inferbraid.plugin.v1.CandidateScore
+	35, // 28: inferbraid.plugin.v1.PostScheduleRequest.call:type_name -> inferbraid.plugin.v1.CallContext
+	35, // 29: inferbraid.plugin.v1.TransformRequest.call:type_name -> inferbraid.plugin.v1.CallContext
+	46, // 30: inferbraid.plugin.v1.TransformRequest.headers:type_name -> inferbraid.plugin.v1.TransformRequest.HeadersEntry
+	39, // 31: inferbraid.plugin.v1.TransformRequest.event:type_name -> inferbraid.plugin.v1.ChatEvent
+	47, // 32: inferbraid.plugin.v1.TransformResponse.headers:type_name -> inferbraid.plugin.v1.TransformResponse.HeadersEntry
+	39, // 33: inferbraid.plugin.v1.TransformResponse.event:type_name -> inferbraid.plugin.v1.ChatEvent
+	12, // 34: inferbraid.plugin.v1.CollectSignalsRequest.endpoints:type_name -> inferbraid.plugin.v1.Candidate
+	31, // 35: inferbraid.plugin.v1.SignalBatch.signals:type_name -> inferbraid.plugin.v1.Signal
+	33, // 36: inferbraid.plugin.v1.EventBatch.events:type_name -> inferbraid.plugin.v1.Event
+	38, // 37: inferbraid.plugin.v1.Event.usage:type_name -> inferbraid.plugin.v1.Usage
+	48, // 38: inferbraid.plugin.v1.RequestMeta.explicit_budget:type_name -> inferbraid.plugin.v1.RequestMeta.ExplicitBudgetEntry
+	38, // 39: inferbraid.plugin.v1.ChatEvent.usage:type_name -> inferbraid.plugin.v1.Usage
+	0,  // 40: inferbraid.plugin.v1.PluginInfo.Describe:input_type -> inferbraid.plugin.v1.DescribeRequest
+	2,  // 41: inferbraid.plugin.v1.PluginInfo.ValidateConfig:input_type -> inferbraid.plugin.v1.ValidateConfigRequest
+	4,  // 42: inferbraid.plugin.v1.Auth.Authenticate:input_type -> inferbraid.plugin.v1.AuthRequest
+	4,  // 43: inferbraid.plugin.v1.Auth.Verify:input_type -> inferbraid.plugin.v1.AuthRequest
+	4,  // 44: inferbraid.plugin.v1.Auth.Enrich:input_type -> inferbraid.plugin.v1.AuthRequest
+	8,  // 45: inferbraid.plugin.v1.L1.RequestAdmit:input_type -> inferbraid.plugin.v1.AdmitRequest
+	11, // 46: inferbraid.plugin.v1.L1.Match:input_type -> inferbraid.plugin.v1.L1DecisionRequest
+	11, // 47: inferbraid.plugin.v1.L1.Filter:input_type -> inferbraid.plugin.v1.L1DecisionRequest
+	11, // 48: inferbraid.plugin.v1.L1.Select:input_type -> inferbraid.plugin.v1.L1DecisionRequest
+	8,  // 49: inferbraid.plugin.v1.L1.Admit:input_type -> inferbraid.plugin.v1.AdmitRequest
+	16, // 50: inferbraid.plugin.v1.L1.Failover:input_type -> inferbraid.plugin.v1.FailoverRequest
+	18, // 51: inferbraid.plugin.v1.L1.RenewLease:input_type -> inferbraid.plugin.v1.LeaseRequest
+	18, // 52: inferbraid.plugin.v1.L1.ReleaseLease:input_type -> inferbraid.plugin.v1.LeaseRequest
+	20, // 53: inferbraid.plugin.v1.L1.OnFinish:input_type -> inferbraid.plugin.v1.FinishRequest
+	22, // 54: inferbraid.plugin.v1.L2.Filter:input_type -> inferbraid.plugin.v1.L2DecisionRequest
+	22, // 55: inferbraid.plugin.v1.L2.Score:input_type -> inferbraid.plugin.v1.L2DecisionRequest
+	22, // 56: inferbraid.plugin.v1.L2.Pick:input_type -> inferbraid.plugin.v1.L2DecisionRequest
+	26, // 57: inferbraid.plugin.v1.L2.PostSchedule:input_type -> inferbraid.plugin.v1.PostScheduleRequest
+	18, // 58: inferbraid.plugin.v1.L2.RenewLease:input_type -> inferbraid.plugin.v1.LeaseRequest
+	18, // 59: inferbraid.plugin.v1.L2.ReleaseLease:input_type -> inferbraid.plugin.v1.LeaseRequest
+	20, // 60: inferbraid.plugin.v1.L2.OnFinish:input_type -> inferbraid.plugin.v1.FinishRequest
+	27, // 61: inferbraid.plugin.v1.Transform.PreRoute:input_type -> inferbraid.plugin.v1.TransformRequest
+	27, // 62: inferbraid.plugin.v1.Transform.Upstream:input_type -> inferbraid.plugin.v1.TransformRequest
+	27, // 63: inferbraid.plugin.v1.Transform.Response:input_type -> inferbraid.plugin.v1.TransformRequest
+	29, // 64: inferbraid.plugin.v1.MetricsCollector.CollectSignals:input_type -> inferbraid.plugin.v1.CollectSignalsRequest
+	32, // 65: inferbraid.plugin.v1.Observer.ConsumeEvents:input_type -> inferbraid.plugin.v1.EventBatch
+	1,  // 66: inferbraid.plugin.v1.PluginInfo.Describe:output_type -> inferbraid.plugin.v1.DescribeResponse
+	3,  // 67: inferbraid.plugin.v1.PluginInfo.ValidateConfig:output_type -> inferbraid.plugin.v1.ValidateConfigResponse
+	6,  // 68: inferbraid.plugin.v1.Auth.Authenticate:output_type -> inferbraid.plugin.v1.AuthResponse
+	6,  // 69: inferbraid.plugin.v1.Auth.Verify:output_type -> inferbraid.plugin.v1.AuthResponse
+	6,  // 70: inferbraid.plugin.v1.Auth.Enrich:output_type -> inferbraid.plugin.v1.AuthResponse
+	9,  // 71: inferbraid.plugin.v1.L1.RequestAdmit:output_type -> inferbraid.plugin.v1.AdmitResponse
+	13, // 72: inferbraid.plugin.v1.L1.Match:output_type -> inferbraid.plugin.v1.MatchResponse
+	14, // 73: inferbraid.plugin.v1.L1.Filter:output_type -> inferbraid.plugin.v1.FilterResponse
+	15, // 74: inferbraid.plugin.v1.L1.Select:output_type -> inferbraid.plugin.v1.SelectResponse
+	9,  // 75: inferbraid.plugin.v1.L1.Admit:output_type -> inferbraid.plugin.v1.AdmitResponse
+	17, // 76: inferbraid.plugin.v1.L1.Failover:output_type -> inferbraid.plugin.v1.FailoverResponse
+	19, // 77: inferbraid.plugin.v1.L1.RenewLease:output_type -> inferbraid.plugin.v1.LeaseResponse
+	19, // 78: inferbraid.plugin.v1.L1.ReleaseLease:output_type -> inferbraid.plugin.v1.LeaseResponse
+	21, // 79: inferbraid.plugin.v1.L1.OnFinish:output_type -> inferbraid.plugin.v1.FinishResponse
+	14, // 80: inferbraid.plugin.v1.L2.Filter:output_type -> inferbraid.plugin.v1.FilterResponse
+	23, // 81: inferbraid.plugin.v1.L2.Score:output_type -> inferbraid.plugin.v1.ScoreResponse
+	25, // 82: inferbraid.plugin.v1.L2.Pick:output_type -> inferbraid.plugin.v1.PickResponse
+	9,  // 83: inferbraid.plugin.v1.L2.PostSchedule:output_type -> inferbraid.plugin.v1.AdmitResponse
+	19, // 84: inferbraid.plugin.v1.L2.RenewLease:output_type -> inferbraid.plugin.v1.LeaseResponse
+	19, // 85: inferbraid.plugin.v1.L2.ReleaseLease:output_type -> inferbraid.plugin.v1.LeaseResponse
+	21, // 86: inferbraid.plugin.v1.L2.OnFinish:output_type -> inferbraid.plugin.v1.FinishResponse
+	28, // 87: inferbraid.plugin.v1.Transform.PreRoute:output_type -> inferbraid.plugin.v1.TransformResponse
+	28, // 88: inferbraid.plugin.v1.Transform.Upstream:output_type -> inferbraid.plugin.v1.TransformResponse
+	28, // 89: inferbraid.plugin.v1.Transform.Response:output_type -> inferbraid.plugin.v1.TransformResponse
+	30, // 90: inferbraid.plugin.v1.MetricsCollector.CollectSignals:output_type -> inferbraid.plugin.v1.SignalBatch
+	34, // 91: inferbraid.plugin.v1.Observer.ConsumeEvents:output_type -> inferbraid.plugin.v1.EventAck
+	66, // [66:92] is the sub-list for method output_type
+	40, // [40:66] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_plugin_v1_plugin_proto_init() }

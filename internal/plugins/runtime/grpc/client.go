@@ -374,6 +374,7 @@ func (i *instance) Pick(ctx context.Context, in plugin.L2DecisionInput) (plugin.
 	return plugin.PickResult{
 		CandidateID:   resp.CandidateID,
 		PlanType:      resp.PlanType,
+		PlanVersion:   resp.PlanVersion,
 		ExecutionPlan: append([]byte(nil), resp.ExecutionPlan...),
 	}, nil
 }

@@ -15,7 +15,12 @@ type ValidatedExecution struct {
 	PlanVersion      string
 	TargetID         string
 	TargetGeneration string
-	PrefillDecode    *PrefillDecodeV1
+	// Targets lists every authorized endpoint binding referenced by the plan
+	// so the host can enforce revocation, address binding, and reservations
+	// uniformly across single-endpoint and multi-step plans.
+	Targets       []RoleBinding
+	PrefillDecode *PrefillDecodeV1
+	RawPlan       []byte
 }
 
 // ValidatePickExecution checks the plan type allow-list, version identity,
@@ -36,6 +41,9 @@ func ValidatePickExecution(
 		return ValidatedExecution{}, plugin.NewError(plugin.KindInvalidOutput, "missing_candidate_identity",
 			"picked candidate must carry ID and generation")
 	}
+	if planVersion == "" {
+		planVersion = result.PlanVersion
+	}
 	if planVersion != "" && planVersion != result.PlanType {
 		return ValidatedExecution{}, plugin.NewError(plugin.KindInvalidOutput, "plan_version_mismatch",
 			fmt.Sprintf("plan version %q does not identify %q", planVersion, result.PlanType))
@@ -47,6 +55,36 @@ func ValidatePickExecution(
 	if got := granted.Endpoints[candidate.ID]; got != candidate.Generation {
 		return ValidatedExecution{}, plugin.NewError(plugin.KindInvalidOutput, "generation_mismatch",
 			fmt.Sprintf("candidate %q generation %q is not granted %q", candidate.ID, candidate.Generation, got))
+	}
+	if reg, ok := registry.Lookup(result.PlanType); ok && reg.Validate != nil {
+		validated, err := reg.Validate(result.ExecutionPlan, planVersion, granted, candidate)
+		if err != nil {
+			return ValidatedExecution{}, err
+		}
+		if validated.PlanType == "" {
+			validated.PlanType = result.PlanType
+		}
+		if validated.PlanVersion == "" {
+			validated.PlanVersion = firstNonEmpty(planVersion, result.PlanType)
+		}
+		if validated.TargetID == "" {
+			validated.TargetID = candidate.ID
+			validated.TargetGeneration = candidate.Generation
+		}
+		if len(validated.Targets) == 0 {
+			validated.Targets = []RoleBinding{{
+				Role: "primary", EndpointID: validated.TargetID, Generation: validated.TargetGeneration,
+			}}
+		}
+		for _, target := range validated.Targets {
+			if err := requireGranted(granted, target); err != nil {
+				return ValidatedExecution{}, err
+			}
+		}
+		if len(validated.RawPlan) == 0 && len(result.ExecutionPlan) > 0 {
+			validated.RawPlan = append([]byte(nil), result.ExecutionPlan...)
+		}
+		return validated, nil
 	}
 	switch result.PlanType {
 	case PlanHTTPSingleEndpointV1:
@@ -65,7 +103,9 @@ func ValidatePickExecution(
 		return ValidatedExecution{
 			PlanType: result.PlanType, PlanVersion: firstNonEmpty(planVersion, result.PlanType),
 			TargetID: plan.Prefill.EndpointID, TargetGeneration: plan.Prefill.Generation,
+			Targets:       []RoleBinding{plan.Prefill, plan.Decode},
 			PrefillDecode: &plan,
+			RawPlan:       append([]byte(nil), result.ExecutionPlan...),
 		}, nil
 	default:
 		return ValidatedExecution{}, plugin.NewError(plugin.KindUnavailable, "unregistered_plan_type",
@@ -83,6 +123,7 @@ func validateSingleEndpoint(raw []byte, candidate plugin.Candidate, version stri
 	out := ValidatedExecution{
 		PlanType: PlanHTTPSingleEndpointV1, PlanVersion: firstNonEmpty(version, PlanHTTPSingleEndpointV1),
 		TargetID: candidate.ID, TargetGeneration: candidate.Generation,
+		Targets: []RoleBinding{{Role: "primary", EndpointID: candidate.ID, Generation: candidate.Generation}},
 	}
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
@@ -106,6 +147,8 @@ func validateSingleEndpoint(raw []byte, candidate plugin.Candidate, version stri
 	}
 	out.TargetID = firstNonEmpty(plan.TargetID, candidate.ID)
 	out.TargetGeneration = firstNonEmpty(plan.Generation, candidate.Generation)
+	out.Targets = []RoleBinding{{Role: "primary", EndpointID: out.TargetID, Generation: out.TargetGeneration}}
+	out.RawPlan = append([]byte(nil), raw...)
 	return out, nil
 }
 

@@ -728,3 +728,62 @@ func TestCompileDynamicDiscoverySpec(t *testing.T) {
 		assertIssueAt(t, issues, compiler.IssueInvalidDeclaration, "spec.discovery.scheme")
 	})
 }
+
+type fakeExternalPickFactory struct {
+	manifest plugin.Manifest
+}
+
+func (f fakeExternalPickFactory) Manifest() plugin.Manifest { return f.manifest }
+func (fakeExternalPickFactory) Create(context.Context, []byte) (plugin.Instance, error) {
+	return nil, nil
+}
+
+func TestCompileExternalGRPCL2Pick(t *testing.T) {
+	t.Parallel()
+	reg := registry.New()
+	if err := reg.Register(fakeExternalPickFactory{manifest: plugin.Manifest{
+		Name:             "pd-router",
+		Version:          "v1",
+		ImplementationID: "example/pd-router/1",
+		Category:         plugin.CategoryL2,
+		Runtime:          plugin.RuntimeGRPC,
+		Stages:           []string{plugin.StagePick},
+		ContractVersion:  "inferbraid.plugin.v1",
+		CarrierVersion:   "inferbraid.plugin.v1",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	in := staticChatInput()
+	in.Plugins = append(in.Plugins, adminv1.PluginVersion{
+		Meta: adminv1.ResourceMeta{Namespace: "default", Name: "pd-router", Revision: "decl-pd-router", Source: adminv1.Source{Kind: "admin"}},
+		Spec: adminv1.PluginVersionSpec{
+			Version: "v1", Category: "l2", Carrier: "grpc",
+			ImplementationID: "example/pd-router/1",
+			Stages:           []string{"Pick"},
+		},
+	})
+	in.Pools[0].Spec.L2Pipeline = adminv1.StagePipeline{
+		Pick: []adminv1.PluginMount{{
+			Active: "pd-router@v1",
+			Config: json.RawMessage(`{"engineProtocol":"mock-pd/v1"}`),
+		}},
+	}
+	plan, issues := compiler.NewWithRegistry(reg).Compile(t.Context(), in)
+	if len(issues) != 0 {
+		t.Fatalf("expected external L2.Pick to compile cleanly, got issues=%#v", issues)
+	}
+	var found bool
+	for _, stage := range plan.Stages {
+		if stage.Category == "l2" && stage.Stage == "Pick" && stage.PluginName == "pd-router" && stage.Carrier == "grpc" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("compiled plan missing external L2.Pick stage: %#v", plan.Stages)
+	}
+
+	// Pick is fail-closed and cannot declare failurePolicy=skip.
+	in.Pools[0].Spec.L2Pipeline.Pick[0].FailurePolicy = "skip"
+	_, issues = compiler.NewWithRegistry(reg).Compile(t.Context(), in)
+	assertIssueAt(t, issues, compiler.IssueInvalidDeclaration, "spec.l2Pipeline.pick[0].failurePolicy")
+}

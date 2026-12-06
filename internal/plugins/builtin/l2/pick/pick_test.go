@@ -78,3 +78,24 @@ func TestMissingScoreNotTreatedAsZero(t *testing.T) {
 		t.Fatalf("missing score must not compete as zero, got %s", res.CandidateID)
 	}
 }
+
+func TestPickReadsHostAggregatedScores(t *testing.T) {
+	t.Parallel()
+	inst, err := pick.Factory{}.Create(context.Background(), []byte(`{"mode":"highest"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := inst.(plugin.L2Picker).Pick(context.Background(), plugin.L2DecisionInput{
+		Candidates: []plugin.Candidate{{ID: "a"}, {ID: "b"}},
+		AggregatedScores: []plugin.CandidateScore{
+			{CandidateID: "a", Score: 0.2},
+			{CandidateID: "b", Score: 0.95},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Pick with AggregatedScores failed: %v", err)
+	}
+	if res.CandidateID != "b" {
+		t.Fatalf("picked %q, want b", res.CandidateID)
+	}
+}

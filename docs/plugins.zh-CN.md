@@ -9,9 +9,10 @@
 | `L1.Match` | `ModelRoute.l1Pipeline.match` | 在现有服务池中表达偏好 |
 | `L1.Filter` | `ModelRoute.l1Pipeline.filter` | 返回允许继续参与选池的候选 ID |
 | `L2.Filter` | `BackendPool.l2Pipeline.filter` | 在 `self_hosted` 池内筛选候选副本 |
-| `L2.Score` | `BackendPool.l2Pipeline.score` | 给候选副本返回 `[0, 1]` 的有限数值评分，由宿主合成并选点 |
+| `L2.Score` | `BackendPool.l2Pipeline.score` | 给候选副本返回 `[0, 1]` 的有限数值评分，由宿主合成并通过 `aggregated_scores` 传给 `L2.Pick` |
+| `L2.Pick` | `BackendPool.l2Pipeline.pick` | 选定一个已授权副本 ID，并可返回已注册的执行计划（`plan_type`、`plan_version`、`execution_plan`） |
 
-认证、租约、变换和观测等外置阶段，以及 TCP、WASM、CEL，未接入这条正式发布路径。[Go SPI 阶段目录](../sdk/go/plugin/stages.go)定义阶段可用于哪些类别和载体，不等同于 Core 已接入该实现。Protobuf 文件里存在某个 RPC，不表示 Core 可以发布它；`Explain` 和 Shadow 不调用本指南中的外置服务。
+认证、租约、变换和观测等外置阶段，以及 TCP、WASM、CEL，未接入这条正式发布路径。`L2.Pick` 始终采用 fail-closed 策略（不支持 `failurePolicy: skip`），其 `execution_plan` 载荷有字节上限，并会由宿主按当前池的授权端点和代际复核；非默认执行计划（例如后续接入的 PD 分离引擎协议）需在宿主注册对应的 `PlanExecutor`，未配置时将 fail-closed 拒绝而不发送上游流量。[Go SPI 阶段目录](../sdk/go/plugin/stages.go)定义阶段可用于哪些类别和载体，不等同于 Core 已接入该实现。Protobuf 文件里存在某个 RPC，不表示 Core 可以发布它；`Explain` 和 Shadow 不调用本指南中的外置服务。
 
 ## 1. 运行第一个插件
 
@@ -22,6 +23,14 @@ bash ./examples/plugins/l2-score-grpc/run.sh
 ```
 
 示例会启动网关、插件和两个 Mock 模型，用 Admin API 写草稿、预览并发布，然后发送真实 HTTP 推理请求。成功时输出 `Selected endpoint: preferred`，并清理临时进程和文件。服务注册和计算逻辑见[评分器源码](../examples/plugins/l2-score-grpc/main.go)，完整流程见[示例目录](../examples/plugins/l2-score-grpc/)。
+
+如需运行端到端的 `L2.Score` -> `L2.Pick` 串联示例（演示 `L2.Pick` 消费宿主聚合的 `aggregated_scores`，以及输出 `prefill-decode/v1` 执行计划的模板），可执行：
+
+```bash
+bash ./examples/plugins/l2-pick-grpc/run.sh
+```
+
+单端点和 `prefill-decode/v1` 两种挂载配置见[选点器源码](../examples/plugins/l2-pick-grpc/main.go)与[示例说明](../examples/plugins/l2-pick-grpc/README.md)。
 
 ## 2. 实现服务
 

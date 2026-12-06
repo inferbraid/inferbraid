@@ -9,9 +9,10 @@ Implement a public gRPC service and run it behind a local Unix socket. Your plug
 | `L1.Match` | `ModelRoute.l1Pipeline.match` | Preferred pool IDs from the current candidates |
 | `L1.Filter` | `ModelRoute.l1Pipeline.filter` | Pool IDs that may continue to selection |
 | `L2.Filter` | `BackendPool.l2Pipeline.filter` | Replica IDs that may continue within a `self_hosted` pool |
-| `L2.Score` | `BackendPool.l2Pipeline.score` | A finite score in `[0, 1]` per scored candidate; the host combines scores and selects a replica |
+| `L2.Score` | `BackendPool.l2Pipeline.score` | A finite score in `[0, 1]` per scored candidate; the host combines scores and passes `aggregated_scores` to `L2.Pick` |
+| `L2.Pick` | `BackendPool.l2Pipeline.pick` | One authorized replica ID and an optional registered execution plan (`plan_type`, `plan_version`, `execution_plan`) |
 
-Other external stages, including authentication, leases, transforms, and observers, are not enabled in the live gateway. Neither are TCP, WASM, or CEL for this path. The [Go SPI stage catalog](../sdk/go/plugin/stages.go) defines where a stage is valid; that alone does not make it executable in Core. An RPC in the schema does not imply support. `Explain` and Shadow do not call these external services.
+Other external stages, including authentication, leases, transforms, and observers, are not enabled in the live gateway. Neither are TCP, WASM, or CEL for this path. `L2.Pick` is always fail-closed (`failurePolicy: skip` is rejected), and its `execution_plan` payload is bounded and revalidated by the host against the pool's authorized endpoints and generations. Non-default execution plans (such as future disaggregated prefill/decode engine protocols) require a matching host `PlanExecutor` registration and fail closed when unconfigured. The [Go SPI stage catalog](../sdk/go/plugin/stages.go) defines where a stage is valid; that alone does not make it executable in Core. An RPC in the schema does not imply support. `Explain` and Shadow do not call these external services.
 
 ## 1. Run the example
 
@@ -24,6 +25,14 @@ bash ./examples/plugins/l2-score-grpc/run.sh
 The script starts a gateway, a scorer, and two mock model servers. It saves drafts through Admin, previews and publishes them, waits for application and admission, and sends a Chat request. Success includes `Selected endpoint: preferred`. The script cleans up its own processes and temporary files.
 
 Read the [scorer implementation](../examples/plugins/l2-score-grpc/main.go) and [walkthrough](../examples/plugins/l2-score-grpc/README.md) to see the service registration, catalog, and Admin payloads.
+
+To run an end-to-end `L2.Score` -> `L2.Pick` chain (and see how `L2.Pick` consumes `aggregated_scores` or emits a `prefill-decode/v1` execution plan), run:
+
+```bash
+bash ./examples/plugins/l2-pick-grpc/run.sh
+```
+
+Read the [picker implementation](../examples/plugins/l2-pick-grpc/main.go) and [walkthrough](../examples/plugins/l2-pick-grpc/README.md) for single-endpoint and `prefill-decode/v1` mount configurations.
 
 ## 2. Implement the contract
 

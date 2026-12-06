@@ -90,12 +90,20 @@ func (Factory) Create(_ context.Context, raw []byte) (plugin.Instance, error) {
 
 func (i *instance) Close(context.Context) error { return nil }
 
-// Pick chooses one candidate. Scores may be supplied via config for unit tests
-// or via candidate attr "score". Missing scores are skipped (not treated as 0).
+// Pick chooses one candidate. Scores are read from host-aggregated scores
+// first, falling back to test config scores or candidate attr "score".
+// Missing scores are skipped (not treated as 0).
 func (i *instance) Pick(ctx context.Context, in plugin.L2DecisionInput) (plugin.PickResult, error) {
+	var aggScores map[string]float64
+	if len(in.AggregatedScores) > 0 {
+		aggScores = make(map[string]float64, len(in.AggregatedScores))
+		for _, s := range in.AggregatedScores {
+			aggScores[s.CandidateID] = s.Score
+		}
+	}
 	items := make([]scored, 0, len(in.Candidates))
 	for _, c := range in.Candidates {
-		score, ok := i.scoreOf(c)
+		score, ok := i.scoreOf(c, aggScores)
 		if !ok {
 			continue
 		}
@@ -139,7 +147,12 @@ func (i *instance) ReleaseInflight(id string) {
 	}
 }
 
-func (i *instance) scoreOf(c plugin.Candidate) (float64, bool) {
+func (i *instance) scoreOf(c plugin.Candidate, aggScores map[string]float64) (float64, bool) {
+	if aggScores != nil {
+		if score, ok := aggScores[c.ID]; ok {
+			return score, true
+		}
+	}
 	if i.cfg.Scores != nil {
 		if score, ok := i.cfg.Scores[c.ID]; ok {
 			return score, true

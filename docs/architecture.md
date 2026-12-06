@@ -75,7 +75,7 @@ Built-in implementations ship with Core. Third-party routing services run as sep
 ## Current scope
 
 - Public examples cover static backends, OpenAI Chat JSON/SSE, caller API keys, and an embedded Dashboard on a single Core instance backed by SQLite. They use mock models, so they do not establish compatibility with a specific inference engine, high availability, or a production SLO.
-- The live third-party extension path covers L1 `Match` / `Filter` and L2 `Filter` / `Score` over Protobuf and a local Unix socket. Other external stages and TCP, WASM, or CEL are outside that path. An interface or test fixture alone is not a supported release route.
+- The live third-party extension path covers L1 `Match` / `Filter` and L2 `Filter` / `Score` / `Pick` over Protobuf and a local Unix socket. Other external stages and TCP, WASM, or CEL are outside that path. An interface or test fixture alone is not a supported release route.
 - The Kubernetes Operator is a preview module. Core tag releases do not publish Operator artifacts, and the real-cluster check is opt-in rather than a release gate. See the [Operator module](../operator/).
 - Gateway API integration and Endpoint Picker Extension (EPP) delegation are not part of the current Core release scope.
 - See the [feature matrix and production acceptance scope](features.md) for all implemented, experimental, and planned features.

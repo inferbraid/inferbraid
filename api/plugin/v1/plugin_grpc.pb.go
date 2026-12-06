@@ -27,7 +27,8 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// PluginInfo exposes version negotiation for external plugins.
+// PluginInfo exposes identity and config validation for external plugins.
+// Live external gRPC status: REQUIRED for all published external plugins.
 type PluginInfoClient interface {
 	Describe(ctx context.Context, in *DescribeRequest, opts ...grpc.CallOption) (*DescribeResponse, error)
 	ValidateConfig(ctx context.Context, in *ValidateConfigRequest, opts ...grpc.CallOption) (*ValidateConfigResponse, error)
@@ -65,7 +66,8 @@ func (c *pluginInfoClient) ValidateConfig(ctx context.Context, in *ValidateConfi
 // All implementations must embed UnimplementedPluginInfoServer
 // for forward compatibility.
 //
-// PluginInfo exposes version negotiation for external plugins.
+// PluginInfo exposes identity and config validation for external plugins.
+// Live external gRPC status: REQUIRED for all published external plugins.
 type PluginInfoServer interface {
 	Describe(context.Context, *DescribeRequest) (*DescribeResponse, error)
 	ValidateConfig(context.Context, *ValidateConfigRequest) (*ValidateConfigResponse, error)
@@ -173,6 +175,7 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // Auth stage service for external plugins.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 type AuthClient interface {
 	Authenticate(ctx context.Context, in *AuthRequest, opts ...grpc.CallOption) (*AuthResponse, error)
 	Verify(ctx context.Context, in *AuthRequest, opts ...grpc.CallOption) (*AuthResponse, error)
@@ -222,6 +225,7 @@ func (c *authClient) Enrich(ctx context.Context, in *AuthRequest, opts ...grpc.C
 // for forward compatibility.
 //
 // Auth stage service for external plugins.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 type AuthServer interface {
 	Authenticate(context.Context, *AuthRequest) (*AuthResponse, error)
 	Verify(context.Context, *AuthRequest) (*AuthResponse, error)
@@ -360,7 +364,9 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// L1 stage service.
+// L1 stage service for pool-level routing decisions.
+// Live external gRPC status: Match and Filter are LIVE in Core v1; all other
+// RPCs on this service are RESERVED (not enabled for live external mounts).
 type L1Client interface {
 	RequestAdmit(ctx context.Context, in *AdmitRequest, opts ...grpc.CallOption) (*AdmitResponse, error)
 	Match(ctx context.Context, in *L1DecisionRequest, opts ...grpc.CallOption) (*MatchResponse, error)
@@ -475,7 +481,9 @@ func (c *l1Client) OnFinish(ctx context.Context, in *FinishRequest, opts ...grpc
 // All implementations must embed UnimplementedL1Server
 // for forward compatibility.
 //
-// L1 stage service.
+// L1 stage service for pool-level routing decisions.
+// Live external gRPC status: Match and Filter are LIVE in Core v1; all other
+// RPCs on this service are RESERVED (not enabled for live external mounts).
 type L1Server interface {
 	RequestAdmit(context.Context, *AdmitRequest) (*AdmitResponse, error)
 	Match(context.Context, *L1DecisionRequest) (*MatchResponse, error)
@@ -769,6 +777,9 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // L2 stages are pool-local and cannot create endpoint identities.
+// Live external gRPC status: Filter, Score, and Pick are LIVE in Core v1
+// (Pick is always fail-closed; non-default execution plans require a
+// registered host PlanExecutor). All other RPCs are RESERVED.
 type L2Client interface {
 	Filter(ctx context.Context, in *L2DecisionRequest, opts ...grpc.CallOption) (*FilterResponse, error)
 	Score(ctx context.Context, in *L2DecisionRequest, opts ...grpc.CallOption) (*ScoreResponse, error)
@@ -862,6 +873,9 @@ func (c *l2Client) OnFinish(ctx context.Context, in *FinishRequest, opts ...grpc
 // for forward compatibility.
 //
 // L2 stages are pool-local and cannot create endpoint identities.
+// Live external gRPC status: Filter, Score, and Pick are LIVE in Core v1
+// (Pick is always fail-closed; non-default execution plans require a
+// registered host PlanExecutor). All other RPCs are RESERVED.
 type L2Server interface {
 	Filter(context.Context, *L2DecisionRequest) (*FilterResponse, error)
 	Score(context.Context, *L2DecisionRequest) (*ScoreResponse, error)
@@ -1097,6 +1111,9 @@ const (
 // TransformClient is the client API for Transform service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Transform stage service for request/response mutations.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 type TransformClient interface {
 	PreRoute(ctx context.Context, in *TransformRequest, opts ...grpc.CallOption) (*TransformResponse, error)
 	Upstream(ctx context.Context, in *TransformRequest, opts ...grpc.CallOption) (*TransformResponse, error)
@@ -1144,6 +1161,9 @@ func (c *transformClient) Response(ctx context.Context, in *TransformRequest, op
 // TransformServer is the server API for Transform service.
 // All implementations must embed UnimplementedTransformServer
 // for forward compatibility.
+//
+// Transform stage service for request/response mutations.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 type TransformServer interface {
 	PreRoute(context.Context, *TransformRequest) (*TransformResponse, error)
 	Upstream(context.Context, *TransformRequest) (*TransformResponse, error)
@@ -1273,6 +1293,9 @@ const (
 // MetricsCollectorClient is the client API for MetricsCollector service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// MetricsCollector service for endpoint signal ingestion.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 type MetricsCollectorClient interface {
 	CollectSignals(ctx context.Context, in *CollectSignalsRequest, opts ...grpc.CallOption) (*SignalBatch, error)
 }
@@ -1298,6 +1321,9 @@ func (c *metricsCollectorClient) CollectSignals(ctx context.Context, in *Collect
 // MetricsCollectorServer is the server API for MetricsCollector service.
 // All implementations must embed UnimplementedMetricsCollectorServer
 // for forward compatibility.
+//
+// MetricsCollector service for endpoint signal ingestion.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 type MetricsCollectorServer interface {
 	CollectSignals(context.Context, *CollectSignalsRequest) (*SignalBatch, error)
 	mustEmbedUnimplementedMetricsCollectorServer()
@@ -1375,6 +1401,9 @@ const (
 // ObserverClient is the client API for Observer service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Observer service for asynchronous gateway event consumption.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 type ObserverClient interface {
 	ConsumeEvents(ctx context.Context, in *EventBatch, opts ...grpc.CallOption) (*EventAck, error)
 }
@@ -1400,6 +1429,9 @@ func (c *observerClient) ConsumeEvents(ctx context.Context, in *EventBatch, opts
 // ObserverServer is the server API for Observer service.
 // All implementations must embed UnimplementedObserverServer
 // for forward compatibility.
+//
+// Observer service for asynchronous gateway event consumption.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 type ObserverServer interface {
 	ConsumeEvents(context.Context, *EventBatch) (*EventAck, error)
 	mustEmbedUnimplementedObserverServer()

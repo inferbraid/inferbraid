@@ -92,6 +92,9 @@ type Options struct {
 	StateStore protocol.StateStore
 	// PlanRegistry validates L2 Pick plan types before dispatch (P-06 / I-03).
 	PlanRegistry *plans.Registry
+	// PlanExecutors registers optional host-side executors for non-default
+	// execution plan types (for example, future disaggregated PD plugins).
+	PlanExecutors map[string]PlanExecutor
 	// AccessLog is deprecated. Formal requests no longer write synchronous
 	// access lines; events go only to entry-bound observers.
 	AccessLog io.Writer
@@ -127,6 +130,7 @@ type Server struct {
 	waiters          chan struct{}
 	maxQueueWait     time.Duration
 	observerDelivery observerDelivery
+	planExecutors    *planExecutorRegistry
 }
 
 // Runtime holds the immutable request dependencies published with an execution plan.
@@ -174,6 +178,7 @@ func NewWithOptions(p *pipeline.Runner, opt Options) *Server {
 		UseGuardRequired:     opt.UseGuardRequired,
 		StateStore:           opt.StateStore,
 		PlanRegistry:         opt.PlanRegistry,
+		planExecutors:        newPlanExecutorRegistry(opt.PlanExecutors),
 		AccessLog:            opt.AccessLog,
 		Mux:                  http.NewServeMux(),
 	}
@@ -478,24 +483,6 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		emitRequest(requestFailed, resultLabel, failureKind, poolID, attempts)
 	}()
 
-	if decision.PlanType != "" {
-		if err := s.PlanRegistry.Require(decision.PlanType); err != nil {
-			failureKind, resultLabel = "unregistered_plan_type", "unregistered_plan_type"
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"error": "unregistered_plan_type", "planType": decision.PlanType,
-			})
-			return
-		}
-		if decision.PlanType == plans.PlanPrefillDecodeV1 {
-			failureKind, resultLabel = "unsupported_plan_type", "unsupported_plan_type"
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"error":  "pd_dispatch_requires_host_transport",
-				"reason": "prefill-decode plans are validated but executed via pdexec host transport",
-			})
-			return
-		}
-	}
-
 	client := s.Client
 	if s.RequestTimeout > 0 {
 		client = client.WithRequestTimeout(s.RequestTimeout)
@@ -512,6 +499,19 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			}
 			return
 		}
+		validatedPlan, authorizedEndpoints, planExecutor, planErrCode, planErrReason := s.validateDecisionPlan(decision)
+		if planErrCode != "" {
+			failureKind, resultLabel = planErrCode, planErrCode
+			payload := map[string]string{
+				"error":    planErrCode,
+				"planType": decision.PlanType,
+			}
+			if planErrReason != "" {
+				payload["reason"] = planErrReason
+			}
+			writeJSON(w, http.StatusServiceUnavailable, payload)
+			return
+		}
 		if err := runtime.checkProtocolUse(r.Context(), applied.Stages, poolProtocolBinding(decision.Pool)); err != nil {
 			failureKind, resultLabel = "protocol_unavailable", "protocol_unavailable"
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "protocol_unavailable"})
@@ -526,11 +526,14 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				return
 			}
 		}
-		upstreamURL, err := buildTargetURL(decision.Endpoint.Address, entry.PathPrefix, r.URL.Path, r.URL.RawQuery, decision.Pool.Capabilities["pathRewrite"])
-		if err != nil {
-			failureKind, resultLabel = "invalid_target", "invalid_target"
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "invalid_target"})
-			return
+		var upstreamURL string
+		if planExecutor == nil {
+			upstreamURL, err = buildTargetURL(decision.Endpoint.Address, entry.PathPrefix, r.URL.Path, r.URL.RawQuery, decision.Pool.Capabilities["pathRewrite"])
+			if err != nil {
+				failureKind, resultLabel = "invalid_target", "invalid_target"
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "invalid_target"})
+				return
+			}
 		}
 		guard := runtime.UseGuard
 		if guard == nil {
@@ -547,8 +550,17 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			SubjectID: authResult.Subject.ID, PoolID: decision.Pool.ID, EndpointID: decision.Endpoint.ID,
 		}
 		if guard != nil {
-			err = guard.CheckUse(r.Context(), check)
-			if err != nil {
+			if planExecutor != nil && len(validatedPlan.Targets) > 0 {
+				for _, target := range validatedPlan.Targets {
+					targetCheck := check
+					targetCheck.EndpointID = target.EndpointID
+					if err = guard.CheckUse(r.Context(), targetCheck); err != nil {
+						failureKind, resultLabel = "credential_revoked", "credential_revoked"
+						writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "credential_revoked"})
+						return
+					}
+				}
+			} else if err = guard.CheckUse(r.Context(), check); err != nil {
 				failureKind, resultLabel = "credential_revoked", "credential_revoked"
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "credential_revoked"})
 				return
@@ -595,25 +607,56 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			}
 			emitUsage(emit, requestID, attemptID, entry, route, decision.Pool.ID, resultLabel, usage)
 		}
-		proxyResult, proxyErr = proxy.ForwardAttempt(attemptCtx, client, w, outbound, proxy.AttemptOptions{
-			TargetURL: upstreamURL, TargetID: decision.Endpoint.ID, TargetGeneration: decision.Endpoint.Generation,
-			RequireHTTPS: decision.Pool.Kind == "external",
-			Revalidate: func(endpointID, generation string) bool {
-				if guard != nil && guard.CheckUse(attemptCtx, check) != nil {
-					return false
-				}
-				if decision.Pool.DiscoveryBindingID != "" {
-					return runtime.Runner.RecheckPoolEndpoint(
-						applied.ReleaseGroup, decision.Pool, endpointID, generation, decision.Endpoint.Address,
-					)
-				}
-				return staticEndpointAuthorized(decision.Pool, endpointID, generation, decision.Endpoint.Address)
-			},
-			Credential: credential, FirstContentTimeout: s.FirstContentTimeout,
-			CallerAuthFields: authResult.CredentialHeaders, HostRequestID: requestID,
-			StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
-			TotalTimeout: s.RequestTimeout, UsageSink: usageSink,
-		})
+		if planExecutor != nil {
+			proxyResult, proxyErr = planExecutor.Execute(attemptCtx, PlanExecutionRequest{
+				RequestID: requestID, AttemptID: attemptID, Attempt: attemptNo,
+				Entry: entry, Route: route, Pool: decision.Pool, Decision: decision,
+				Validated: validatedPlan, AuthorizedEndpoints: authorizedEndpoints,
+				Body: decisionBody, Request: outbound, ResponseWriter: w,
+				Client: client, Credential: credential, CallerAuthFields: authResult.CredentialHeaders,
+				Revalidate: func(endpointID, generation string) bool {
+					ep, ok := authorizedEndpoints[endpointID]
+					if !ok || ep.Generation != generation {
+						return false
+					}
+					if guard != nil {
+						targetCheck := check
+						targetCheck.EndpointID = endpointID
+						if guard.CheckUse(attemptCtx, targetCheck) != nil {
+							return false
+						}
+					}
+					if decision.Pool.DiscoveryBindingID != "" {
+						return runtime.Runner.RecheckPoolEndpoint(
+							applied.ReleaseGroup, decision.Pool, endpointID, generation, ep.Address,
+						)
+					}
+					return staticEndpointAuthorized(decision.Pool, endpointID, generation, ep.Address)
+				},
+				UsageSink: usageSink, FirstContentTimeout: s.FirstContentTimeout,
+				StreamIdleTimeout: s.StreamIdleTimeout, TotalTimeout: s.RequestTimeout, Replayable: replayable,
+			})
+		} else {
+			proxyResult, proxyErr = proxy.ForwardAttempt(attemptCtx, client, w, outbound, proxy.AttemptOptions{
+				TargetURL: upstreamURL, TargetID: decision.Endpoint.ID, TargetGeneration: decision.Endpoint.Generation,
+				RequireHTTPS: decision.Pool.Kind == "external",
+				Revalidate: func(endpointID, generation string) bool {
+					if guard != nil && guard.CheckUse(attemptCtx, check) != nil {
+						return false
+					}
+					if decision.Pool.DiscoveryBindingID != "" {
+						return runtime.Runner.RecheckPoolEndpoint(
+							applied.ReleaseGroup, decision.Pool, endpointID, generation, decision.Endpoint.Address,
+						)
+					}
+					return staticEndpointAuthorized(decision.Pool, endpointID, generation, decision.Endpoint.Address)
+				},
+				Credential: credential, FirstContentTimeout: s.FirstContentTimeout,
+				CallerAuthFields: authResult.CredentialHeaders, HostRequestID: requestID,
+				StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
+				TotalTimeout: s.RequestTimeout, UsageSink: usageSink,
+			})
+		}
 		revoked := errors.Is(context.Cause(attemptCtx), revocations.ErrRevoked)
 		releaseAttempt()
 		poolID, attempts = decision.Pool.ID, attemptNo

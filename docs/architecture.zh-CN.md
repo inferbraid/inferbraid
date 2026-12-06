@@ -72,7 +72,7 @@ InferBraid 把**配置发布**和**推理流量**分开处理，把路由分成�
 ## 当前开放范围
 
 - **可部署和验证**：单机 SQLite、静态上游、OpenAI Chat JSON/SSE、API Key 认证、内置路由以及嵌入式 Dashboard。本仓库的公开示例使用本地 Mock 模型；不据此承诺特定引擎兼容性或生产 SLO。
-- **可扩展**：第三方插件可通过公开 Protobuf 和本地 Unix socket 接入 L1 `Match` / `Filter` 和 L2 `Filter` / `Score`。见[插件开发指南](plugins.zh-CN.md)。
+- **可扩展**：第三方插件可通过公开 Protobuf 和本地 Unix socket 接入 L1 `Match` / `Filter` 和 L2 `Filter` / `Score` / `Pick`。见[插件开发指南](plugins.zh-CN.md)。
 - **预览**：Kubernetes Operator 是预览模块。Core 的 tag 发布不包含 Operator 产物，真实集群检查是可选门禁，不是发布门禁。见 [Operator 模块](../operator/)。
 - **当前不开放**：其他外置阶段及 TCP、WASM、CEL 不属于这条正式发布路径。Gateway API 及 EPP（Endpoint Picker Extension）不在当前 Core 发布范围内。
 - 全量能力状态及生产验收范围见[功能与路线图](features.zh-CN.md)。

@@ -4,7 +4,21 @@ package inferbraid.plugin.v1;
 
 option go_package = "github.com/inferbraid/inferbraid/api/plugin/v1;pluginv1";
 
-// PluginInfo exposes version negotiation for external plugins.
+// InferBraid external plugin wire contract (inferbraid.plugin.v1).
+//
+// Presence of a service or RPC in this schema defines the versioned wire
+// contract, not live enablement in Core. As of v1, live external gRPC mounts
+// over a local Unix socket are enabled for:
+//   - PluginInfo: Describe, ValidateConfig (required for all external plugins)
+//   - L1: Match, Filter
+//   - L2: Filter, Score, Pick (Pick is always fail-closed)
+//
+// All other services and RPCs below are reserved in the v1 contract and are
+// not enabled for live external gRPC mounts in Core. Query GET /admin/v1/plugins
+// and release preview on the target deployment for authoritative availability.
+
+// PluginInfo exposes identity and config validation for external plugins.
+// Live external gRPC status: REQUIRED for all published external plugins.
 service PluginInfo {
   rpc Describe(DescribeRequest) returns (DescribeResponse);
   rpc ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse);
@@ -38,10 +52,11 @@ message ValidateConfigResponse {
 }
 
 // Auth stage service for external plugins.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 service Auth {
-  rpc Authenticate(AuthRequest) returns (AuthResponse);
-  rpc Verify(AuthRequest) returns (AuthResponse);
-  rpc Enrich(AuthRequest) returns (AuthResponse);
+  rpc Authenticate(AuthRequest) returns (AuthResponse); // Reserved for external gRPC in Core v1.
+  rpc Verify(AuthRequest) returns (AuthResponse);       // Reserved for external gRPC in Core v1.
+  rpc Enrich(AuthRequest) returns (AuthResponse);       // Reserved for external gRPC in Core v1.
 }
 
 message AuthRequest {
@@ -74,17 +89,19 @@ message AllowedModels {
   repeated string models = 1; // empty list means grant none; absence means no restriction
 }
 
-// L1 stage service.
+// L1 stage service for pool-level routing decisions.
+// Live external gRPC status: Match and Filter are LIVE in Core v1; all other
+// RPCs on this service are RESERVED (not enabled for live external mounts).
 service L1 {
-  rpc RequestAdmit(AdmitRequest) returns (AdmitResponse);
-  rpc Match(L1DecisionRequest) returns (MatchResponse);
-  rpc Filter(L1DecisionRequest) returns (FilterResponse);
-  rpc Select(L1DecisionRequest) returns (SelectResponse);
-  rpc Admit(AdmitRequest) returns (AdmitResponse);
-  rpc Failover(FailoverRequest) returns (FailoverResponse);
-  rpc RenewLease(LeaseRequest) returns (LeaseResponse);
-  rpc ReleaseLease(LeaseRequest) returns (LeaseResponse);
-  rpc OnFinish(FinishRequest) returns (FinishResponse);
+  rpc RequestAdmit(AdmitRequest) returns (AdmitResponse);  // Reserved for external gRPC in Core v1.
+  rpc Match(L1DecisionRequest) returns (MatchResponse);    // Live external gRPC stage in Core v1.
+  rpc Filter(L1DecisionRequest) returns (FilterResponse);  // Live external gRPC stage in Core v1.
+  rpc Select(L1DecisionRequest) returns (SelectResponse);  // Reserved for external gRPC in Core v1.
+  rpc Admit(AdmitRequest) returns (AdmitResponse);         // Reserved for external gRPC in Core v1.
+  rpc Failover(FailoverRequest) returns (FailoverResponse); // Reserved for external gRPC in Core v1.
+  rpc RenewLease(LeaseRequest) returns (LeaseResponse);    // Reserved for external gRPC in Core v1.
+  rpc ReleaseLease(LeaseRequest) returns (LeaseResponse);  // Reserved for external gRPC in Core v1.
+  rpc OnFinish(FinishRequest) returns (FinishResponse);    // Reserved for external gRPC in Core v1.
 }
 
 message AdmitRequest {
@@ -172,14 +189,17 @@ message FinishRequest {
 message FinishResponse {}
 
 // L2 stages are pool-local and cannot create endpoint identities.
+// Live external gRPC status: Filter, Score, and Pick are LIVE in Core v1
+// (Pick is always fail-closed; non-default execution plans require a
+// registered host PlanExecutor). All other RPCs are RESERVED.
 service L2 {
-  rpc Filter(L2DecisionRequest) returns (FilterResponse);
-  rpc Score(L2DecisionRequest) returns (ScoreResponse);
-  rpc Pick(L2DecisionRequest) returns (PickResponse);
-  rpc PostSchedule(PostScheduleRequest) returns (AdmitResponse);
-  rpc RenewLease(LeaseRequest) returns (LeaseResponse);
-  rpc ReleaseLease(LeaseRequest) returns (LeaseResponse);
-  rpc OnFinish(FinishRequest) returns (FinishResponse);
+  rpc Filter(L2DecisionRequest) returns (FilterResponse);        // Live external gRPC stage in Core v1.
+  rpc Score(L2DecisionRequest) returns (ScoreResponse);          // Live external gRPC stage in Core v1.
+  rpc Pick(L2DecisionRequest) returns (PickResponse);            // Live external gRPC stage in Core v1 (fail-closed).
+  rpc PostSchedule(PostScheduleRequest) returns (AdmitResponse); // Reserved for external gRPC in Core v1.
+  rpc RenewLease(LeaseRequest) returns (LeaseResponse);          // Reserved for external gRPC in Core v1.
+  rpc ReleaseLease(LeaseRequest) returns (LeaseResponse);        // Reserved for external gRPC in Core v1.
+  rpc OnFinish(FinishRequest) returns (FinishResponse);          // Reserved for external gRPC in Core v1.
 }
 
 message L2DecisionRequest {
@@ -188,6 +208,7 @@ message L2DecisionRequest {
   RequestMeta meta = 3;
   repeated Candidate candidates = 4;
   bytes config = 5; // Mount configuration; validated during preparation.
+  repeated CandidateScore aggregated_scores = 6; // Host-aggregated scores from prior L2.Score stages.
 }
 
 message ScoreResponse {
@@ -214,10 +235,12 @@ message PostScheduleRequest {
   string idempotency_key = 5;
 }
 
+// Transform stage service for request/response mutations.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 service Transform {
-  rpc PreRoute(TransformRequest) returns (TransformResponse);
-  rpc Upstream(TransformRequest) returns (TransformResponse);
-  rpc Response(TransformRequest) returns (TransformResponse);
+  rpc PreRoute(TransformRequest) returns (TransformResponse); // Reserved for external gRPC in Core v1.
+  rpc Upstream(TransformRequest) returns (TransformResponse); // Reserved for external gRPC in Core v1.
+  rpc Response(TransformRequest) returns (TransformResponse); // Reserved for external gRPC in Core v1.
 }
 
 message TransformRequest {
@@ -236,8 +259,10 @@ message TransformResponse {
   string reject_message = 6;
 }
 
+// MetricsCollector service for endpoint signal ingestion.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 service MetricsCollector {
-  rpc CollectSignals(CollectSignalsRequest) returns (SignalBatch);
+  rpc CollectSignals(CollectSignalsRequest) returns (SignalBatch); // Reserved for external gRPC in Core v1.
 }
 
 message CollectSignalsRequest {
@@ -264,8 +289,10 @@ message Signal {
   int64 expires_unix_ms = 8;
 }
 
+// Observer service for asynchronous gateway event consumption.
+// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
 service Observer {
-  rpc ConsumeEvents(EventBatch) returns (EventAck);
+  rpc ConsumeEvents(EventBatch) returns (EventAck); // Reserved for external gRPC in Core v1.
 }
 
 message EventBatch {

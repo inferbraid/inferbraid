@@ -283,6 +283,7 @@ func (r *Runner) explainL2(
 	if len(endpointCandidates) == 0 {
 		return endpointCandidates, events, nil
 	}
+	aggregator := newScoreAggregator()
 	for _, stage := range matchingPoolStages(in.Plan.Stages, poolID, plugin.StageScore) {
 		scorer := r.L2Scorers[stage.MountID]
 		if scorer == nil {
@@ -293,13 +294,15 @@ func (r *Runner) explainL2(
 		}
 		result, err := scorer.Score(stageContext(ctx, in, stage), plugin.L2DecisionInput{
 			PoolID: poolID, Meta: in.Meta, Candidates: endpointCandidates,
+			AggregatedScores: aggregator.result(endpointCandidates),
 		})
 		if err != nil {
 			return nil, events, err
 		}
-		endpointCandidates, err = applyScores(endpointCandidates, result.Scores)
-		if err != nil {
-			return nil, events, err
+		if len(result.Scores) > 0 {
+			if err := aggregator.merge(endpointCandidates, result.Scores, stage.ScoreWeight); err != nil {
+				return nil, events, err
+			}
 		}
 		redacted := make([]map[string]any, 0, len(result.Scores))
 		for _, score := range result.Scores {
@@ -312,6 +315,14 @@ func (r *Runner) explainL2(
 			Detail: map[string]any{"scores": redacted},
 		})
 	}
+	aggregated := aggregator.result(endpointCandidates)
+	if len(aggregated) > 0 {
+		var err error
+		endpointCandidates, err = applyScores(endpointCandidates, aggregated)
+		if err != nil {
+			return nil, events, err
+		}
+	}
 	selected := endpointCandidates[0]
 	for _, stage := range matchingPoolStages(in.Plan.Stages, poolID, plugin.StagePick) {
 		picker := r.L2Pickers[stage.MountID]
@@ -323,6 +334,7 @@ func (r *Runner) explainL2(
 		}
 		result, err := picker.Pick(stageContext(ctx, in, stage), plugin.L2DecisionInput{
 			PoolID: poolID, Meta: in.Meta, Candidates: endpointCandidates,
+			AggregatedScores: aggregated,
 		})
 		if err != nil {
 			return nil, events, err
@@ -335,6 +347,9 @@ func (r *Runner) explainL2(
 		detail := map[string]any{"selectedId": result.CandidateID}
 		if result.PlanType != "" {
 			detail["planType"] = result.PlanType
+		}
+		if result.PlanVersion != "" {
+			detail["planVersion"] = result.PlanVersion
 		}
 		events = append(events, TraceEvent{
 			Stage: plugin.StagePick, MountID: stage.MountID, Status: "evaluated", Detail: detail,
