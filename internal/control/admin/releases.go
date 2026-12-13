@@ -191,7 +191,44 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// Coordinator details are optional: deployments without a coordinator keep
+	// returning the original release state without an error.
+	if coordinator, ok := s.Coordinator.(ReleaseCoordinatorSnapshot); ok {
+		projectReleaseDetail(&currentRelease, firstNonEmpty(currentRelease.ID, r.PathValue("id")), coordinator.Snapshot(), grant)
+	}
 	writeJSON(w, http.StatusOK, currentRelease)
+}
+
+// projectReleaseDetail adds the read-only coordinator ledger fields to one
+// release response. It never exposes the stored plan bytes; selections are
+// projected from the immutable plan and filtered by the caller's namespace
+// scope.
+func projectReleaseDetail(
+	detail *adminv1.Release, id string, snapshot release.Snapshot, grant TokenGrant,
+) {
+	record, ok := snapshot.Releases[id]
+	if !ok {
+		return
+	}
+	if record.CommittedAt != nil && !record.CommittedAt.IsZero() {
+		detail.CommittedAt = record.CommittedAt.UTC().Format(time.RFC3339)
+	}
+	if len(record.History) != 0 {
+		detail.History = make([]adminv1.ReleaseStatusEvent, 0, len(record.History))
+		for _, event := range record.History {
+			if event.At.IsZero() {
+				continue // A projected event must carry a valid RFC 3339 time.
+			}
+			detail.History = append(detail.History, adminv1.ReleaseStatusEvent{
+				Status: string(event.Status),
+				At:     event.At.UTC().Format(time.RFC3339Nano),
+				Reason: event.Reason,
+			})
+		}
+	}
+	if selections, allowed := selectionsForGrant(record, grant); allowed {
+		detail.Selections = selections
+	}
 }
 
 func (s *Server) compileSelections(

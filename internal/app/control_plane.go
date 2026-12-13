@@ -27,6 +27,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	ctrlsync "github.com/inferbraid/inferbraid/internal/control/sync"
 	"github.com/inferbraid/inferbraid/internal/control/withdrawal"
+	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
@@ -178,6 +179,23 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	versions := declarationVersions{store: st}
 	adminServer.DeclarationVersions = versions
 	adminServer.Credentials = credentialStore
+	adminServer.CredentialVersions = credentialVersionOpener{store: credentialStore}
+	adminServer.ProbeHTTP = transport.NewHTTPClientWithOptions(transport.Options{
+		RequestTimeout: opt.RequestTimeout,
+		AllowLoopback:  opt.AllowLoopback,
+	})
+	telRuntime, err := startTelemetryRuntime(ctx, opt, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if telRuntime != nil {
+			telRuntime.close(context.Background())
+		}
+	}()
+	if telRuntime != nil {
+		adminServer.TelemetryStore = telRuntime.store
+	}
 	adminServer.ReleaseSubmitter = submitter
 	adminServer.Withdrawals = withdrawalSvc
 	adminServer.ExplainUnavailableReason = splitExplainUnavailableReason
@@ -208,6 +226,12 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	controlMux := http.NewServeMux()
 	controlMux.HandleFunc("POST "+controlExchangePath, runtime.handleExchange)
 	controlMux.HandleFunc("POST "+credentialDeliveryPath, runtime.handleCredentialDelivery)
+	if telRuntime != nil && telRuntime.store != nil {
+		store := telRuntime.store
+		controlMux.HandleFunc("POST "+telemetryIngestPath, func(w http.ResponseWriter, r *http.Request) {
+			handleTelemetryIngest(w, r, store, runtime)
+		})
+	}
 	controlMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if opt.Production && verifiedPeerIdentity(r.TLS) != peerProbe {
 			writeAppJSON(w, http.StatusForbidden, map[string]string{"error": "probe_peer_identity_denied"})

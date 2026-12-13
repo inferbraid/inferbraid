@@ -32,5 +32,9 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    // Bounded threads avoid fork-worker startup timeouts on constrained hosts
+    // while keeping the jsdom test environment isolated per file.
+    pool: 'threads',
+    maxWorkers: 2,
   },
 })

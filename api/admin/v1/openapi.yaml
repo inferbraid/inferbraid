@@ -307,6 +307,163 @@ paths:
           $ref: "#/components/responses/InvalidArgument"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /admin/v1/namespaces/{ns}/diagnostics/probe-upstream:
+    post:
+      summary: Probe upstream connectivity from the control plane
+      description: Uses the host-controlled HTTP transport with the same credential header rules as the data plane. Results describe control-plane reachability only.
+      security: *adminWriteSecurity
+      x-inferbraid-permission: diagnostics.probe
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProbeUpstreamRequest"
+      responses:
+        "200":
+          description: Probe outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProbeUpstreamResponse"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          description: Probe rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/telemetry/status:
+    get:
+      summary: Read built-in telemetry persistence status
+      x-inferbraid-permission: telemetry.read
+      responses:
+        "200":
+          description: Telemetry status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelemetryStatus"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /admin/v1/telemetry/overview:
+    get:
+      summary: Read aggregated telemetry overview for a time window
+      x-inferbraid-permission: telemetry.read
+      parameters:
+        - in: query
+          name: from
+          schema: { type: string, format: date-time }
+        - in: query
+          name: to
+          schema: { type: string, format: date-time }
+        - in: query
+          name: namespace
+          schema: { type: string }
+        - in: query
+          name: releaseGroup
+          schema: { type: string }
+      responses:
+        "200":
+          description: Overview aggregates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelemetryOverview"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/telemetry/logs:
+    get:
+      summary: List redacted telemetry request logs
+      x-inferbraid-permission: telemetry.read
+      parameters:
+        - in: query
+          name: from
+          schema: { type: string, format: date-time }
+        - in: query
+          name: to
+          schema: { type: string, format: date-time }
+        - in: query
+          name: namespace
+          schema: { type: string }
+        - in: query
+          name: releaseGroup
+          schema: { type: string }
+        - in: query
+          name: routeKey
+          schema: { type: string }
+        - in: query
+          name: poolId
+          schema: { type: string }
+        - in: query
+          name: subject
+          schema: { type: string }
+        - in: query
+          name: operationId
+          schema: { type: string }
+        - in: query
+          name: statusClass
+          schema: { type: string, enum: [2xx, 4xx, 5xx] }
+        - in: query
+          name: requestId
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - in: query
+          name: cursor
+          schema: { type: string }
+      responses:
+        "200":
+          description: Log page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelemetryLogPage"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/telemetry/caller-keys/stats:
+    get:
+      summary: Read per-subject telemetry aggregates for caller API keys
+      x-inferbraid-permission: telemetry.read
+      parameters:
+        - in: query
+          name: namespace
+          schema: { type: string }
+        - in: query
+          name: releaseGroup
+          schema: { type: string }
+        - in: query
+          name: window
+          schema: { type: string, enum: [24h, 7d, 30d], default: 24h }
+      responses:
+        "200":
+          description: Redacted per-subject request aggregates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TelemetryCallerKeyStats"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /admin/v1/namespaces/{ns}/credentials/{name}:
     parameters:
       - $ref: "#/components/parameters/Namespace"
@@ -828,6 +985,30 @@ paths:
         "422":
           $ref: "#/components/responses/DependencyError"
   /admin/v1/releases:
+    get:
+      summary: List release history from the coordinator ledger
+      x-inferbraid-permission: releases.read
+      parameters:
+        - in: query
+          name: releaseGroup
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - in: query
+          name: cursor
+          schema: { type: string }
+      responses:
+        "200":
+          description: Release history summaries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseHistoryList"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
     post:
       summary: Create an idempotent release
       security: *adminWriteSecurity
@@ -865,6 +1046,24 @@ paths:
               schema:
                 $ref: "#/components/schemas/Release"
   /admin/v1/revocations:
+    get:
+      summary: List revocation records for a release group
+      x-inferbraid-permission: revocations.read
+      parameters:
+        - in: query
+          name: releaseGroup
+          schema: { type: string }
+      responses:
+        "200":
+          description: Namespace-scoped revocation snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RevocationList"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
     post:
       summary: Revoke a credential or plugin version
       description: Rejects new use of this immutable version in the release group. Acceptance records the revocation; it is not proof that every data plane has observed it.
@@ -1171,6 +1370,174 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PluginVersion"
+    ProbeUpstreamRequest:
+      type: object
+      properties:
+        poolName: { type: string }
+        kind: { type: string, enum: [external, self_hosted] }
+        endpoint: { type: string, format: uri }
+        credentialRef: { type: string }
+        upstreamAuth: { type: string }
+        probePath: { type: string, default: /v1/models }
+        timeoutMs: { type: integer, minimum: 500, maximum: 10000 }
+        authHeader: { type: string, enum: [Authorization, x-api-key, api-key] }
+    TelemetryStatus:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+        driver: { type: string }
+        reason: { type: string }
+    TelemetryOverview:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          $ref: "#/components/schemas/TelemetryOverviewSummary"
+        latency:
+          $ref: "#/components/schemas/TelemetryLatency"
+        timeseries:
+          type: array
+          items:
+            $ref: "#/components/schemas/TelemetryTimeseriesPoint"
+        topModels:
+          type: array
+          items:
+            $ref: "#/components/schemas/TelemetryTopEntry"
+        topSubjects:
+          type: array
+          items:
+            $ref: "#/components/schemas/TelemetryTopEntry"
+        topPools:
+          type: array
+          items:
+            $ref: "#/components/schemas/TelemetryTopEntry"
+    TelemetryOverviewSummary:
+      type: object
+      properties:
+        totalRequests: { type: integer, format: int64 }
+        successRequests: { type: integer, format: int64 }
+        error4xx: { type: integer, format: int64 }
+        error5xx: { type: integer, format: int64 }
+        inputTokens: { type: integer, format: int64 }
+        outputTokens: { type: integer, format: int64 }
+        totalTokens: { type: integer, format: int64 }
+        reportedUsageCount: { type: integer, format: int64 }
+        missingUsageCount: { type: integer, format: int64 }
+        avgLatencyMs: { type: integer, format: int64 }
+        avgTtftMs: { type: integer, format: int64 }
+    TelemetryLatency:
+      type: object
+      description: Exact percentiles over the most recent 10000 detail rows; omitted for windows longer than 24 hours.
+      required: [sampleSize, exact]
+      properties:
+        sampleSize: { type: integer, format: int64 }
+        p50LatencyMs: { type: integer, format: int64 }
+        p95LatencyMs: { type: integer, format: int64 }
+        p50TtftMs: { type: integer, format: int64 }
+        p95TtftMs: { type: integer, format: int64 }
+        exact: { type: boolean, enum: [true] }
+    TelemetryTimeseriesPoint:
+      type: object
+      properties:
+        ts: { type: integer, format: int64, description: Bucket start as UTC Unix milliseconds. }
+        requests: { type: integer, format: int64 }
+        errors: { type: integer, format: int64 }
+        inputTokens: { type: integer, format: int64 }
+        outputTokens: { type: integer, format: int64 }
+        avgLatencyMs: { type: integer, format: int64 }
+        avgTtftMs: { type: integer, format: int64 }
+    TelemetryTopEntry:
+      type: object
+      properties:
+        key: { type: string }
+        requests: { type: integer, format: int64 }
+        errors: { type: integer, format: int64 }
+        totalTokens: { type: integer, format: int64 }
+        avgLatencyMs: { type: integer, format: int64 }
+    TelemetryLogPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TelemetryRequestLog"
+        nextCursor: { type: integer, format: int64 }
+    TelemetryRequestLog:
+      type: object
+      required: [id, tsUnixMs, requestId, attemptsSummary]
+      properties:
+        id: { type: integer, format: int64 }
+        tsUnixMs: { type: integer, format: int64 }
+        requestId: { type: string }
+        releaseGroup: { type: string }
+        instanceId: { type: string }
+        namespace: { type: string }
+        entryId: { type: string }
+        routeKey: { type: string }
+        operationId: { type: string }
+        poolId: { type: string }
+        endpointId: { type: string }
+        subject: { type: string }
+        listener: { type: string }
+        statusCode: { type: integer }
+        result: { type: string }
+        failureKind: { type: string }
+        attempts: { type: integer }
+        attemptFailures: { type: string }
+        attemptsSummary:
+          $ref: "#/components/schemas/TelemetryAttemptsSummary"
+        stream: { type: boolean }
+        durationMs: { type: integer, format: int64 }
+        ttftMs: { type: integer, format: int64 }
+        usageAvailability: { type: string, enum: [reported, partial, missing, not_applicable] }
+        usageSemantics: { type: string }
+        inputTokens: { type: integer, format: int64, nullable: true }
+        outputTokens: { type: integer, format: int64, nullable: true }
+        totalTokens: { type: integer, format: int64, nullable: true }
+    TelemetryAttemptsSummary:
+      type: object
+      description: Bounded failure count and host classifications, never raw errors or URLs.
+      required: [failureCount]
+      properties:
+        failureCount: { type: integer }
+        failureKinds:
+          type: array
+          items: { type: string }
+    TelemetryCallerKeyStats:
+      type: object
+      required: [window, items]
+      properties:
+        window: { type: string, enum: [24h, 7d, 30d] }
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TelemetryCallerKeyStat"
+    TelemetryCallerKeyStat:
+      type: object
+      required: [subject, requests, errors, totalTokens]
+      properties:
+        subject: { type: string }
+        requests: { type: integer, format: int64 }
+        errors: { type: integer, format: int64 }
+        totalTokens: { type: integer, format: int64 }
+        lastSeenAt: { type: string, format: date-time }
+    ProbeUpstreamResponse:
+      type: object
+      required: [ok, probeOrigin]
+      properties:
+        ok: { type: boolean }
+        probeOrigin: { type: string, enum: [control-plane] }
+        statusCode: { type: integer }
+        latencyMs: { type: integer }
+        models:
+          type: array
+          items: { type: string }
+        modelCount: { type: integer }
+        truncated: { type: boolean }
+        errorCode: { type: string }
+        message: { type: string }
     ExplainRequest:
       type: object
       required: [entryId, path]
@@ -1920,6 +2287,24 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ReleaseMemberStatus"
+        committedAt: { type: string, format: date-time, description: Persistent coordinator commit time; omitted for uncommitted releases. }
+        history:
+          type: array
+          description: Read-only projection of the coordinator ReleaseRecord.History events.
+          items:
+            $ref: "#/components/schemas/ReleaseStatusEvent"
+        selections:
+          type: array
+          description: Resource revisions projected from the stored plan bytes, filtered by the caller namespace scope. Plan bytes are not returned.
+          items:
+            $ref: "#/components/schemas/ResourceSelection"
+    ReleaseStatusEvent:
+      type: object
+      required: [status, at]
+      properties:
+        status: { type: string }
+        at: { type: string, format: date-time }
+        reason: { type: string }
     ReleaseMemberStatus:
       type: object
       required: [instanceId, sessionGeneration, prepared]
@@ -2090,7 +2475,61 @@ components:
           items: { type: string }
         publishable: { type: boolean }
         state: { type: string, enum: [registered, preheatable, executable] }
+        displayName: { type: string }
+        description: { type: string }
         note: { type: string }
+        configSchema:
+          type: object
+          description: Parsed JSON Schema for publishable plugin configuration.
+          additionalProperties: true
+    ReleaseHistoryList:
+      type: object
+      required: [releaseGroup, items]
+      properties:
+        releaseGroup: { type: string }
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReleaseHistoryItem"
+        nextCursor: { type: string }
+    ReleaseHistoryItem:
+      type: object
+      required: [id, releaseGroup, baseRevision, candidateRevision, planDigest, state]
+      properties:
+        id: { type: string }
+        requestId: { type: string }
+        releaseGroup: { type: string }
+        baseRevision: { type: string }
+        candidateRevision: { type: string }
+        planDigest: { type: string }
+        state: { type: string }
+        committedAt: { type: string, format: date-time }
+        selections:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResourceSelection"
+    RevocationList:
+      type: object
+      required: [releaseGroup, watermark, records]
+      properties:
+        releaseGroup: { type: string }
+        watermark: { type: integer, format: int64 }
+        records:
+          type: array
+          items:
+            $ref: "#/components/schemas/RevocationRecord"
+    RevocationRecord:
+      type: object
+      required: [versionId, kind, watermark, revokedAt]
+      properties:
+        versionId: { type: string }
+        kind: { type: string, enum: [credential, plugin] }
+        cancelInFlight: { type: boolean }
+        watermark: { type: integer, format: int64 }
+        revokedAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time, description: Creation time of the revocation fact; same value as revokedAt. }
+        createdBy: { type: string, description: Authorized token subject that created the fact; never taken from a request body. }
+        reason: { type: string, description: Optional operator-supplied audit reason. }
     CallerKey:
       type: object
       required: [meta, spec]
@@ -2274,6 +2713,10 @@ components:
           type: boolean
           default: false
           description: Cancel tracked local work after the data plane applies the revocation.
+        reason:
+          type: string
+          maxLength: 512
+          description: Optional bounded audit reason. createdBy is derived from the authorized token subject and is not accepted in the body.
     Revocation:
       type: object
       required: [id, watermark]

@@ -49,6 +49,9 @@ const (
 	PermissionStatusRead         = "status.read"
 	PermissionSnapshotRead       = "snapshot.read"
 	PermissionDiagnosticsExplain = "diagnostics.explain"
+	PermissionDiagnosticsProbe   = "diagnostics.probe"
+	PermissionRevocationRead     = "revocations.read"
+	PermissionTelemetryRead      = "telemetry.read"
 )
 
 // ResourceMeta identifies a namespaced declaration and its concurrency token.
@@ -311,6 +314,19 @@ type Release struct {
 	State             string                `json:"state"`
 	Issues            []Issue               `json:"issues,omitempty"`
 	Members           []ReleaseMemberStatus `json:"members,omitempty"`
+	// CommittedAt, History and Selections are optional read-only projections of
+	// the coordinator release ledger available on GET /admin/v1/releases/{id}.
+	// The stored plan bytes are never returned.
+	CommittedAt string               `json:"committedAt,omitempty"`
+	History     []ReleaseStatusEvent `json:"history,omitempty"`
+	Selections  []ResourceSelection  `json:"selections,omitempty"`
+}
+
+// ReleaseStatusEvent is a read-only projection of one coordinator status event.
+type ReleaseStatusEvent struct {
+	Status string `json:"status"`
+	At     string `json:"at"`
+	Reason string `json:"reason,omitempty"`
 }
 
 type ReleaseMemberStatus struct {
@@ -318,6 +334,88 @@ type ReleaseMemberStatus struct {
 	SessionGeneration string `json:"sessionGeneration"`
 	Prepared          bool   `json:"prepared"`
 	AppliedRevision   string `json:"appliedRevision,omitempty"`
+}
+
+// ReleaseHistoryItem is a release ledger summary without full plan bytes.
+type ReleaseHistoryItem struct {
+	ID                string              `json:"id"`
+	RequestID         string              `json:"requestId,omitempty"`
+	ReleaseGroup      string              `json:"releaseGroup"`
+	BaseRevision      string              `json:"baseRevision"`
+	CandidateRevision string              `json:"candidateRevision"`
+	PlanDigest        string              `json:"planDigest"`
+	State             string              `json:"state"`
+	CommittedAt       string              `json:"committedAt,omitempty"`
+	Selections        []ResourceSelection `json:"selections,omitempty"`
+}
+
+// ReleaseHistoryList is the paginated coordinator release ledger view.
+type ReleaseHistoryList struct {
+	ReleaseGroup string               `json:"releaseGroup"`
+	Items        []ReleaseHistoryItem `json:"items"`
+	NextCursor   string               `json:"nextCursor,omitempty"`
+}
+
+// RevocationList is the namespace-scoped revocation snapshot view.
+type RevocationList struct {
+	ReleaseGroup string             `json:"releaseGroup"`
+	Watermark    uint64             `json:"watermark"`
+	Records      []RevocationRecord `json:"records"`
+}
+
+// RevocationRecord is one revocation fact exposed by Admin read API.
+type RevocationRecord struct {
+	VersionID      string `json:"versionId"`
+	Kind           string `json:"kind"`
+	CancelInFlight bool   `json:"cancelInFlight,omitempty"`
+	Watermark      uint64 `json:"watermark"`
+	RevokedAt      string `json:"revokedAt"`
+	// CreatedAt mirrors RevokedAt for older clients; CreatedBy is the authorized
+	// subject that created the fact and Reason is its optional audit context.
+	CreatedAt string `json:"createdAt,omitempty"`
+	CreatedBy string `json:"createdBy,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// TelemetryCallerKeyStat is a per-subject aggregate derived only from redacted
+// telemetry request logs. It never reads the caller key authority.
+type TelemetryCallerKeyStat struct {
+	Subject     string `json:"subject"`
+	Requests    int64  `json:"requests"`
+	Errors      int64  `json:"errors"`
+	TotalTokens int64  `json:"totalTokens"`
+	LastSeenAt  string `json:"lastSeenAt,omitempty"`
+}
+
+// TelemetryCallerKeyStats is the read-only subject aggregate view.
+type TelemetryCallerKeyStats struct {
+	Window string                   `json:"window"`
+	Items  []TelemetryCallerKeyStat `json:"items"`
+}
+
+// ProbeUpstreamRequest probes upstream connectivity from the control plane network.
+type ProbeUpstreamRequest struct {
+	PoolName      string `json:"poolName,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	Endpoint      string `json:"endpoint,omitempty"`
+	CredentialRef string `json:"credentialRef,omitempty"`
+	UpstreamAuth  string `json:"upstreamAuth,omitempty"`
+	ProbePath     string `json:"probePath,omitempty"`
+	TimeoutMs     int    `json:"timeoutMs,omitempty"`
+	AuthHeader    string `json:"authHeader,omitempty"`
+}
+
+// ProbeUpstreamResponse reports probe outcome without echoing secrets.
+type ProbeUpstreamResponse struct {
+	OK          bool     `json:"ok"`
+	ProbeOrigin string   `json:"probeOrigin"`
+	StatusCode  int      `json:"statusCode,omitempty"`
+	LatencyMs   int64    `json:"latencyMs,omitempty"`
+	Models      []string `json:"models,omitempty"`
+	ModelCount  int      `json:"modelCount,omitempty"`
+	Truncated   bool     `json:"truncated,omitempty"`
+	ErrorCode   string   `json:"errorCode,omitempty"`
+	Message     string   `json:"message,omitempty"`
 }
 
 type Issue struct {
@@ -334,6 +432,9 @@ type RevocationRequest struct {
 	Kind           string `json:"kind"`
 	VersionID      string `json:"versionId"`
 	CancelInFlight bool   `json:"cancelInFlight,omitempty"`
+	// Reason is optional bounded audit context. The actor is derived from the
+	// authorized token subject, never from the request body.
+	Reason string `json:"reason,omitempty"`
 }
 
 type Revocation struct {

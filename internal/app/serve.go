@@ -42,41 +42,46 @@ import (
 
 // ServeOptions configures merged or split listeners.
 type ServeOptions struct {
-	Mode                 string
-	ServiceID            string
-	StoreDSN             string
-	Listen               string
-	AdminListen          string
-	ControlListen        string
-	ControlURL           string
-	ReleaseGroup         string
-	TLSCertFile          string
-	TLSKeyFile           string
-	TLSCAFile            string
-	WrappingKeyFile      string
-	AdminToken           string
-	Production           bool   // reject development defaults and require explicit security
-	AllowInsecureAdmin   bool   // permits non-loopback Admin in merged development mode only
-	AdminTokenFile       string // read the Admin bearer token from this file
-	OperatorTokenFile    string // read the dedicated CRD sync bearer token from this file
-	PluginCatalogFile    string // trusted local registry of external plugin versions
-	DashboardDir         string // optional directory overriding embedded Dashboard assets
-	DisableDashboard     bool   // disable serving Dashboard assets on the Admin listener
-	MetricsAddr          string // optional protected metrics listener
-	Upstream             string // optional demo reverse-proxy base URL
-	AllowLoopback        bool   // permits explicitly configured local development backends
-	ReadTimeout          time.Duration
-	WriteTimeout         time.Duration
-	ConnectTimeout       time.Duration
-	FirstContentTimeout  time.Duration
-	StreamIdleTimeout    time.Duration
-	RequestTimeout       time.Duration
-	MaxBodyBytes         int64
-	MaxReplayBufferBytes int64
-	MaxConcurrent        int
-	QueueSlots           int
-	MaxQueueWait         time.Duration
-	PoolHealth           pipeline.PoolHealthOptions
+	Mode                   string
+	ServiceID              string
+	StoreDSN               string
+	Listen                 string
+	AdminListen            string
+	ControlListen          string
+	ControlURL             string
+	ReleaseGroup           string
+	TLSCertFile            string
+	TLSKeyFile             string
+	TLSCAFile              string
+	WrappingKeyFile        string
+	AdminToken             string
+	Production             bool   // reject development defaults and require explicit security
+	AllowInsecureAdmin     bool   // permits non-loopback Admin in merged development mode only
+	AdminTokenFile         string // read the Admin bearer token from this file
+	OperatorTokenFile      string // read the dedicated CRD sync bearer token from this file
+	PluginCatalogFile      string // trusted local registry of external plugin versions
+	DashboardDir           string // optional directory overriding embedded Dashboard assets
+	DisableDashboard       bool   // disable serving Dashboard assets on the Admin listener
+	MetricsAddr            string // optional protected metrics listener
+	Upstream               string // optional demo reverse-proxy base URL
+	AllowLoopback          bool   // permits explicitly configured local development backends
+	ReadTimeout            time.Duration
+	WriteTimeout           time.Duration
+	ConnectTimeout         time.Duration
+	FirstContentTimeout    time.Duration
+	StreamIdleTimeout      time.Duration
+	RequestTimeout         time.Duration
+	MaxBodyBytes           int64
+	MaxReplayBufferBytes   int64
+	MaxConcurrent          int
+	QueueSlots             int
+	MaxQueueWait           time.Duration
+	PoolHealth             pipeline.PoolHealthOptions
+	EnableTelemetry        bool
+	TelemetryStoreDriver   string
+	TelemetryDSN           string
+	TelemetryRetentionDays int
+	TelemetryMaxLogs       int64
 
 	operatorToken string
 }
@@ -137,6 +142,11 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	}
 	applyRequestBudgetDefaults(&opt)
 
+	// Merged mode uses a SQLite configuration store. Never interpret another
+	// driver's DSN as a filesystem path when telemetry startup must reject it.
+	if opt.EnableTelemetry && mainStoreDriver(opt.StoreDSN) != "sqlite" {
+		return errors.New("telemetry_store_unsupported: merged telemetry requires a sqlite configuration store")
+	}
 	path, err := sqlite.ParsePath(opt.StoreDSN)
 	if err != nil {
 		return err
@@ -261,13 +271,28 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	versions := declarationVersions{store: st}
 	adminSrv.DeclarationVersions = versions
 	adminSrv.Credentials = credentialStore
+	adminSrv.CredentialVersions = credentialVersionOpener{store: credentialStore}
+	adminSrv.ProbeHTTP = client
 	adminSrv.ReleaseSubmitter = merged.submitter
 	adminSrv.Withdrawals = merged.withdrawals
 	adminSrv.AppliedPlan = appliedPlanProvider{runtime: merged}
 	adminSrv.Explainer = planExplainer{runtime: merged}
 
+	telRuntime, err := startTelemetryRuntime(ctx, opt, nil)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if telRuntime != nil {
+			telRuntime.close(context.Background())
+		}
+	}()
+	if telRuntime != nil {
+		adminSrv.TelemetryStore = telRuntime.store
+	}
+
 	// A demo upstream is consulted only while no configured plan is serving.
-	dataSrv := httpserver.NewWithOptions(runner, httpserver.Options{
+	dataOptions := httpserver.Options{
 		Pin:                  merged.dp.PinHTTP,
 		PlanRequired:         opt.Upstream == "",
 		Listener:             "data",
@@ -287,7 +312,11 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 		UseGuardRequired:     true,
 		AccessLog:            os.Stdout,
 		PlanRegistry:         plans.DefaultRegistry(),
-	})
+	}
+	if telRuntime != nil {
+		dataOptions.HostObservers = []plugin.Observer{telRuntime.observer}
+	}
+	dataSrv := httpserver.NewWithOptions(runner, dataOptions)
 
 	adminHTTP := &http.Server{
 		Addr: opt.AdminListen,

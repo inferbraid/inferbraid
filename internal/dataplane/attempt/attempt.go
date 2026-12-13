@@ -68,3 +68,16 @@ func Classify(wrote bool, err error) Evidence {
 		NotSentReason: reason,
 	}
 }
+
+// ClassifyWithConnection is the transport-facing classifier. A connection may
+// have reached the upstream before httptrace reports the full request write;
+// such a failure is uncertain and must not be replayed by default.
+func ClassifyWithConnection(wrote, connected bool, err error) Evidence {
+	if err == nil {
+		return Classify(wrote, nil)
+	}
+	if wrote || connected {
+		return Evidence{SendEvidence: plugin.SendEvidence{State: plugin.SendStateUnknown}}
+	}
+	return Classify(false, err)
+}

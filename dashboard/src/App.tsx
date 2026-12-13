@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { WandSparkles } from 'lucide-react'
 import { AdminClient, AdminAPIError } from './api/client'
 import {
   createAdminFixtureFetch,
@@ -8,6 +9,7 @@ import {
 import type {
   BackendPool,
   BackendPoolSpec,
+  BuiltinPluginInfo,
   CallerKeyWrite,
   Credential,
   Entry,
@@ -22,60 +24,53 @@ import type {
 import { CallerKeysPanel } from './components/CallerKeysPanel'
 import { CredentialForm } from './components/CredentialForm'
 import { DeleteConfirm } from './components/DeleteConfirm'
-import { EntryForm } from './components/EntryForm'
+import { EntryForm, type EntryRouteSummary } from './components/EntryForm'
 import { ExplainPanel } from './components/ExplainPanel'
 import { PoolForm } from './components/PoolForm'
-import { PublishPanel } from './components/PublishPanel'
+import { PublishPanel, type PublishTab } from './components/PublishPanel'
+import { QuickSetupWizard } from './components/wizard/QuickSetupWizard'
 import { ResourceWorkspace } from './components/ResourceWorkspace'
+import { findResourceReferences } from './components/common/references'
+import type { ModelSyncDraft } from './components/pools/ModelSyncDialog'
+import type { PlaygroundModelRoute } from './components/playground/PlaygroundPanel'
+import { LogsPage } from './pages/LogsPage'
+import { ModelsHubPage } from './pages/ModelsHubPage'
+import { OverviewPage } from './pages/OverviewPage'
+import { PluginCenterPage } from './pages/PluginCenterPage'
+import { ReleasesHistoryPage } from './pages/ReleasesHistoryPage'
+import { RevocationsPage } from './pages/RevocationsPage'
 import { RouteForm } from './components/RouteForm'
 import { SideNav, type WorkspaceView } from './components/SideNav'
 import { SignIn } from './components/SignIn'
+import { LocaleProvider, useT, type TranslationKey } from './i18n'
 import { isUnauthorized } from './lib/conflicts'
 import type { NewResource } from './lib/createResource'
 import { resourceKey, resourceKindLabels } from './lib/resourceKey'
 import { SessionTokenStore, assertNoSecretPersistence } from './lib/secrets'
 import { knownNamespaces, namesInNamespace } from './lib/catalog'
-import { formatHashRoute, isInspectableResourceView, parseHashRoute } from './lib/hashRoute'
+import { defaultDataBaseUrl } from './lib/dataPlane'
+import {
+  formatCanonicalHashRoute, formatHashRoute, isInspectableResourceView, parseHashRoute,
+  type HashRoute, type LogsHashFilter,
+} from './lib/hashRoute'
 import { getReleaseGroups } from './lib/release'
 import { listSnapshotResources, readSnapshot, releaseSelections } from './lib/snapshot'
 
-const pageCopy: Record<WorkspaceView, { title: string; description: string }> = {
-  overview: {
-    title: 'Get started',
-    description: 'Each kind of draft has its own page. Nothing here changes live traffic until Publish succeeds.',
-  },
-  'caller-keys': {
-    title: 'Caller API keys',
-    description: 'Namespace-wide API keys that callers send to authenticate inference requests. Hot-synced immediately — no Publish required.',
-  },
-  entry: {
-    title: 'Entries',
-    description: 'The front door callers use: a host, and how they prove who they are.',
-  },
-  route: {
-    title: 'Model routes',
-    description: 'Which model name goes to which pool, plus L1 weighting / failover.',
-  },
-  pool: {
-    title: 'Backend pools',
-    description: 'Upstream targets after a route matches. Self-hosted pools also configure L2 endpoint scheduling here.',
-  },
-  credential: {
-    title: 'Credentials',
-    description: 'Secrets this gateway uses when it calls an upstream model. Callers do not send these.',
-  },
-  plugin: {
-    title: 'Plugin versions',
-    description: 'Plugins registered with Admin. Built-ins are chosen on an entry and do not need a row here.',
-  },
-  publish: {
-    title: 'Publish a release',
-    description: 'Preview, then publish. Draft edits stay off the live plan until this page shows a publish result.',
-  },
-  explain: {
-    title: 'Explain & try',
-    description: 'Dry-run routing on the active plan, or send a live chat through the data plane and inspect the response.',
-  },
+const pageCopy: Record<WorkspaceView, { title: TranslationKey; description: TranslationKey }> = {
+  overview: { title: 'page.overview.title', description: 'page.overview.description' },
+  logs: { title: 'page.logs.title', description: 'page.logs.description' },
+  models: { title: 'page.models.title', description: 'page.models.description' },
+  'caller-keys': { title: 'page.caller-keys.title', description: 'page.caller-keys.description' },
+  entry: { title: 'page.entry.title', description: 'page.entry.description' },
+  route: { title: 'page.route.title', description: 'page.route.description' },
+  pool: { title: 'page.pool.title', description: 'page.pool.description' },
+  credential: { title: 'page.credential.title', description: 'page.credential.description' },
+  plugin: { title: 'page.plugin.title', description: 'page.plugin.description' },
+  plugins: { title: 'page.plugins.title', description: 'page.plugins.description' },
+  publish: { title: 'page.publish.title', description: 'page.publish.description' },
+  releases: { title: 'page.releases.title', description: 'page.releases.description' },
+  revocations: { title: 'page.revocations.title', description: 'page.revocations.description' },
+  explain: { title: 'page.explain.title', description: 'page.explain.description' },
 }
 
 function isResourceView(view: WorkspaceView): view is ResourceKind {
@@ -163,22 +158,26 @@ export default function App({ client: injected, fetchImpl, fixtureState, useFixt
     }
   }
 
-  return workspace ? (
-    <AdminWorkspace
-      client={client}
-      initial={workspace}
-      demo={demo}
-      onSignOut={() => {
-        tokenStore.clear()
-        if (!demo) void client.deleteSession()
-        if (typeof window !== 'undefined' && window.location.hash) {
-          window.history.replaceState(null, '', window.location.pathname + window.location.search)
-        }
-        setWorkspace(null)
-      }}
-    />
-  ) : (
-    <SignIn onSignIn={signIn} />
+  return (
+    <LocaleProvider>
+      {workspace ? (
+        <AdminWorkspace
+          client={client}
+          initial={workspace}
+          demo={demo}
+          onSignOut={() => {
+            tokenStore.clear()
+            if (!demo) void client.deleteSession()
+            if (typeof window !== 'undefined' && window.location.hash) {
+              window.history.replaceState(null, '', window.location.pathname + window.location.search)
+            }
+            setWorkspace(null)
+          }}
+        />
+      ) : (
+        <SignIn onSignIn={signIn} />
+      )}
+    </LocaleProvider>
   )
 }
 
@@ -194,8 +193,13 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
   demo: boolean
   onSignOut: () => void
 }) {
+  const t = useT()
   const initialHash = useMemo(() => parseHashRoute(typeof window !== 'undefined' ? window.location.hash : ''), [])
   const [view, setView] = useState<WorkspaceView>(initialHash.view)
+  const [logsFilter, setLogsFilter] = useState<LogsHashFilter | undefined>(initialHash.logsFilter)
+  const [namespace, setNamespace] = useState(
+    () => initialHash.logsFilter?.namespace ?? (initialHash.name ? '' : initialHash.namespace ?? ''),
+  )
   const [snapshot, setSnapshot] = useState(initial.snapshot)
   const resources = useMemo(() => listSnapshotResources(snapshot), [snapshot])
   const [inspection, setInspection] = useState<{ resource: ListedResource; detail?: Detail; error?: string }>()
@@ -210,7 +214,12 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [unpublishedEdits, setUnpublishedEdits] = useState(false)
+  const [policyWizard, setPolicyWizard] = useState(false)
+  const [navCollapsed, setNavCollapsed] = useState(false)
+  const [playgroundModel, setPlaygroundModel] = useState<string | undefined>()
+  const [revocationPrefill, setRevocationPrefill] = useState<string | undefined>()
   const page = pageCopy[view]
+  const groupNames = useMemo(() => getReleaseGroups(status).map((group) => group.releaseGroup), [status])
   const counts = useMemo(() => Object.fromEntries(
     (Object.keys(resourceKindLabels) as ResourceKind[]).map((kind) => [
       kind,
@@ -220,21 +229,45 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
     ]),
   ) as Record<ResourceKind, number>, [resources, builtinPlugins.length])
 
-  function syncHash(next: { view: WorkspaceView; namespace?: string; name?: string }) {
+  function syncHash(next: HashRoute) {
     if (typeof window === 'undefined') return
-    const encoded = formatHashRoute(next)
+    const encoded = formatCanonicalHashRoute(next)
     if (window.location.hash !== encoded) {
       window.history.replaceState(null, '', encoded)
     }
   }
 
-  function openView(next: WorkspaceView) {
+  function openView(next: WorkspaceView, nextLogsFilter?: LogsHashFilter) {
     setView(next)
     setBanner(null)
-    syncHash({ view: next })
+    const filter: LogsHashFilter | undefined = next === 'logs'
+      ? { ...(namespace ? { namespace } : {}), ...nextLogsFilter }
+      : undefined
+    if (next === 'logs') setLogsFilter(filter && Object.keys(filter).length ? filter : undefined)
+    else setLogsFilter(undefined)
+    syncHash({
+      view: next,
+      namespace: next === 'logs' ? undefined : (namespace || undefined),
+      logsFilter: filter,
+    })
     if (isResourceView(next) && inspection && inspection.resource.kind !== next) {
       inspectionId.current++
       setInspection(undefined)
+    }
+  }
+
+  /** Shared namespace context, mirrored into the hash between Overview and Logs. */
+  function updateNamespace(value: string) {
+    const next = value.trim()
+    setNamespace(next)
+    if (view === 'logs') {
+      const filter: LogsHashFilter = { ...logsFilter, ...(next ? { namespace: next } : {}) }
+      if (!next) delete filter.namespace
+      const cleaned = Object.keys(filter).length ? filter : undefined
+      setLogsFilter(cleaned)
+      syncHash({ view, logsFilter: cleaned })
+    } else {
+      syncHash({ view, namespace: next || undefined })
     }
   }
 
@@ -287,6 +320,32 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
     }
     setUnpublishedEdits(true)
     setBanner(`${resourceKindLabels[kind]} ${namespace}/${name} saved as a draft. It is not live until you publish.`)
+    await refreshAfterWrite()
+  }
+
+  /** Batch model sync: PUT with If-Match on existing revisions, drafts until Publish. */
+  async function syncModels(drafts: ModelSyncDraft[]) {
+    const listedRoutes = resources.filter((item) => item.kind === 'route')
+    for (const draft of drafts) {
+      let spec = draft.spec
+      let ifMatch = draft.ifMatch
+      const listed = listedRoutes.find((item) =>
+        item.meta.namespace === draft.namespace && item.meta.name === draft.routeKey)
+      try {
+        const existing = await client.getRoute(draft.namespace, draft.entryId, draft.routeKey)
+        ifMatch = existing.meta.revision
+        spec = { ...existing.spec, model: draft.spec.model, targets: draft.spec.targets }
+      } catch (err) {
+        // A 404 is a create (PUT without If-Match); other failures need a listed revision.
+        if (!(err instanceof AdminAPIError) || err.status !== 404) {
+          if (!listed) throw err
+        }
+        ifMatch ??= listed?.meta.revision
+      }
+      await client.putRoute(draft.namespace, draft.entryId, draft.routeKey, spec, ifMatch)
+    }
+    setUnpublishedEdits(true)
+    setBanner(`Wrote ${drafts.length} route draft(s) from upstream model sync. They are not live until you publish.`)
     await refreshAfterWrite()
   }
 
@@ -356,6 +415,8 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
     function onHashChange() {
       const parsed = parseHashRoute(window.location.hash)
       setView(parsed.view)
+      setLogsFilter(parsed.logsFilter)
+      setNamespace(parsed.logsFilter?.namespace ?? (parsed.name ? '' : parsed.namespace ?? ''))
       if (isInspectableResourceView(parsed.view) && parsed.namespace && parsed.name) {
         const match = resources.find((item) => (
           item.kind === parsed.view &&
@@ -399,12 +460,21 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
     inspectionId.current++
     setInspection(undefined)
     if (typeof window !== 'undefined') {
-      const encoded = formatHashRoute({ view })
+      const encoded = formatHashRoute({
+        view,
+        namespace: view === 'logs' ? undefined : (namespace || undefined),
+        logsFilter: view === 'logs' ? logsFilter : undefined,
+      })
       if (window.location.hash !== encoded) {
         window.history.replaceState(null, '', encoded)
       }
     }
-  }, [view])
+  }, [view, logsFilter, namespace])
+
+  function requestDelete(resource: ListedResource) {
+    setDeleteError(null)
+    setDeleteTarget(resource)
+  }
 
   async function confirmDelete() {
     if (!deleteTarget || deleting) return
@@ -453,6 +523,60 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
   const knownModels = Array.from(
     new Set(snapshot.routes.map((route) => route.spec?.model).filter((model): model is string => Boolean(model))),
   ).sort()
+  const playgroundRoutes = useMemo<PlaygroundModelRoute[]>(() => snapshot.routes
+    .filter((route) => Boolean(route.spec?.model))
+    .map((route) => ({ model: route.spec.model as string, operationId: route.spec?.operationId })),
+  [snapshot.routes])
+  const deleteReferences = useMemo(() => deleteTarget
+    ? findResourceReferences(deleteTarget, { resources, pools: snapshot.pools, routes: snapshot.routes })
+    : [], [deleteTarget, resources, snapshot.pools, snapshot.routes])
+  const revocationVersionOptions = useMemo(() => {
+    const options = new Set<string>()
+    for (const credential of snapshot.credentials) {
+      for (const version of credential.versions ?? []) {
+        options.add(`${credential.meta.namespace}/${credential.meta.name}@${version.version}`)
+      }
+    }
+    for (const plugin of snapshot.plugins) {
+      options.add(`${plugin.meta.namespace}/${plugin.meta.name}@${plugin.spec?.version ?? ''}`)
+    }
+    return [...options].sort()
+  }, [snapshot.credentials, snapshot.plugins])
+  const dataBaseUrl = defaultDataBaseUrl()
+  const releasesView = view === 'publish' || view === 'releases'
+  const releaseTab: PublishTab = view === 'releases' ? 'history' : 'publish'
+  const childRoutes: EntryRouteSummary[] = detail?.kind === 'entry'
+    ? snapshot.routes
+      .filter((route) => route.meta.namespace === detail.value.meta.namespace && route.entryId === detail.value.meta.name)
+      .map((route) => ({
+        namespace: route.meta.namespace,
+        name: route.meta.name,
+        entryId: route.entryId,
+        model: route.spec?.model,
+        revision: route.meta.revision,
+      }))
+    : []
+
+  function addRouteForEntry(entryId: string) {
+    openView('route')
+    setBanner(`Create a route under entry ${entryId} on the Model routes page; the draft is not live until published.`)
+  }
+
+  function editEntryRoute(route: EntryRouteSummary) {
+    const match = resources.find((item) =>
+      item.kind === 'route' && item.meta.namespace === route.namespace && item.meta.name === route.name)
+    if (match) void selectResource(match)
+  }
+
+  function mountViewForPlugin(plugin: BuiltinPluginInfo): WorkspaceView {
+    switch ((plugin.category ?? '').toLowerCase()) {
+      case 'l1': return 'route'
+      case 'l2':
+      case 'metrics_collector': return 'pool'
+      case 'upstream_executor': return 'plugin'
+      default: return 'entry'
+    }
+  }
 
   async function saveCallerKey(
     namespace: string,
@@ -472,20 +596,61 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
   }
 
   return (
-    <div className="min-h-dvh lg:grid lg:grid-cols-[16.5rem_minmax(0,1fr)]">
+    <div className={`min-h-dvh lg:grid ${navCollapsed ? 'lg:grid-cols-[4.5rem_minmax(0,1fr)]' : 'lg:grid-cols-[16.5rem_minmax(0,1fr)]'}`}>
       <SideNav
         view={view}
         counts={counts}
+        catalogCount={builtinPlugins.length}
         callerKeyCount={snapshot.callerKeys.length}
         unpublished={unpublishedEdits}
         demo={demo}
+        collapsed={navCollapsed}
+        onToggleCollapsed={() => setNavCollapsed((current) => !current)}
         onOpen={openView}
         onSignOut={onSignOut}
       />
       <div className="min-w-0">
       <header className="border-b border-slate-200 bg-white px-4 py-5 sm:px-7">
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-950">{page.title}</h1>
-        <p className="muted mt-1 max-w-3xl">{page.description}</p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 max-w-3xl">
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-950">{t(page.title)}</h1>
+            <p className="muted mt-1">{t(page.description)}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2" data-testid="page-header-actions">
+            {view === 'overview' ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-testid="header-quick-setup-wizard"
+                onClick={() => setPolicyWizard(true)}
+              >
+                <WandSparkles size={16} aria-hidden="true" /> {t('action.quickSetupWizard')}
+              </button>
+            ) : null}
+            {releasesView ? (
+              <div className="flex flex-wrap gap-4" aria-label="Releases header tabs">
+                <button
+                  type="button"
+                  className={`-mb-px border-b-2 px-1 pb-2 text-sm font-semibold ${view === 'publish' ? 'border-accent text-accent' : 'border-transparent text-slate-500'}`}
+                  data-testid="header-tab-publish"
+                  aria-pressed={view === 'publish'}
+                  onClick={() => openView('publish')}
+                >
+                  {t('action.draftsPublish')}
+                </button>
+                <button
+                  type="button"
+                  className={`-mb-px border-b-2 px-1 pb-2 text-sm font-semibold ${view === 'releases' ? 'border-accent text-accent' : 'border-transparent text-slate-500'}`}
+                  data-testid="header-tab-history"
+                  aria-pressed={view === 'releases'}
+                  onClick={() => openView('releases')}
+                >
+                  {t('action.historyRollback')}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
       </header>
 
       <main className="mx-auto max-w-[1100px] space-y-5 px-4 py-6 sm:px-7">
@@ -493,6 +658,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
 
         {view === 'caller-keys' ? (
           <CallerKeysPanel
+            client={client}
             callerKeys={snapshot.callerKeys}
             namespaces={namespaces}
             entriesByNamespace={entriesByNamespace}
@@ -504,12 +670,68 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
           />
         ) : null}
 
-        {view === 'overview' || isResourceView(view) ? (
+        {view === 'overview' ? (
+          <OverviewPage
+            client={client}
+            resources={resources}
+            status={status}
+            onOpenView={openView}
+            onWizard={() => setPolicyWizard(true)}
+            namespace={namespace}
+            onNamespaceChange={updateNamespace}
+          />
+        ) : null}
+
+        {view === 'logs' ? (
+          <LogsPage
+            client={client}
+            namespace={namespace}
+            initialFilter={logsFilter}
+            onNamespaceChange={updateNamespace}
+          />
+        ) : null}
+
+        {view === 'models' ? (
+          <ModelsHubPage
+            entries={snapshot.entries}
+            routes={snapshot.routes}
+            status={status}
+            dataBaseUrl={dataBaseUrl}
+            initialModel={playgroundModel}
+            onOpenPlayground={(model) => { setPlaygroundModel(model); openView('explain') }}
+          />
+        ) : null}
+
+        {view === 'plugins' ? (
+          <PluginCenterPage
+            plugins={builtinPlugins}
+            registeredCount={resources.filter((resource) => resource.kind === 'plugin').length}
+            onOpenView={openView}
+            onMountView={mountViewForPlugin}
+          />
+        ) : null}
+
+        {view === 'revocations' ? (
+          <RevocationsPage
+            client={client}
+            status={status}
+            versionOptions={revocationVersionOptions}
+            initialVersionId={revocationPrefill}
+            onCreateFromCredential={(versionId) => setRevocationPrefill(versionId)}
+          />
+        ) : null}
+
+        {isResourceView(view) ? (
           <ResourceWorkspace
             view={view}
             resources={resources}
             builtinPlugins={builtinPlugins}
             status={status}
+            client={client}
+            pools={snapshot.pools}
+            routes={snapshot.routes}
+            onProbeUpstream={(ns, request) => client.probeUpstream(ns, request)}
+            onSyncModels={syncModels}
             selectedKey={inspectingThisView && inspection ? resourceKey(inspection.resource) : undefined}
             selectedResource={inspectingThisView ? inspection?.resource : undefined}
             refreshing={refreshing}
@@ -517,7 +739,8 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
             onCreate={createResource}
             onSelect={(resource) => void selectResource(resource)}
             onCloseInspector={closeInspector}
-            onDeleteRequest={(resource) => { setDeleteError(null); setDeleteTarget(resource) }}
+            onDeleteRequest={requestDelete}
+            onDeleteRequestWithReferences={(resource) => requestDelete(resource)}
             onOpenView={openView}
             loading={Boolean(inspectingThisView && !detail && !inspection?.error)}
             error={inspectingThisView ? inspection?.error : undefined}
@@ -526,7 +749,12 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
               <EntryForm
                 key={`${detail.value.meta.namespace}/${detail.value.meta.name}`}
                 entry={detail.value}
+                builtinPlugins={builtinPlugins}
                 groups={getReleaseGroups(status).map((group) => group.releaseGroup)}
+                routes={childRoutes}
+                onAddRoute={addRouteForEntry}
+                onEditRoute={editEntryRoute}
+                onOpenView={openView}
                 onSave={(spec, revision) => saveEntry(detail.value, spec, revision)}
               />
             ) : null}
@@ -535,7 +763,9 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
                 key={`${detail.value.meta.namespace}/${detail.value.meta.name}`}
                 pool={detail.value}
                 credentials={namesInNamespace(resources, 'credential', detail.value.meta.namespace)}
+                builtinPlugins={builtinPlugins}
                 onSave={(spec, revision) => savePool(detail.value, spec, revision)}
+                onProbeUpstream={(poolName) => client.probeUpstream(detail.value.meta.namespace, { poolName })}
               />
             ) : null}
             {detail?.kind === 'route' ? (
@@ -543,6 +773,11 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
                 key={`${detail.value.meta.namespace}/${detail.value.entryId}/${detail.value.meta.name}`}
                 route={detail.value}
                 pools={namesInNamespace(resources, 'pool', detail.value.meta.namespace)}
+                entries={namesInNamespace(resources, 'entry', detail.value.meta.namespace)}
+                builtinPlugins={builtinPlugins}
+                onEntryChange={(entryId) => setBanner(
+                  `Routes are owned by an entry path. To move this route under ${entryId}, create the route there and delete the old draft.`,
+                )}
                 onSave={(spec, revision) => saveRoute(detail.value, spec, revision)}
               />
             ) : null}
@@ -565,13 +800,24 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
           </ResourceWorkspace>
         ) : null}
 
-        {view === 'publish' ? (
+        {releasesView ? (
           <PublishPanel
             status={status}
             release={release}
+            client={client}
+            activeTab={releaseTab}
+            onTabChange={(tab) => openView(tab === 'history' ? 'releases' : 'publish')}
+            historyTab={
+              <ReleasesHistoryPage
+                client={client}
+                status={status}
+                currentSelections={(releaseGroup) => releaseSelections(snapshot, releaseGroup)}
+              />
+            }
             buildSelections={(releaseGroup) => releaseSelections(snapshot, releaseGroup)}
             onPreview={(input) => client.previewRelease(input)}
             unpublishedEdits={unpublishedEdits}
+            onOpenView={(next) => openView(next)}
             onPublish={async (input) => {
               const created = await client.createRelease(input)
               setRelease(created)
@@ -592,11 +838,30 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
           <ExplainPanel
             entries={snapshot.entries.map((entry) => ({ namespace: entry.meta.namespace, name: entry.meta.name }))}
             models={snapshot.routes.map((route) => route.spec?.model).filter((model): model is string => Boolean(model))}
+            modelRoutes={playgroundRoutes}
+            initialModel={playgroundModel}
+            dataBaseUrl={dataBaseUrl}
             onExplain={(input) => client.explain(input)}
           />
         ) : null}
       </main>
       </div>
+
+      {policyWizard ? (
+        <QuickSetupWizard
+          resources={resources}
+          groups={groupNames}
+          builtinPlugins={builtinPlugins}
+          client={client}
+          onClose={() => setPolicyWizard(false)}
+          onGoPublish={() => openView('publish')}
+          onCreate={async (resource) => {
+            await createResource(resource)
+          }}
+          onUnpublished={() => setUnpublishedEdits(true)}
+          onRefreshInventory={refreshResources}
+        />
+      ) : null}
 
       <DeleteConfirm
         open={Boolean(deleteTarget)}
@@ -604,6 +869,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
         source={deleteTarget?.meta.source}
         busy={deleting}
         error={deleteError}
+        references={deleteReferences}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void confirmDelete()}
       />

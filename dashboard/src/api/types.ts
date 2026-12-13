@@ -143,6 +143,11 @@ export interface BuiltinPluginInfo {
   publishable?: boolean
   state?: string
   note?: string
+  displayName?: string
+  description?: string
+  configSchema?: Record<string, unknown>
+  implementationId?: string
+  carrierProtocol?: string
 }
 
 export interface CredentialWrite {
@@ -255,6 +260,13 @@ export type ReleaseState =
   | 'Superseded'
   | string
 
+/** Read-only projection of a coordinator release status event. */
+export interface ReleaseStatusEvent {
+  status: string
+  at: string
+  reason?: string
+}
+
 export interface Release {
   id: string
   requestId: string
@@ -265,6 +277,10 @@ export interface Release {
   state: ReleaseState
   issues?: Issue[]
   members?: ReleaseMemberStatus[]
+  /** Optional detail fields returned by GET /admin/v1/releases/{id}; plan bytes are never returned. */
+  committedAt?: string
+  history?: ReleaseStatusEvent[]
+  selections?: ResourceSelection[]
 }
 
 export interface ReleaseGroupStatus {
@@ -328,4 +344,209 @@ export interface ListedResource {
   /** Display identity when the Admin meta.name omits a version. */
   displayName?: string
   summary: string
+}
+
+export interface TelemetryStatus {
+  enabled: boolean
+  driver?: string
+  reason?: string
+}
+
+export interface TelemetryOverviewSummary {
+  totalRequests?: number
+  successRequests?: number
+  error4xx?: number
+  error5xx?: number
+  inputTokens?: number
+  outputTokens?: number
+  totalTokens?: number
+  reportedUsageCount?: number
+  missingUsageCount?: number
+  avgLatencyMs?: number
+  avgTtftMs?: number
+}
+
+/** Percentiles are only reported for windows of 24h or less (sample of recent logs). */
+export interface TelemetryLatency {
+  sampleSize?: number
+  p50LatencyMs?: number
+  p95LatencyMs?: number
+  p50TtftMs?: number
+  p95TtftMs?: number
+  exact?: boolean
+}
+
+/** One automatic time bucket; ts is unix ms or an RFC3339 timestamp. */
+export interface TelemetryTimeseriesPoint {
+  ts: number | string
+  requests?: number
+  errors?: number
+  inputTokens?: number
+  outputTokens?: number
+  avgLatencyMs?: number
+  avgTtftMs?: number
+}
+
+/** Top-10 ranking row. `key` is the Admin contract field; aliases keep fixtures compatible. */
+export interface TelemetryTopEntry {
+  key?: string
+  name?: string
+  routeKey?: string
+  subject?: string
+  poolId?: string
+  requests?: number
+  errors?: number
+  totalTokens?: number
+  avgLatencyMs?: number
+}
+
+export interface TelemetryOverview {
+  summary: TelemetryOverviewSummary
+  /** Omitted for windows longer than 24h; only mean values are meaningful there. */
+  latency?: TelemetryLatency
+  timeseries?: TelemetryTimeseriesPoint[]
+  topModels?: TelemetryTopEntry[]
+  topSubjects?: TelemetryTopEntry[]
+  topPools?: TelemetryTopEntry[]
+}
+
+/** One bounded failed attempt; derived from the compact attemptFailures JSON array. */
+export interface TelemetryAttemptFailure {
+  poolId?: string
+  failureKind?: string
+}
+
+/** Host-side bounded failure count and classifications attached to a log row. */
+export interface TelemetryAttemptsSummary {
+  /** Admin contract field (failureCount). */
+  failureCount?: number
+  failureKinds?: string[]
+  /** Legacy/demo aliases kept for adapters that predate the Admin contract. */
+  attempts?: number
+  failedAttempts?: number
+  failures?: TelemetryAttemptFailure[]
+}
+
+export interface TelemetryRequestLog {
+  id: number
+  tsUnixMs: number
+  requestId: string
+  releaseGroup?: string
+  instanceId?: string
+  namespace?: string
+  entryId?: string
+  listener?: string
+  routeKey?: string
+  operationId?: string
+  poolId?: string
+  endpointId?: string
+  subject?: string
+  statusCode?: number
+  result?: string
+  failureKind?: string
+  attempts?: number
+  /** Compact bounded JSON array of { poolId, failureKind }; never raw errors or URLs. */
+  attemptFailures?: string
+  attemptsSummary?: TelemetryAttemptsSummary
+  stream?: boolean
+  durationMs?: number
+  ttftMs?: number
+  /** reported / partial / missing / not_applicable; NULL tokens stay distinct from 0. */
+  usageAvailability?: string
+  usageSemantics?: string
+  inputTokens?: number | null
+  outputTokens?: number | null
+  totalTokens?: number | null
+}
+
+export interface TelemetryLogPage {
+  items: TelemetryRequestLog[]
+  nextCursor?: number
+}
+
+export interface TelemetryCallerKeyStat {
+  subject: string
+  requests?: number
+  errors?: number
+  totalTokens?: number
+  lastSeenAt?: string
+}
+
+export interface TelemetryCallerKeyStats {
+  window: string
+  items: TelemetryCallerKeyStat[]
+}
+
+export interface ReleaseHistoryItem {
+  id: string
+  requestId?: string
+  releaseGroup: string
+  baseRevision: string
+  candidateRevision: string
+  planDigest: string
+  state: string
+  committedAt?: string
+  selections?: ResourceSelection[]
+}
+
+export interface ReleaseHistoryList {
+  releaseGroup: string
+  items: ReleaseHistoryItem[]
+  nextCursor?: string
+}
+
+export interface RevocationRecord {
+  versionId: string
+  kind: string
+  cancelInFlight?: boolean
+  watermark: number
+  revokedAt: string
+  /** Optional audit fields added in v1; older backends omit them. */
+  createdAt?: string
+  createdBy?: string
+  reason?: string
+}
+
+export interface RevocationList {
+  releaseGroup: string
+  watermark: number
+  records: RevocationRecord[]
+}
+
+export interface RevocationRequest {
+  requestId: string
+  releaseGroup: string
+  kind: 'credential' | 'plugin' | string
+  versionId: string
+  cancelInFlight?: boolean
+  /** Optional bounded reason; createdBy is derived from the authorized token subject. */
+  reason?: string
+}
+
+export interface Revocation {
+  id: string
+  watermark: string
+}
+
+export interface ProbeUpstreamRequest {
+  poolName?: string
+  kind?: 'external' | 'self_hosted' | string
+  endpoint?: string
+  credentialRef?: string
+  upstreamAuth?: string
+  probePath?: string
+  timeoutMs?: number
+  authHeader?: string
+}
+
+export interface ProbeUpstreamResponse {
+  ok: boolean
+  probeOrigin: string
+  statusCode?: number
+  latencyMs?: number
+  models?: string[]
+  modelCount?: number
+  truncated?: boolean
+  errorCode?: string
+  message?: string
 }

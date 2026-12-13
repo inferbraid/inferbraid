@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Check, Copy, KeySquare, Pencil, Plus, Power, RefreshCw, RotateCcw, Search, Trash2, X,
 } from 'lucide-react'
-import type { CallerKey, CallerKeyWrite, CallerKeyWriteResponse } from '../api/types'
-import { AdminAPIError } from '../api/client'
+import type { CallerKey, CallerKeyWrite, CallerKeyWriteResponse, TelemetryCallerKeyStat } from '../api/types'
+import { AdminAPIError, type AdminClient } from '../api/client'
 import { DeleteConfirm } from './DeleteConfirm'
 
 export interface CallerKeysPanelProps {
@@ -20,7 +20,11 @@ export interface CallerKeysPanelProps {
     ifMatch?: string,
   ) => Promise<CallerKeyWriteResponse>
   onDelete: (namespace: string, name: string, ifMatch: string) => Promise<void>
+  /** Optional read-only telemetry client for 24h / 7d per-subject stats. */
+  client?: AdminClient
 }
+
+type StatsBySubject = Record<string, TelemetryCallerKeyStat>
 
 export function CallerKeysPanel({
   callerKeys,
@@ -31,8 +35,25 @@ export function CallerKeysPanel({
   onRefresh,
   onSave,
   onDelete,
+  client,
 }: CallerKeysPanelProps) {
   const [query, setQuery] = useState('')
+  const [statsTick, setStatsTick] = useState(0)
+  const [stats, setStats] = useState<{ day: StatsBySubject; week: StatsBySubject }>({ day: {}, week: {} })
+
+  useEffect(() => {
+    if (!client) return
+    let cancelled = false
+    const empty = { window: '24h', items: [] }
+    void (async () => {
+      const [day, week] = await Promise.all([
+        client.getTelemetryCallerKeyStats({ window: '24h' }).catch(() => empty),
+        client.getTelemetryCallerKeyStats({ window: '7d' }).catch(() => ({ ...empty, window: '7d' })),
+      ])
+      if (!cancelled) setStats({ day: bySubject(day.items), week: bySubject(week.items) })
+    })()
+    return () => { cancelled = true }
+  }, [client, statsTick])
   const [editing, setEditing] = useState<CallerKey | 'new' | null>(null)
   const [togglingKey, setTogglingKey] = useState<string | null>(null)
   const [toggleError, setToggleError] = useState<string | null>(null)
@@ -110,7 +131,7 @@ export function CallerKeysPanel({
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <h2 id="caller-keys-title">Caller API keys</h2>
             <div className="flex flex-wrap gap-2">
-              <button type="button" className="btn" disabled={refreshing} onClick={onRefresh}>
+              <button type="button" className="btn" disabled={refreshing} onClick={() => { onRefresh(); setStatsTick((value) => value + 1) }}>
                 <RefreshCw size={15} className={refreshing ? 'motion-safe:animate-spin' : undefined} aria-hidden="true" />
                 {refreshing ? 'Refreshing…' : 'Refresh'}
               </button>
@@ -138,6 +159,11 @@ export function CallerKeysPanel({
           <p className="muted mt-2 text-xs tabular-nums" aria-live="polite">
             {visible.length} of {callerKeys.length} key{callerKeys.length === 1 ? '' : 's'} shown
           </p>
+          {client ? (
+            <p className="muted mt-1 text-xs" data-testid="caller-key-stats-note">
+              Usage columns are read-only telemetry rollups keyed by subject (24h / 7d); they never read or change the authoritative caller-keys configuration. Missing or unauthorized data shows -.
+            </p>
+          ) : null}
         </div>
 
         {visible.length ? (
@@ -146,6 +172,7 @@ export function CallerKeysPanel({
               <tr>
                 <th scope="col">Key / Identity</th>
                 <th scope="col">Scope</th>
+                {client ? <th scope="col">Usage (read-only)</th> : null}
                 <th scope="col" className="w-28">Status</th>
                 <th scope="col" className="w-36 text-right"><span className="sr-only">Actions</span></th>
               </tr>
@@ -197,6 +224,11 @@ export function CallerKeysPanel({
                         <p className="muted mt-1 text-xs">Expires {item.spec.expiresAt}</p>
                       ) : null}
                     </td>
+                    {client ? (
+                      <td className="text-xs" data-testid={`caller-key-stats-${item.meta.name}`}>
+                        <StatsCells day={stats.day[item.spec.subject]} week={stats.week[item.spec.subject]} />
+                      </td>
+                    ) : null}
                     <td>
                       {!item.spec.enabled ? (
                         <span className="badge badge-neutral" data-testid={`caller-key-status-${item.meta.name}`}>Disabled</span>
@@ -609,6 +641,31 @@ function CallerKeyDialog({
         </form>
       </div>
     </dialog>
+  )
+}
+
+function bySubject(items?: TelemetryCallerKeyStat[]): StatsBySubject {
+  const map: StatsBySubject = {}
+  for (const item of items ?? []) {
+    if (item?.subject) map[item.subject] = item
+  }
+  return map
+}
+
+function StatsCells({ day, week }: { day?: TelemetryCallerKeyStat; week?: TelemetryCallerKeyStat }) {
+  const num = (value?: number) => typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString() : '-'
+  const lastSeen = [week?.lastSeenAt, day?.lastSeenAt].find((value) => Boolean(value))
+  let formatted = '-'
+  if (lastSeen) {
+    const parsed = Date.parse(lastSeen)
+    formatted = Number.isFinite(parsed) ? new Date(parsed).toLocaleString() : lastSeen
+  }
+  return (
+    <div className="stack gap-0.5 tabular-nums">
+      <p>24h: <strong>{num(day?.requests)}</strong> req · <strong>{num(day?.totalTokens)}</strong> tokens</p>
+      <p>7d: <strong>{num(week?.requests)}</strong> req · <strong>{num(week?.totalTokens)}</strong> tokens</p>
+      <p className="muted">Last active: {formatted}</p>
+    </div>
   )
 }
 

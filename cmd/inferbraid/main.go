@@ -82,6 +82,11 @@ func runServe(args []string) error {
 	metricsAddr := fs.String("metrics-addr", "", "optional protected metrics listen address")
 	upstream := fs.String("upstream", "", "optional demo upstream base URL (e.g. http://127.0.0.1:18081)")
 	allowLoopback := fs.Bool("allow-loopback", false, "allow configured loopback backends (local development only)")
+	enableTelemetry := fs.Bool("enable-telemetry", false, "enable host-managed built-in request telemetry persistence")
+	telemetryStoreDriver := fs.String("telemetry-store-driver", "", "telemetry store driver (sqlite, postgres; defaults to the main store driver)")
+	telemetryDSN := fs.String("telemetry-dsn", "", "optional dedicated telemetry store DSN")
+	telemetryRetentionDays := fs.Int("telemetry-retention-days", 7, "retention window for request telemetry logs")
+	telemetryMaxLogs := fs.Int64("telemetry-max-logs", 200000, "maximum retained telemetry request log rows")
 	var limits runtimeLimits
 	addRuntimeLimitFlags(fs, &limits)
 	if err := fs.Parse(args); err != nil {
@@ -98,34 +103,39 @@ func runServe(args []string) error {
 	fmt.Fprintf(os.Stderr, "inferbraid %s mode=%s service=%s releaseGroup=%s data=%s admin=%s control=%s\n",
 		version.String(), *mode, *serviceID, *releaseGroup, *listen, *adminListen, *controlListen)
 	return app.Serve(ctx, app.ServeOptions{
-		Mode:                *mode,
-		ServiceID:           *serviceID,
-		StoreDSN:            *storeDSN,
-		Listen:              *listen,
-		AdminListen:         *adminListen,
-		AllowInsecureAdmin:  *allowInsecureAdmin,
-		ControlListen:       *controlListen,
-		ControlURL:          *controlURL,
-		ReleaseGroup:        *releaseGroup,
-		TLSCertFile:         *tlsCert,
-		TLSKeyFile:          *tlsKey,
-		TLSCAFile:           *tlsCA,
-		WrappingKeyFile:     *wrappingKey,
-		AdminToken:          *adminToken,
-		Production:          *production,
-		AdminTokenFile:      *adminTokenFile,
-		OperatorTokenFile:   *operatorTokenFile,
-		PluginCatalogFile:   *pluginCatalogFile,
-		DashboardDir:        *dashboardDir,
-		DisableDashboard:    *disableDashboard,
-		MetricsAddr:         *metricsAddr,
-		Upstream:            *upstream,
-		AllowLoopback:       *allowLoopback,
-		ConnectTimeout:      limits.connectTimeout,
-		FirstContentTimeout: limits.firstContentTimeout,
-		StreamIdleTimeout:   limits.streamIdleTimeout,
-		RequestTimeout:      limits.requestTimeout,
-		MaxConcurrent:       limits.maxConcurrent,
+		Mode:                   *mode,
+		ServiceID:              *serviceID,
+		StoreDSN:               *storeDSN,
+		Listen:                 *listen,
+		AdminListen:            *adminListen,
+		AllowInsecureAdmin:     *allowInsecureAdmin,
+		ControlListen:          *controlListen,
+		ControlURL:             *controlURL,
+		ReleaseGroup:           *releaseGroup,
+		TLSCertFile:            *tlsCert,
+		TLSKeyFile:             *tlsKey,
+		TLSCAFile:              *tlsCA,
+		WrappingKeyFile:        *wrappingKey,
+		AdminToken:             *adminToken,
+		Production:             *production,
+		AdminTokenFile:         *adminTokenFile,
+		OperatorTokenFile:      *operatorTokenFile,
+		PluginCatalogFile:      *pluginCatalogFile,
+		DashboardDir:           *dashboardDir,
+		DisableDashboard:       *disableDashboard,
+		MetricsAddr:            *metricsAddr,
+		Upstream:               *upstream,
+		AllowLoopback:          *allowLoopback,
+		EnableTelemetry:        *enableTelemetry,
+		TelemetryStoreDriver:   *telemetryStoreDriver,
+		TelemetryDSN:           *telemetryDSN,
+		TelemetryRetentionDays: *telemetryRetentionDays,
+		TelemetryMaxLogs:       *telemetryMaxLogs,
+		ConnectTimeout:         limits.connectTimeout,
+		FirstContentTimeout:    limits.firstContentTimeout,
+		StreamIdleTimeout:      limits.streamIdleTimeout,
+		RequestTimeout:         limits.requestTimeout,
+		MaxConcurrent:          limits.maxConcurrent,
 	})
 }
 

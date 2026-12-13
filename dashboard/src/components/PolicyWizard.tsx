@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Check, ChevronRight } from 'lucide-react'
-import type { ListedResource } from '../api/types'
+import type { BuiltinPluginInfo, ListedResource } from '../api/types'
 import { AdminAPIError } from '../api/client'
 import { builtinAuthPlugins, builtinObserverPlugins, l2Presets, namesInNamespace } from '../lib/catalog'
 import type { StagePipeline } from '../api/types'
 import { readResourceDraft, type NewResource } from '../lib/createResource'
+import { authPlugins, mountActive, observerPlugins } from '../lib/pluginSchema'
 import { CallerAuthCreateFields } from './CallerAuthFields'
+import { isHostManagedMount } from './common/hostManaged'
 import { L2StageEditor } from './L2StageEditor'
 import { NameSelect } from './NameSelect'
 
@@ -22,12 +24,13 @@ type StepId = (typeof steps)[number]['id']
 interface PolicyWizardProps {
   resources: ListedResource[]
   groups: string[]
+  builtinPlugins?: BuiltinPluginInfo[]
   onCreate: (resource: NewResource) => Promise<void>
   onGoPublish: () => void
   onClose: () => void
 }
 
-export function PolicyWizard({ resources, groups, onCreate, onGoPublish, onClose }: PolicyWizardProps) {
+export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGoPublish, onClose }: PolicyWizardProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [stepIndex, setStepIndex] = useState(0)
   const [namespace, setNamespace] = useState('default')
@@ -196,7 +199,7 @@ export function PolicyWizard({ resources, groups, onCreate, onGoPublish, onClose
                   </label>
                   {poolKind === 'self_hosted' ? (
                     <div className="sm:col-span-2">
-                      <L2StageEditor pipeline={l2Pipeline} onChange={setL2Pipeline} />
+                      <L2StageEditor pipeline={l2Pipeline} builtinPlugins={builtinPlugins} onChange={setL2Pipeline} />
                     </div>
                   ) : (
                     <p className="muted sm:col-span-2 text-xs rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
@@ -227,7 +230,7 @@ export function PolicyWizard({ resources, groups, onCreate, onGoPublish, onClose
                   )}
                 </>
               ) : null}
-              {step.id === 'entry' ? <WizardEntryFields groups={groups} /> : null}
+              {step.id === 'entry' ? <WizardEntryFields groups={groups} builtinPlugins={builtinPlugins} /> : null}
               {step.id === 'route' ? (
                 <>
                   <label>
@@ -272,9 +275,14 @@ export function PolicyWizard({ resources, groups, onCreate, onGoPublish, onClose
   )
 }
 
-function WizardEntryFields({ groups }: { groups: string[] }) {
+function WizardEntryFields({ groups, builtinPlugins }: { groups: string[]; builtinPlugins?: BuiltinPluginInfo[] }) {
+  const dynamicAuth = authPlugins(builtinPlugins).map(mountActive)
+  const dynamicObservers = observerPlugins(builtinPlugins).map(mountActive)
+  const authOptions = dynamicAuth.length ? dynamicAuth : [...builtinAuthPlugins]
+  const observerOptions = (dynamicObservers.length ? dynamicObservers : [...builtinObserverPlugins])
+    .filter((item) => !isHostManagedMount(item))
   const [auth, setAuth] = useState('plugin')
-  const [plugin, setPlugin] = useState<string>(builtinAuthPlugins[0])
+  const [plugin, setPlugin] = useState<string>(authOptions[0])
   const ring = groups.find((group) => group === 'local') ?? groups.find((group) => group === 'default') ?? groups[0] ?? 'default'
   return (
     <>
@@ -303,7 +311,7 @@ function WizardEntryFields({ groups }: { groups: string[] }) {
           <label className="sm:col-span-2">
             Authentication plugin
             <select name="authPlugin" value={plugin} onChange={(event) => setPlugin(event.target.value)}>
-              {builtinAuthPlugins.map((item) => <option key={item} value={item}>{item}</option>)}
+              {authOptions.map((item) => <option key={item} value={item}>{item}</option>)}
             </select>
           </label>
           <CallerAuthCreateFields plugin={plugin} />
@@ -312,7 +320,7 @@ function WizardEntryFields({ groups }: { groups: string[] }) {
       <fieldset className="choice-card sm:col-span-2">
         <legend>Observers</legend>
         <div className="stack gap-2">
-          {builtinObserverPlugins.map((item) => (
+          {observerOptions.map((item) => (
             <label key={item} className="choice">
               <input type="checkbox" name="observer" value={item} defaultChecked={item === 'access-log@builtin'} />
               <span><code>{item}</code></span>

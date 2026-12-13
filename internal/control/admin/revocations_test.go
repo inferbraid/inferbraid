@@ -148,3 +148,89 @@ func listRevocationAudits(t *testing.T, st store.Store) []store.Object {
 	}
 	return objects
 }
+
+func getRevocations(t *testing.T, server *admin.Server, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/admin/v1/revocations?releaseGroup=group-a", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	res := httptest.NewRecorder()
+	server.Handler().ServeHTTP(res, req)
+	return res
+}
+
+func TestListRevocationsReturnsSnapshotAndFiltersNamespaces(t *testing.T) {
+	t.Parallel()
+	st := openStore(t)
+	authority := controlrev.NewAuthority(st)
+	server := admin.New(st, nil)
+	server.Revocations = authority
+	server.Tokens = map[string]admin.TokenGrant{
+		"reader": {
+			Subject:       "reader",
+			Permissions:   map[string]bool{adminv1.PermissionRevocationRead: true},
+			ReleaseGroups: map[string]bool{"group-a": true},
+		},
+		"default-only": {
+			Subject:     "default-only",
+			Permissions: map[string]bool{adminv1.PermissionRevocationRead: true},
+			Namespaces:  map[string]bool{"default": true},
+		},
+		"creator-only": {
+			Subject:     "creator-only",
+			Permissions: map[string]bool{adminv1.PermissionRevocationCreate: true},
+		},
+	}
+	for _, record := range []struct{ requestID, versionID string }{
+		{"revoke-default", "default/upstream@v1"},
+		{"revoke-other", "team-b/secret@v2"},
+	} {
+		if _, err := authority.RevokeWithActor(t.Context(), controlrev.Request{
+			RequestID: record.requestID, ReleaseGroup: "group-a",
+			Kind: controlrev.KindCredential, VersionID: record.versionID,
+		}, "fixture-actor"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := getRevocations(t, server, "reader")
+	if res.Code != http.StatusOK {
+		t.Fatalf("list status = %d body=%s", res.Code, res.Body.String())
+	}
+	var list adminv1.RevocationList
+	if err := json.Unmarshal(res.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if list.ReleaseGroup != "group-a" || list.Watermark != 2 || len(list.Records) != 2 {
+		t.Fatalf("snapshot = %+v", list)
+	}
+	versions := map[string]adminv1.RevocationRecord{}
+	for _, record := range list.Records {
+		versions[record.VersionID] = record
+		if record.Kind != "credential" || record.Watermark == 0 || record.RevokedAt == "" {
+			t.Errorf("incomplete record = %+v", record)
+		}
+	}
+	if _, ok := versions["default/upstream@v1"]; !ok {
+		t.Fatalf("default namespace record missing: %+v", list.Records)
+	}
+	if _, ok := versions["team-b/secret@v2"]; !ok {
+		t.Fatalf("other namespace record missing: %+v", list.Records)
+	}
+
+	scoped := getRevocations(t, server, "default-only")
+	if scoped.Code != http.StatusOK {
+		t.Fatalf("scoped list status = %d body=%s", scoped.Code, scoped.Body.String())
+	}
+	var scopedList adminv1.RevocationList
+	if err := json.Unmarshal(scoped.Body.Bytes(), &scopedList); err != nil {
+		t.Fatal(err)
+	}
+	if scopedList.Watermark != 2 || len(scopedList.Records) != 1 ||
+		scopedList.Records[0].VersionID != "default/upstream@v1" {
+		t.Fatalf("namespace-scoped token saw foreign records: %+v", scopedList)
+	}
+	if got := getRevocations(t, server, "creator-only"); got.Code != http.StatusForbidden {
+		t.Fatalf("creator-only token status = %d body=%s", got.Code, got.Body.String())
+	}
+}

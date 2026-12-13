@@ -1,0 +1,239 @@
+import { useMemo, useState } from 'react'
+import type { Entry, ModelRoute, ResourceSelection, Status } from '../../api/types'
+import { getReleaseGroups } from '../../lib/release'
+import { defaultDataBaseUrl } from '../../lib/dataPlane'
+import { QuickConnectDrawer } from './QuickConnectDrawer'
+
+export interface ModelRow {
+  namespace: string
+  model: string
+  routeKey: string
+  routeName: string
+  entryId: string
+  entryHost?: string
+  releaseGroup?: string
+  pools: Array<{ pool: string; weight: number }>
+  operationId: string
+  l1Summary: string[]
+  revision: string
+  published: boolean
+}
+
+export interface ModelGroup {
+  key: string
+  namespace: string
+  entryId: string
+  entryHost?: string
+  rows: ModelRow[]
+}
+
+export interface ModelsHubPageProps {
+  entries: Entry[]
+  routes: ModelRoute[]
+  onOpenPlayground?: (model: string) => void
+  /** Release group status; used to derive published vs draft when no live plan projection is available. */
+  status?: Status | null
+  /** Optional converged plan projection (e.g. preview diff selected declarations). */
+  liveSelections?: ResourceSelection[] | null
+  /** Override of the current data-plane base URL for generated snippets. */
+  dataBaseUrl?: string
+  /** Open the Quick Connect drawer for this model on mount. */
+  initialModel?: string
+}
+
+const L1_STAGES = ['match', 'filter', 'select', 'admit', 'failover', 'score', 'pick', 'postSchedule'] as const
+
+export function ModelsHubPage({
+  entries,
+  routes,
+  onOpenPlayground,
+  status,
+  liveSelections,
+  dataBaseUrl,
+  initialModel,
+}: ModelsHubPageProps) {
+  const groups = useMemo(() => aggregateModelGroups(entries, routes, status, liveSelections), [entries, routes, status, liveSelections])
+  const [connectModel, setConnectModel] = useState<ModelRow | null>(() => {
+    if (!initialModel) return null
+    return groups.flatMap((group) => group.rows).find((row) => row.model === initialModel) ?? null
+  })
+  const publishedCount = groups.reduce((sum, group) => sum + group.rows.filter((row) => row.published).length, 0)
+  const draftCount = groups.reduce((sum, group) => sum + group.rows.filter((row) => !row.published).length, 0)
+
+  return (
+    <div className="stack gap-4" data-testid="models-hub">
+      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+        <span className="badge badge-ready">Published {publishedCount}</span>
+        <span className="badge badge-pending">Draft {draftCount}</span>
+        <span className="muted">
+          {liveSelections
+            ? 'Published state comes from the converged plan selection.'
+            : 'Published state is derived from the converged release group; live availability follows the converged plan.'}
+        </span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[960px] text-left text-sm">
+          <thead>
+            <tr className="border-b border-slate-200 text-xs font-semibold tracking-wide text-slate-500 uppercase">
+              <th className="py-2 pr-3">Model</th>
+              <th className="py-2 pr-3">State</th>
+              <th className="py-2 pr-3">Operation</th>
+              <th className="py-2 pr-3">Pools & weights</th>
+              <th className="py-2 pr-3">L1 policy</th>
+              <th className="py-2">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {groups.map((group) => (
+              <ModelGroupRows
+                key={group.key}
+                group={group}
+                onConnect={setConnectModel}
+                onOpenPlayground={onOpenPlayground}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {groups.length === 0 ? <p className="muted text-sm">No model routes in the snapshot yet.</p> : null}
+      <QuickConnectDrawer
+        row={connectModel}
+        dataBaseUrl={dataBaseUrl ?? defaultDataBaseUrl()}
+        onClose={() => setConnectModel(null)}
+        onOpenPlayground={onOpenPlayground}
+      />
+    </div>
+  )
+}
+
+function ModelGroupRows({
+  group,
+  onConnect,
+  onOpenPlayground,
+}: {
+  group: ModelGroup
+  onConnect: (row: ModelRow) => void
+  onOpenPlayground?: (model: string) => void
+}) {
+  return (
+    <>
+      <tr className="border-b border-slate-200 bg-slate-50" data-testid={`models-hub-group-${group.namespace}-${group.entryId}`}>
+        <td colSpan={6} className="py-2 pr-3 text-xs font-semibold text-slate-700">
+          <span className="font-mono">{group.namespace}</span> / <span className="font-mono">{group.entryId}</span>
+          {group.entryHost ? <span className="muted ml-2 font-normal">{group.entryHost}</span> : null}
+        </td>
+      </tr>
+      {group.rows.map((row) => (
+        <tr key={`${row.namespace}/${row.entryId}/${row.routeName}/${row.model}`} className="border-b border-slate-100" data-testid={`model-row-${row.model}`}>
+          <td className="py-2 pr-3 font-mono text-xs">{row.model}</td>
+          <td className="py-2 pr-3">
+            <span className={`badge ${row.published ? 'badge-ready' : 'badge-pending'}`} data-testid={`model-state-${row.model}`}>
+              {row.published ? 'Published' : 'Draft'}
+            </span>
+          </td>
+          <td className="py-2 pr-3 font-mono text-xs">{row.operationId || '—'}</td>
+          <td className="py-2 pr-3 text-xs">
+            {row.pools.length ? (
+              <div className="flex flex-wrap gap-1">
+                {row.pools.map((target) => (
+                  <span key={`${target.pool}-${target.weight}`} className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono">
+                    {target.pool} · {target.weight}{target.weight === 0 ? ' (failover)' : ''}
+                  </span>
+                ))}
+              </div>
+            ) : '—'}
+          </td>
+          <td className="py-2 pr-3 text-xs">
+            {row.l1Summary.length ? <span className="muted">{row.l1Summary.join(' · ')}</span> : <span className="muted">Default</span>}
+          </td>
+          <td className="py-2">
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn btn-secondary text-xs" data-testid={`quick-connect-${row.model}`} onClick={() => onConnect(row)}>
+                Quick connect
+              </button>
+              {onOpenPlayground ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost text-xs"
+                  data-testid={`try-in-playground-${row.model}`}
+                  onClick={() => onOpenPlayground(row.model)}
+                >
+                  Try in playground
+                </button>
+              ) : null}
+            </div>
+          </td>
+        </tr>
+      ))}
+    </>
+  )
+}
+
+export function aggregateModelGroups(
+  entries: Entry[],
+  routes: ModelRoute[],
+  status?: Status | null,
+  liveSelections?: ResourceSelection[] | null,
+): ModelGroup[] {
+  const entryByKey = new Map(entries.map((entry) => [`${entry.meta.namespace}/${entry.meta.name}`, entry]))
+  const groups = new Map<string, ModelGroup>()
+  for (const route of routes) {
+    const namespace = route.meta.namespace
+    const entryId = route.entryId
+    const key = `${namespace}/${entryId}`
+    const entry = entryByKey.get(key)
+    const row: ModelRow = {
+      namespace,
+      model: route.spec.model ?? route.spec.routeKey ?? route.meta.name,
+      routeKey: route.spec.routeKey ?? route.meta.name,
+      routeName: route.meta.name,
+      entryId,
+      entryHost: entry?.spec.host,
+      releaseGroup: entry?.spec.releaseGroup,
+      pools: (route.spec.targets ?? []).map((target) => ({ pool: target.pool, weight: target.weight })),
+      operationId: route.spec.operationId,
+      l1Summary: summarizeL1(route),
+      revision: route.meta.revision,
+      published: isPublished(route, entry, status, liveSelections),
+    }
+    const existing = groups.get(key)
+    if (existing) existing.rows.push(row)
+    else groups.set(key, { key, namespace, entryId, entryHost: entry?.spec.host, rows: [row] })
+  }
+  return [...groups.values()]
+    .map((group) => ({ ...group, rows: group.rows.sort((a, b) => a.model.localeCompare(b.model)) }))
+    .sort((a, b) => a.key.localeCompare(b.key))
+}
+
+function isPublished(
+  route: ModelRoute,
+  entry: Entry | undefined,
+  status?: Status | null,
+  liveSelections?: ResourceSelection[] | null,
+): boolean {
+  if (liveSelections) {
+    return liveSelections.some((selection) =>
+      selection.kind === 'route' &&
+      selection.namespace === route.meta.namespace &&
+      selection.name === route.meta.name &&
+      selection.revision === route.meta.revision,
+    )
+  }
+  const group = getReleaseGroups(status).find((item) => item.releaseGroup === (entry?.spec.releaseGroup ?? ''))
+  return Boolean(group?.desiredRevision && group.converged)
+}
+
+function summarizeL1(route: ModelRoute): string[] {
+  const pipeline = route.spec.l1Pipeline ?? {}
+  const summary: string[] = []
+  for (const stage of L1_STAGES) {
+    const mounts = pipeline[stage] ?? []
+    for (const mount of mounts) {
+      if (mount?.active) summary.push(`${stage}:${mount.active}`)
+    }
+  }
+  for (const mount of route.spec.requestAdmitPipeline ?? []) {
+    if (mount?.active) summary.push(`requestAdmit:${mount.active}`)
+  }
+  return summary.slice(0, 6)
+}

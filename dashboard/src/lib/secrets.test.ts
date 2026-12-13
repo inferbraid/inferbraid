@@ -26,6 +26,19 @@ describe('secret redaction and persistence', () => {
     expect(() => assertNoSecretPersistence(localStorage)).toThrow(/forbidden secret key/)
   })
 
+  it('allows only the two non-sensitive UI preference keys', () => {
+    localStorage.setItem('inferbraid.ui.locale', 'zh-CN')
+    localStorage.setItem('inferbraid.ui.theme', 'dark')
+    expect(() => assertNoSecretPersistence(localStorage)).not.toThrow()
+
+    localStorage.setItem('token', 'fake-token')
+    expect(() => assertNoSecretPersistence(localStorage)).toThrow(/forbidden secret key/)
+    localStorage.removeItem('token')
+    // A token-shaped payload under a namespaced key is still rejected by the guard.
+    localStorage.setItem('inferbraid.admin.token', JSON.stringify({ token: 'fake-token' }))
+    expect(() => assertNoSecretPersistence(localStorage)).toThrow(/forbidden secret payload/)
+  })
+
   it('keeps session tokens in memory only', () => {
     const store = new SessionTokenStore()
     store.set('tok-1')

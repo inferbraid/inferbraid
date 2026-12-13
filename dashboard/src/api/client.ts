@@ -12,6 +12,16 @@ import type {
   EntrySpec,
   ExplainRequest,
   ExplainResponse,
+  ProbeUpstreamRequest,
+  ProbeUpstreamResponse,
+  ReleaseHistoryList,
+  Revocation,
+  RevocationList,
+  RevocationRequest,
+  TelemetryCallerKeyStats,
+  TelemetryLogPage,
+  TelemetryOverview,
+  TelemetryStatus,
   ModelRoute,
   ModelRouteSpec,
   PreviewRequest,
@@ -252,6 +262,122 @@ export class AdminClient {
     return this.request<ExplainResponse>('POST', '/admin/v1/diagnostics/explain', { body: req })
   }
 
+  async probeUpstream(namespace: string, req: ProbeUpstreamRequest): Promise<ProbeUpstreamResponse> {
+    return this.request<ProbeUpstreamResponse>(
+      'POST',
+      `/admin/v1/namespaces/${enc(namespace)}/diagnostics/probe-upstream`,
+      { body: req },
+    )
+  }
+
+  async getTelemetryStatus(): Promise<TelemetryStatus> {
+    return this.request<TelemetryStatus>('GET', '/admin/v1/telemetry/status')
+  }
+
+  async getTelemetryOverview(query?: {
+    from?: string
+    to?: string
+    namespace?: string
+    releaseGroup?: string
+  }): Promise<TelemetryOverview> {
+    const params = new URLSearchParams()
+    if (query?.from) params.set('from', query.from)
+    if (query?.to) params.set('to', query.to)
+    if (query?.namespace) params.set('namespace', query.namespace)
+    if (query?.releaseGroup) params.set('releaseGroup', query.releaseGroup)
+    const qs = params.toString()
+    return this.request<TelemetryOverview>('GET', `/admin/v1/telemetry/overview${qs ? `?${qs}` : ''}`)
+  }
+
+  async listTelemetryLogs(query?: {
+    from?: string
+    to?: string
+    namespace?: string
+    releaseGroup?: string
+    operationId?: string
+    routeKey?: string
+    poolId?: string
+    subject?: string
+    statusClass?: string
+    requestId?: string
+    limit?: number
+    cursor?: number
+  }): Promise<TelemetryLogPage> {
+    const params = new URLSearchParams()
+    if (query?.from) params.set('from', query.from)
+    if (query?.to) params.set('to', query.to)
+    if (query?.namespace) params.set('namespace', query.namespace)
+    if (query?.releaseGroup) params.set('releaseGroup', query.releaseGroup)
+    if (query?.operationId) params.set('operationId', query.operationId)
+    if (query?.routeKey) params.set('routeKey', query.routeKey)
+    if (query?.poolId) params.set('poolId', query.poolId)
+    if (query?.subject) params.set('subject', query.subject)
+    if (query?.statusClass) params.set('statusClass', query.statusClass)
+    if (query?.requestId) params.set('requestId', query.requestId)
+    if (query?.limit != null) params.set('limit', String(query.limit))
+    if (query?.cursor != null) params.set('cursor', String(query.cursor))
+    const qs = params.toString()
+    const page = await this.request<{ items?: unknown[]; nextCursor?: number }>(
+      'GET',
+      `/admin/v1/telemetry/logs${qs ? `?${qs}` : ''}`,
+    )
+    return {
+      items: (page.items ?? []).map((row) => coerceTelemetryLog(row as Record<string, unknown>)),
+      nextCursor: page.nextCursor,
+    }
+  }
+
+  /** Read-only per-subject rollup; never reads the authoritative caller-keys configuration store. */
+  async getTelemetryCallerKeyStats(query?: {
+    namespace?: string
+    window?: string
+    operationId?: string
+  }): Promise<TelemetryCallerKeyStats> {
+    const params = new URLSearchParams()
+    if (query?.namespace) params.set('namespace', query.namespace)
+    if (query?.window) params.set('window', query.window)
+    if (query?.operationId) params.set('operationId', query.operationId)
+    const qs = params.toString()
+    const res = await this.request<{ window?: string; items?: TelemetryCallerKeyStats['items'] }>(
+      'GET',
+      `/admin/v1/telemetry/caller-keys/stats${qs ? `?${qs}` : ''}`,
+    )
+    return { window: res.window ?? query?.window ?? '24h', items: res.items ?? [] }
+  }
+
+  async listReleaseHistory(query?: {
+    releaseGroup?: string
+    limit?: number
+    cursor?: string
+  }): Promise<ReleaseHistoryList> {
+    const params = new URLSearchParams()
+    if (query?.releaseGroup) params.set('releaseGroup', query.releaseGroup)
+    if (query?.limit != null) params.set('limit', String(query.limit))
+    if (query?.cursor) params.set('cursor', query.cursor)
+    const qs = params.toString()
+    return this.request<ReleaseHistoryList>('GET', `/admin/v1/releases${qs ? `?${qs}` : ''}`)
+  }
+
+  async listRevocations(releaseGroup?: string): Promise<RevocationList> {
+    const params = new URLSearchParams()
+    if (releaseGroup) params.set('releaseGroup', releaseGroup)
+    const qs = params.toString()
+    return this.request<RevocationList>('GET', `/admin/v1/revocations${qs ? `?${qs}` : ''}`)
+  }
+
+  async createRevocation(req: RevocationRequest): Promise<Revocation> {
+    // Forward only documented request fields. createdBy is derived by the Admin
+    // server from the authorized token subject, never from the request body.
+    const { requestId, releaseGroup, kind, versionId, cancelInFlight, reason } = req
+    return this.request<Revocation>('POST', '/admin/v1/revocations', {
+      body: {
+        requestId, releaseGroup, kind, versionId, cancelInFlight,
+        ...(reason ? { reason } : {}),
+      },
+      acceptStatuses: [202, 200],
+    })
+  }
+
   private async request<T>(
     method: string,
     path: string,
@@ -310,6 +436,74 @@ export class AdminClient {
 
 function enc(value: string): string {
   return encodeURIComponent(value)
+}
+
+/** Admin telemetry logs use Go struct field names until JSON tags are added server-side. */
+function coerceTelemetryLog(raw: Record<string, unknown>): import('./types').TelemetryRequestLog {
+  const str = (camel: string, pascal: string) => {
+    const value = raw[camel] ?? raw[pascal]
+    return typeof value === 'string' ? value : ''
+  }
+  const num = (camel: string, pascal: string) => {
+    const value = raw[camel] ?? raw[pascal]
+    return typeof value === 'number' ? value : 0
+  }
+  const optNum = (camel: string, pascal: string) => {
+    const value = raw[camel] ?? raw[pascal]
+    if (value == null) return null
+    return typeof value === 'number' ? value : null
+  }
+  return {
+    id: num('id', 'ID'),
+    tsUnixMs: num('tsUnixMs', 'TSUnixMs'),
+    requestId: str('requestId', 'RequestID'),
+    releaseGroup: str('releaseGroup', 'ReleaseGroup') || undefined,
+    instanceId: str('instanceId', 'InstanceID') || undefined,
+    namespace: str('namespace', 'Namespace') || undefined,
+    entryId: str('entryId', 'EntryID') || undefined,
+    listener: str('listener', 'Listener') || undefined,
+    routeKey: str('routeKey', 'RouteKey') || undefined,
+    operationId: str('operationId', 'OperationID') || undefined,
+    poolId: str('poolId', 'PoolID') || undefined,
+    endpointId: str('endpointId', 'EndpointID') || undefined,
+    subject: str('subject', 'Subject') || undefined,
+    statusCode: num('statusCode', 'StatusCode') || undefined,
+    result: str('result', 'Result') || undefined,
+    failureKind: str('failureKind', 'FailureKind') || undefined,
+    attempts: num('attempts', 'Attempts') || undefined,
+    attemptFailures: str('attemptFailures', 'AttemptFailures') || undefined,
+    attemptsSummary: coerceAttemptsSummary(raw.attemptsSummary ?? raw.AttemptsSummary),
+    stream: Boolean(raw.stream ?? raw.Stream),
+    durationMs: num('durationMs', 'DurationMs') || undefined,
+    ttftMs: num('ttftMs', 'TTFTMs') || undefined,
+    usageAvailability: str('usageAvailability', 'UsageAvailability') || undefined,
+    usageSemantics: str('usageSemantics', 'UsageSemantics') || undefined,
+    inputTokens: optNum('inputTokens', 'InputTokens'),
+    outputTokens: optNum('outputTokens', 'OutputTokens'),
+    totalTokens: optNum('totalTokens', 'TotalTokens'),
+  }
+}
+
+function coerceAttemptsSummary(raw: unknown): import('./types').TelemetryAttemptsSummary | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const value = raw as Record<string, unknown>
+  const summary: import('./types').TelemetryAttemptsSummary = {}
+  const count = value.failureCount ?? value.FailureCount ?? value.failedAttempts
+  if (typeof count === 'number') summary.failureCount = count
+  if (typeof value.attempts === 'number') summary.attempts = value.attempts
+  const kinds = value.failureKinds ?? value.FailureKinds
+  if (Array.isArray(kinds)) {
+    summary.failureKinds = kinds.filter((item): item is string => typeof item === 'string')
+  }
+  if (Array.isArray(value.failures)) {
+    summary.failures = value.failures
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      .map((item) => ({
+        poolId: typeof item.poolId === 'string' ? item.poolId : undefined,
+        failureKind: typeof item.failureKind === 'string' ? item.failureKind : undefined,
+      }))
+  }
+  return Object.keys(summary).length > 0 ? summary : undefined
 }
 
 function encodeMaterial(text: string): string {

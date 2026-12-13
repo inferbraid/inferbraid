@@ -54,6 +54,26 @@ func TestFailoverOrderAndRetryOn(t *testing.T) {
 	}
 }
 
+func TestFailoverNeverRepeatsFailedPoolAtOrderHead(t *testing.T) {
+	t.Parallel()
+	inst, err := failover.Factory{}.Create(context.Background(), []byte(`{
+		"order":["pool-a","pool-c","pool-b"],"retryOn":["*"]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := inst.(plugin.L1FailOverer).Failover(context.Background(), plugin.FailoverInput{
+		FailedPoolID: "pool-a",
+		FailureKind:  "transport_failed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextPoolID != "pool-c" {
+		t.Fatalf("next pool = %q, want pool-c", res.NextPoolID)
+	}
+}
+
 func TestFailoverDoesNotDoubleChargeRequestQuota(t *testing.T) {
 	t.Parallel()
 	q, err := quota.Factory{}.Create(context.Background(), []byte(`{"maxConcurrent":1}`))

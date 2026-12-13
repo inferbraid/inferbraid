@@ -2,6 +2,7 @@ package httpserver_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -136,10 +137,58 @@ func TestGatewayObserverRedactsRequestContextAndStateError(t *testing.T) {
 		event.Payload["status"] != http.StatusBadRequest || event.Payload["hostRequestId"] != event.RequestID {
 		t.Errorf("unexpected safe payload: %+v", event.Payload)
 	}
-	for _, field := range []string{"headers", "body", "query", "previousResponseId", "subject"} {
+	for _, field := range []string{"headers", "body", "query", "previousResponseId"} {
 		if _, ok := event.Payload[field]; ok {
 			t.Errorf("unexpected observer field %q", field)
 		}
+	}
+}
+
+func TestGatewayObserverTerminalSubjectAndEndpointAreHostIdentities(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[]}`)
+	}))
+	t.Cleanup(upstream.Close)
+	observer := &recordingObserver{events: make(chan plugin.Event, 4)}
+	server := readinessServer(t, readinessOptions{upstream: upstream.URL, observer: observer})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+		"http://chat.example.test/gateway/v1/chat/completions", strings.NewReader(`{"model":"model-a"}`))
+	req.Header.Set("Authorization", "Bearer caller-supplied-secret")
+	req.Header.Set("X-Request-Id", "caller-supplied-secret")
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	waitForObserverDeliveries(t, server)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var terminal plugin.Event
+	for len(observer.events) > 0 {
+		if event := <-observer.events; event.Type == "request.completed" {
+			terminal = event
+		}
+	}
+	if terminal.Type == "" {
+		t.Fatal("no terminal event")
+	}
+	if terminal.Payload["subject"] != "caller" {
+		t.Errorf("subject = %#v, want the authenticated subject ID", terminal.Payload["subject"])
+	}
+	if terminal.Payload["endpointId"] != "endpoint-a" {
+		t.Errorf("endpointId = %#v, want the selected endpoint", terminal.Payload["endpointId"])
+	}
+	if got, ok := terminal.Payload["tsUnixMs"].(int64); !ok || got <= 0 {
+		t.Errorf("tsUnixMs = %#v, want request completion time", terminal.Payload["tsUnixMs"])
+	}
+	encoded, err := json.Marshal(terminal.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "caller-supplied-secret") ||
+		strings.Contains(string(encoded), "/v1/chat/completions") ||
+		strings.Contains(string(encoded), "chat.example.test") {
+		t.Fatalf("terminal payload leaked request context: %s", encoded)
 	}
 }
 
@@ -170,16 +219,15 @@ func TestGatewayObserverDropsOversizedProjection(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
+	// An oversized allowlisted field drops the whole event for every mount;
+	// no truncated version of it may reach an observer.
 	for _, mount := range []*recordingObserver{observer, other} {
-		if len(mount.events) != 1 {
-			t.Fatalf("observer received %d events, want only request.completed", len(mount.events))
-		}
-		if event := <-mount.events; event.Type != "request.completed" {
-			t.Errorf("observer received %q, want request.completed", event.Type)
+		if len(mount.events) != 0 {
+			t.Fatalf("observer received %d events, want the oversized projection dropped", len(mount.events))
 		}
 	}
-	if got := server.DroppedObserverDeliveries(); got != 2 {
-		t.Errorf("host drops = %d, want one per mount", got)
+	if got := server.DroppedObserverDeliveries(); got != 4 {
+		t.Errorf("host drops = %d, want one per mount for the usage and terminal events", got)
 	}
 }
 
@@ -243,7 +291,8 @@ func TestGatewayObserverPreservesMissingAndNotApplicableUsage(t *testing.T) {
 		clientVisible     bool
 	}{
 		{"/v1/chat/completions", "openai.chat", meta.UsageMissing, true},
-		{"/v1/responses", "openai.responses", meta.UsageNotApplicable, false},
+		{"/v1/responses", "openai.responses", meta.UsageMissing, true},
+		{"/v1/messages", "anthropic.messages", meta.UsageMissing, true},
 	} {
 		t.Run(tt.operationID, func(t *testing.T) {
 			observer := &recordingObserver{events: make(chan plugin.Event, 2)}

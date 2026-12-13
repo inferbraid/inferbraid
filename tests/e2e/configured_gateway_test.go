@@ -110,7 +110,7 @@ func TestConfiguredGatewayE2E(t *testing.T) {
 		}
 	})
 
-	oldStream := beginStream(t, client, process.dataURL, configuredAPIKey)
+	oldStream := beginStream(t, client, process.dataURL)
 	if line := oldStream.readUntil(t, "revision-a"); !strings.Contains(line, "revision-a") {
 		t.Fatalf("first stream frame = %q", line)
 	}
@@ -326,6 +326,79 @@ func routeSpec(weightA, weightB int32) adminv1.ModelRouteSpec {
 	}
 }
 
+// putStreamTimeoutDeclarations installs a single-pool route for stream budget tests.
+func putStreamTimeoutDeclarations(t *testing.T, client *http.Client, adminURL, upstreamURL string) declarationRevisions {
+	t.Helper()
+	authConfig := json.RawMessage(fmt.Sprintf(`{"keys":{%q:"configured-user"}}`, configuredAPIKey))
+	entry := struct {
+		adminv1.EntrySpec
+		AuthMode string `json:"authMode"`
+	}{
+		EntrySpec: adminv1.EntrySpec{
+			ReleaseGroup: "configured-e2e",
+			Listener:     "data",
+			Host:         configuredHost,
+			PathPrefix:   "/",
+			MatchMode:    "by_model",
+			Protocol:     adminv1.PluginMount{Active: "openai-chat@builtin"},
+			PrimaryAuth:  &adminv1.PluginMount{Active: "api-key@builtin", Config: authConfig},
+		},
+		AuthMode: "public",
+	}
+	poolA := adminv1.BackendPoolSpec{
+		Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+		UpstreamModel: "mock-a", UpstreamAuth: "none",
+		Capabilities: map[string]string{"operation": "openai.chat", "streaming": "true"},
+		StaticEndpoints: []adminv1.Endpoint{
+			{ID: "a-healthy", Generation: "a-1", Address: upstreamURL, Selectable: true},
+		},
+	}
+	route := adminv1.ModelRouteSpec{
+		Model: "mock-gpt", OperationID: "openai.chat",
+		Targets: []adminv1.RouteTarget{{Pool: "pool-a", Weight: 100}},
+	}
+	return declarationRevisions{
+		entry: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/entries/chat", "", entry),
+		route: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/entries/chat/routes/mock-gpt", "", route),
+		poolA: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/pools/pool-a", "", poolA),
+	}
+}
+
+func streamTimeoutSelections(revisions declarationRevisions) []adminv1.ResourceSelection {
+	return []adminv1.ResourceSelection{
+		{Namespace: "default", Kind: "Entry", Name: "chat", Revision: revisions.entry},
+		{Namespace: "default", Kind: "ModelRoute", Name: "mock-gpt", Revision: revisions.route},
+		{Namespace: "default", Kind: "BackendPool", Name: "pool-a", Revision: revisions.poolA},
+	}
+}
+
+func publishStreamTimeoutPlan(
+	t *testing.T,
+	client *http.Client,
+	adminURL, requestID, base string,
+	revisions declarationRevisions,
+) adminv1.Release {
+	t.Helper()
+	response := adminRequest(t, client, http.MethodPost, adminURL+"/admin/v1/releases", "",
+		adminv1.ReleaseRequest{
+			RequestID: requestID, ReleaseGroup: "configured-e2e",
+			BaseRevision: base, Selections: streamTimeoutSelections(revisions),
+		})
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusAccepted {
+		t.Fatalf("publish status=%d body=%s", response.StatusCode, body)
+	}
+	var release adminv1.Release
+	if err := json.Unmarshal(body, &release); err != nil {
+		t.Fatal(err)
+	}
+	return release
+}
+
 func updateRouteWeights(t *testing.T, client *http.Client, adminURL, revision string, weightA, weightB int32) string {
 	t.Helper()
 	return putDeclaration(t, client,
@@ -492,9 +565,9 @@ type activeStream struct {
 	prefix   bytes.Buffer
 }
 
-func beginStream(t *testing.T, client *http.Client, dataURL, key string) *activeStream {
+func beginStream(t *testing.T, client *http.Client, dataURL string) *activeStream {
 	t.Helper()
-	return beginStreamWithContext(context.Background(), t, client, dataURL, key)
+	return beginStreamWithContext(context.Background(), t, client, dataURL, configuredAPIKey)
 }
 
 func beginStreamWithContext(

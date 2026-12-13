@@ -1,14 +1,25 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import {
-  ChevronRight, LoaderCircle, Plus, RefreshCw, Route, Search, WandSparkles, X,
+  ChevronRight, LoaderCircle, Plus, RefreshCw, Route, Search,
 } from 'lucide-react'
-import type { BuiltinPluginInfo, ListedResource, ResourceKind, Status } from '../api/types'
+import type { AdminClient } from '../api/client'
+import type {
+  BackendPool, BuiltinPluginInfo, ListedResource, ModelRoute, ProbeUpstreamRequest,
+  ProbeUpstreamResponse, ResourceKind, Status,
+} from '../api/types'
 import type { NewResource, NewResourceKind } from '../lib/createResource'
+import { namesInNamespace } from '../lib/catalog'
 import { getReleaseGroups } from '../lib/release'
+import { providerPresets, type ProviderPreset } from '../lib/providerPresets'
 import { resourceKindLabels } from '../lib/resourceKey'
 import { CreateResourceDialog } from './CreateResourceDialog'
+import { EditorDialog } from './EditorDialog'
 import { PolicyWizard } from './PolicyWizard'
-import { ResourceList } from './ResourceList'
+import { ResourceTable } from './common/ResourceTable'
+import { findResourceReferences, poolKind, routeEntryId, type ResourceReference } from './common/references'
+import { ModelSyncDialog, type ModelSyncDraft } from './pools/ModelSyncDialog'
+import { PoolRowActions, type PoolProbeState } from './pools/PoolRowActions'
+import { ProviderPresetDialog } from './pools/ProviderPresetDialog'
 import type { WorkspaceView } from './SideNav'
 
 const guides: Record<ResourceKind, { body: string; next?: { view: WorkspaceView; label: string } }> = {
@@ -33,16 +44,8 @@ const guides: Record<ResourceKind, { body: string; next?: { view: WorkspaceView;
   },
 }
 
-const setupSteps: { view: WorkspaceView; title: string; body: string; kind?: ResourceKind }[] = [
-  { view: 'credential', kind: 'credential', title: 'Upstream credential', body: 'Optional. The secret this gateway sends to the model provider.' },
-  { view: 'pool', kind: 'pool', title: 'Backend pool', body: 'The upstream URL, or several endpoints for a self-hosted model.' },
-  { view: 'entry', kind: 'entry', title: 'Entry', body: 'The host callers use, and their API key if you require one.' },
-  { view: 'route', kind: 'route', title: 'Model route', body: 'The policy: which model name goes to which pool.' },
-  { view: 'publish', title: 'Publish', body: 'Preview locks these drafts. Publish is what makes them live.' },
-]
-
-interface ResourceWorkspaceProps {
-  view: 'overview' | ResourceKind
+export interface ResourceWorkspaceProps {
+  view: ResourceKind
   resources: ListedResource[]
   builtinPlugins?: BuiltinPluginInfo[]
   status: Status
@@ -54,15 +57,25 @@ interface ResourceWorkspaceProps {
   onSelect: (resource: ListedResource) => void
   onCloseInspector?: () => void
   onDeleteRequest: (resource: ListedResource) => void
+  /** Optional: App can forward local dependency references to DeleteConfirm. */
+  onDeleteRequestWithReferences?: (resource: ListedResource, references: ResourceReference[]) => void
   onOpenView: (view: WorkspaceView) => void
   loading: boolean
   error?: string
+  /** Enables the pool probe / sync row actions and the model sync writer. */
+  client?: AdminClient
+  onProbeUpstream?: (namespace: string, request: ProbeUpstreamRequest) => Promise<ProbeUpstreamResponse>
+  onSyncModels?: (drafts: ModelSyncDraft[]) => Promise<void>
+  /** Optional authoritative declarations for accurate references and kinds. */
+  pools?: BackendPool[]
+  routes?: ModelRoute[]
   children?: ReactNode
 }
 
 export function ResourceWorkspace({
   view, resources, builtinPlugins = [], status, selectedKey, selectedResource, refreshing, onRefresh, onCreate, onSelect,
-  onCloseInspector, onDeleteRequest, onOpenView, loading, error, children,
+  onCloseInspector, onDeleteRequest, onDeleteRequestWithReferences, onOpenView, loading, error, client,
+  onProbeUpstream, onSyncModels, pools, routes, children,
 }: ResourceWorkspaceProps) {
   const [queryState, setQueryState] = useState<{ view: ResourceWorkspaceProps['view']; text: string }>({
     view, text: '',
@@ -74,59 +87,181 @@ export function ResourceWorkspace({
     setQueryState({ view, text })
   }
   const [creating, setCreating] = useState<NewResourceKind | null>(null)
+  const [creatingEntryId, setCreatingEntryId] = useState<string | undefined>()
   const [wizard, setWizard] = useState(false)
+  const [preset, setPreset] = useState<{ value?: ProviderPreset } | null>(null)
+  const [syncTarget, setSyncTarget] = useState<{ namespace: string; name: string; models: string[] } | null>(null)
+  const [probes, setProbes] = useState<Record<string, PoolProbeState>>({})
+  const [routeFilter, setRouteFilter] = useState('')
   const groups = getReleaseGroups(status)
   const groupNames = groups.map((group) => group.releaseGroup)
 
+  const probeUpstream = useCallback((namespace: string, request: ProbeUpstreamRequest) => {
+    if (onProbeUpstream) return onProbeUpstream(namespace, request)
+    if (client) return client.probeUpstream(namespace, request)
+    return Promise.reject(new Error('Probe is not available without an Admin client.'))
+  }, [onProbeUpstream, client])
+  const probeAvailable = Boolean(onProbeUpstream || client)
+
+  function openCreate(kind: NewResourceKind, entryId?: string) {
+    setCreatingEntryId(entryId)
+    setCreating(kind)
+  }
+
+  function openViewWithRouteFilter(entryId: string) {
+    setRouteFilter(entryId)
+    onOpenView('route')
+  }
+
+  function deleteRequest(resource: ListedResource) {
+    const references = findResourceReferences(resource, { resources, pools, routes })
+    if (onDeleteRequestWithReferences) onDeleteRequestWithReferences(resource, references)
+    else onDeleteRequest(resource)
+  }
+
+  function probePool(resource: ListedResource) {
+    const key = `${resource.meta.namespace}/${resource.meta.name}`
+    setProbes((prev) => ({ ...prev, [key]: { ...prev[key], loading: true, error: undefined } }))
+    void probeUpstream(resource.meta.namespace, { poolName: resource.meta.name })
+      .then((result) => setProbes((prev) => ({ ...prev, [key]: { loading: false, result } })))
+      .catch((err) => setProbes((prev) => ({
+        ...prev,
+        [key]: { loading: false, error: err instanceof Error ? err.message : 'Probe failed' },
+      })))
+  }
+
+  const rowExtras = useMemo<((resource: ListedResource) => ReactNode) | undefined>(() => {
+    if (view === 'pool' && probeAvailable) {
+      return (resource) => {
+        const key = `${resource.meta.namespace}/${resource.meta.name}`
+        const detailed = pools?.find((pool) =>
+          pool.meta.namespace === resource.meta.namespace && pool.meta.name === resource.meta.name)
+        const external = (detailed?.spec.kind ?? poolKind(resource)) === 'external'
+        const state = probes[key]
+        return (
+          <PoolRowActions
+            resource={resource}
+            external={external}
+            probe={state}
+            onProbe={() => probePool(resource)}
+            onSync={() => setSyncTarget({
+              namespace: resource.meta.namespace,
+              name: resource.meta.name,
+              models: state?.result?.models ?? [],
+            })}
+            onEdit={() => onSelect(resource)}
+          />
+        )
+      }
+    }
+    if (view === 'entry') {
+      return (resource) => {
+        const count = (routes ?? []).filter((route) =>
+          route.meta.namespace === resource.meta.namespace && route.entryId === resource.meta.name).length
+        const fallback = resources.filter((row) => row.kind === 'route' &&
+          row.meta.namespace === resource.meta.namespace && routeEntryId(row) === resource.meta.name).length
+        const total = count || fallback
+        return (
+          <div className="stack gap-1 text-xs" data-testid={`entry-row-related-${resource.meta.name}`}>
+            <button
+              type="button"
+              className="badge badge-neutral w-fit"
+              data-testid={`entry-routes-badge-${resource.meta.name}`}
+              onClick={() => openViewWithRouteFilter(resource.meta.name)}
+            >
+              {total} {total === 1 ? 'route' : 'routes'}
+            </button>
+            <button
+              type="button"
+              className="btn py-1 text-xs"
+              data-testid={`entry-add-route-${resource.meta.name}`}
+              onClick={() => openCreate('route', resource.meta.name)}
+            >
+              Add route
+            </button>
+          </div>
+        )
+      }
+    }
+    return undefined
+  }, [view, probeAvailable, pools, routes, resources, probes, onSelect, probeUpstream])
+
   return (
     <>
-      {view === 'overview' ? (
-        <Overview
-          resources={resources}
-          groups={groups}
-          onOpenView={onOpenView}
-          onWizard={() => setWizard(true)}
-        />
-      ) : (
-        <KindPage
-          kind={view}
-          resources={resources}
-          builtinPlugins={builtinPlugins}
-          query={query}
-          onQuery={setQuery}
-          selectedKey={selectedKey}
-          selectedResource={selectedResource}
-          refreshing={refreshing}
-          onRefresh={onRefresh}
-          onCreate={() => { if (view !== 'plugin') setCreating(view) }}
-          onSelect={onSelect}
-          onCloseInspector={onCloseInspector}
-          onDeleteRequest={onDeleteRequest}
-          onOpenView={onOpenView}
-          loading={loading}
-          error={error}
-        >
-          {children}
-        </KindPage>
-      )}
+      <KindPage
+        kind={view}
+        resources={resources}
+        builtinPlugins={builtinPlugins}
+        routes={routes}
+        query={query}
+        onQuery={setQuery}
+        selectedKey={selectedKey}
+        selectedResource={selectedResource}
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        onCreate={() => { if (view !== 'plugin') openCreate(view) }}
+        onOpenPreset={(value) => setPreset({ value })}
+        onSelect={onSelect}
+        onCloseInspector={onCloseInspector}
+        onDeleteRequest={deleteRequest}
+        onOpenView={onOpenView}
+        loading={loading}
+        error={error}
+        rowExtras={rowExtras}
+        routeFilter={routeFilter}
+        onRouteFilter={setRouteFilter}
+      >
+        {children}
+      </KindPage>
       {creating ? (
         <CreateResourceDialog
           resources={resources}
           groups={groupNames}
+          builtinPlugins={builtinPlugins}
           initialKind={creating}
-          onClose={() => setCreating(null)}
+          initialEntryId={creatingEntryId}
+          onClose={() => { setCreating(null); setCreatingEntryId(undefined) }}
           onCreate={async (resource) => {
             await onCreate(resource)
             setQuery('')
             setCreating(null)
+            setCreatingEntryId(undefined)
             onOpenView(resource.kind)
           }}
+        />
+      ) : null}
+      {preset ? (
+        <ProviderPresetDialog
+          resources={resources}
+          builtinPlugins={builtinPlugins}
+          initialPreset={preset.value}
+          onClose={() => setPreset(null)}
+          onCreate={async (resource) => {
+            await onCreate(resource)
+            setQuery('')
+            setPreset(null)
+            onOpenView('pool')
+          }}
+        />
+      ) : null}
+      {syncTarget ? (
+        <ModelSyncDialog
+          namespace={syncTarget.namespace}
+          poolName={syncTarget.name}
+          models={syncTarget.models}
+          entries={namesInNamespace(resources, 'entry', syncTarget.namespace)}
+          routes={resources.filter((item) => item.kind === 'route')}
+          client={client}
+          onSyncModels={onSyncModels}
+          onOpenView={onOpenView}
+          onClose={() => setSyncTarget(null)}
         />
       ) : null}
       {wizard ? (
         <PolicyWizard
           resources={resources}
           groups={groupNames}
+          builtinPlugins={builtinPlugins}
           onClose={() => setWizard(false)}
           onGoPublish={() => onOpenView('publish')}
           onCreate={async (resource) => {
@@ -138,91 +273,15 @@ export function ResourceWorkspace({
   )
 }
 
-function Overview({
-  resources, groups, onOpenView, onWizard,
-}: {
-  resources: ListedResource[]
-  groups: ReturnType<typeof getReleaseGroups>
-  onOpenView: (view: WorkspaceView) => void
-  onWizard: () => void
-}) {
-  const count = (kind: ResourceKind) => resources.filter((resource) => resource.kind === kind).length
-  return (
-    <div className="stack gap-5" data-testid="overview">
-      <section className="panel panel-body" data-testid="policy-guide">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 max-w-2xl">
-            <p className="eyebrow text-accent">Recommended order</p>
-            <h2 className="mt-1">Credential, pool, entry, route, then publish</h2>
-            <p className="muted mt-1">
-              Each menu on the left is one kind of draft. Saving never changes live traffic.
-              The wizard creates the four drafts in order if you are setting up a route for the first time.
-            </p>
-          </div>
-          <button type="button" className="btn btn-primary" data-testid="open-policy-wizard" onClick={onWizard}>
-            <WandSparkles size={16} aria-hidden="true" /> Add routing policy
-          </button>
-        </div>
-      </section>
-
-      <ol className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {setupSteps.map((step, index) => (
-          <li key={step.view}>
-            <button type="button" className="panel h-full w-full p-4 text-left hover:border-indigo-200" onClick={() => onOpenView(step.view)}>
-              <span className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{index + 1}</span>
-              <span className="mt-1 flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-950">{step.title}</span>
-                <ChevronRight size={16} className="text-slate-400" aria-hidden="true" />
-              </span>
-              <span className="muted mt-1 block text-sm">{step.body}</span>
-              {step.kind ? (
-                <span className="mt-3 inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 tabular-nums">
-                  {count(step.kind)} saved
-                </span>
-              ) : null}
-            </button>
-          </li>
-        ))}
-      </ol>
-
-      <section className="panel panel-body" data-testid="lifecycle-strip" aria-label="Configuration lifecycle">
-        <h2>What “saved” and “live” mean</h2>
-        <ol className="mt-3 grid gap-3 md:grid-cols-3">
-          <li className="rounded-lg border border-slate-200 p-3">
-            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Drafts</p>
-            <p className="mt-1 font-medium">{resources.length} declaration{resources.length === 1 ? '' : 's'}</p>
-            <p className="muted mt-1 text-xs">Stored by Admin. Callers still hit the previous live plan. Only an Observer mounted on an Entry emits access logs asynchronously; with no Observer there is no access log.</p>
-          </li>
-          <li className="rounded-lg border border-slate-200 p-3">
-            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Candidate</p>
-            <p className="mt-1 font-medium">Preview, then publish</p>
-            <p className="muted mt-1 text-xs">Preview locks one set of drafts. Publish warms that set before it can serve.</p>
-          </li>
-          <li className="rounded-lg border border-slate-200 p-3">
-            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Live plan</p>
-            {groups.length === 0 ? <p className="muted mt-1 text-sm">No release group reported yet.</p> : groups.map((group) => (
-              <p className="mt-1 text-sm" key={group.releaseGroup}>
-                <span className="font-medium">{group.releaseGroup}</span>{' '}
-                <span className={`badge ${group.converged ? 'badge-ready' : 'badge-pending'}`}>{group.converged ? 'Converged' : 'Not converged'}</span>
-                <span className="muted mt-1 block text-xs">
-                  Desired {group.desiredRevision ? <code>{group.desiredRevision}</code> : 'none yet'}
-                </span>
-              </p>
-            ))}
-          </li>
-        </ol>
-      </section>
-    </div>
-  )
-}
-
 function KindPage({
-  kind, resources, builtinPlugins, query, onQuery, selectedKey, selectedResource, refreshing, onRefresh, onCreate, onSelect,
-  onCloseInspector, onDeleteRequest, onOpenView, loading, error, children,
+  kind, resources, builtinPlugins, routes, query, onQuery, selectedKey, selectedResource, refreshing, onRefresh, onCreate,
+  onOpenPreset, onSelect, onCloseInspector, onDeleteRequest, onOpenView, loading, error, children, rowExtras,
+  routeFilter, onRouteFilter,
 }: {
   kind: ResourceKind
   resources: ListedResource[]
   builtinPlugins: BuiltinPluginInfo[]
+  routes?: ModelRoute[]
   query: string
   onQuery: (query: string) => void
   selectedKey?: string
@@ -230,6 +289,7 @@ function KindPage({
   refreshing: boolean
   onRefresh: () => void
   onCreate: () => void
+  onOpenPreset: (preset: ProviderPreset) => void
   onSelect: (resource: ListedResource) => void
   onCloseInspector?: () => void
   onDeleteRequest: (resource: ListedResource) => void
@@ -237,16 +297,28 @@ function KindPage({
   loading: boolean
   error?: string
   children?: ReactNode
+  rowExtras?: (resource: ListedResource) => ReactNode
+  routeFilter: string
+  onRouteFilter: (value: string) => void
 }) {
   const search = query.trim().toLowerCase()
   const byKind = resources.filter((resource) => resource.kind === kind)
   const visible = byKind.filter((resource) => {
     const name = `${resource.meta.namespace}/${resource.displayName ?? resource.meta.name}`
-    return name.toLowerCase().includes(search)
+    if (!name.toLowerCase().includes(search)) return false
+    if (kind === 'route' && routeFilter) {
+      const detailed = routes?.find((route) =>
+        route.meta.namespace === resource.meta.namespace && route.meta.name === resource.meta.name)
+      return (detailed?.entryId ?? routeEntryId(resource)) === routeFilter
+    }
+    return true
   })
   const guide = guides[kind]
   const canCreate = kind !== 'plugin'
   const label = resourceKindLabels[kind].toLowerCase()
+  const entryNames = Array.from(new Set(kind === 'route'
+    ? resources.filter((item) => item.kind === 'entry').map((item) => item.meta.name)
+    : [])).sort()
 
   return (
     <div className="stack gap-5">
@@ -258,6 +330,26 @@ function KindPage({
           </button>
         ) : null}
       </section>
+      {kind === 'pool' ? (
+        <section className="panel panel-body" data-testid="provider-presets">
+          <h2 className="text-base font-semibold">Provider presets</h2>
+          <p className="muted text-xs">Front-end templates only. Each opens a prefilled new-pool EditorDialog and saves a standard BackendPoolSpec draft.</p>
+          <div className="flex flex-wrap gap-2">
+            {providerPresets.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="btn"
+                title={item.description}
+                data-testid={`provider-preset-${item.id}`}
+                onClick={() => onOpenPreset(item)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : null}
       {kind === 'plugin' ? (
         <BuiltinPluginsSection plugins={builtinPlugins} refreshing={refreshing} onRefresh={onRefresh} />
       ) : null}
@@ -277,28 +369,43 @@ function KindPage({
               ) : null}
             </div>
           </div>
-          <div className="relative">
-            <Search size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-500" aria-hidden="true" />
-            <input
-              type="search"
-              aria-label={`Search ${label}s`}
-              placeholder="Search namespace or name"
-              className="pl-9"
-              value={query}
-              onChange={(event) => onQuery(event.target.value)}
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[200px] flex-1">
+              <Search size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-500" aria-hidden="true" />
+              <input
+                type="search"
+                aria-label={`Search ${label}s`}
+                placeholder="Search namespace or name"
+                className="pl-9"
+                value={query}
+                onChange={(event) => onQuery(event.target.value)}
+              />
+            </div>
+            {kind === 'route' ? (
+              <select
+                aria-label="Filter routes by entry"
+                className="w-auto min-w-[160px]"
+                data-testid="route-entry-filter"
+                value={routeFilter}
+                onChange={(event) => onRouteFilter(event.target.value)}
+              >
+                <option value="">All entries</option>
+                {entryNames.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
+              </select>
+            ) : null}
           </div>
           <p className="muted mt-2 text-xs tabular-nums" aria-live="polite">
-            {visible.length} of {byKind.length} {label}{byKind.length === 1 ? '' : 's'} shown
+            {visible.length} of {byKind.length} {label}{byKind.length === 1 ? '' : 's'} shown{routeFilter && kind === 'route' ? ` · entry ${routeFilter}` : ''}
           </p>
         </div>
         {visible.length ? (
-          <ResourceList
+          <ResourceTable
             resources={visible}
             selectedKey={selectedKey}
             hideKind
             onSelect={onSelect}
             onDeleteRequest={onDeleteRequest}
+            rowExtras={rowExtras}
           />
         ) : (
           <div className="empty-state border-t border-slate-200">
@@ -350,63 +457,32 @@ function EditResourceDialog({
   onClose: () => void
   children?: ReactNode
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-
-  useEffect(() => {
-    const element = dialog.current
-    if (!element) return
-    const trigger = document.activeElement
-    element.showModal()
-    return () => {
-      element.close()
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus()
-    }
-  }, [])
-
   const subtitle = resource
     ? `${resource.meta.namespace}/${resource.displayName ?? resource.meta.name} · Changes stay drafts until you publish.`
     : 'Changes stay drafts until you publish.'
 
   return (
-    <dialog
-      ref={dialog}
-      id="resource-inspector"
-      className="modal modal-wide"
-      aria-labelledby="inspector-title"
-      aria-busy={loading}
-      data-testid="edit-resource-dialog"
-      onCancel={(event) => { event.preventDefault(); onClose() }}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose() }}
+    <EditorDialog
+      open
+      wide
+      busy={loading}
+      title={`Edit ${resourceKindLabels[kind].toLowerCase()}`}
+      subtitle={subtitle}
+      titleId="inspector-title"
+      testId="edit-resource-dialog"
+      onClose={onClose}
     >
-      <div className="stack gap-4">
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
-          <div className="min-w-0">
-            <h2 id="inspector-title">Edit {resourceKindLabels[kind].toLowerCase()}</h2>
-            <p className="muted mt-1 text-xs wrap-anywhere">{subtitle}</p>
-          </div>
-          <button
-            type="button"
-            className="icon-btn shrink-0 hover:bg-slate-100 hover:text-slate-900"
-            aria-label="Close editor"
-            title="Close"
-            onClick={onClose}
-            data-testid="close-editor"
-          >
-            <X size={18} aria-hidden="true" />
-          </button>
+      {loading ? (
+        <div className="empty-state" role="status">
+          <LoaderCircle size={21} className="text-accent motion-safe:animate-spin" aria-hidden="true" />
+          <p className="muted">Loading resource…</p>
         </div>
-        {loading ? (
-          <div className="empty-state" role="status">
-            <LoaderCircle size={21} className="text-accent motion-safe:animate-spin" aria-hidden="true" />
-            <p className="muted">Loading resource…</p>
-          </div>
-        ) : error ? (
-          <p className="error" role="alert">{error}</p>
-        ) : (
-          <div className="min-w-0" key={selectedKey}>{children}</div>
-        )}
-      </div>
-    </dialog>
+      ) : error ? (
+        <p className="error" role="alert">{error}</p>
+      ) : (
+        <div className="min-w-0" key={selectedKey}>{children}</div>
+      )}
+    </EditorDialog>
   )
 }
 

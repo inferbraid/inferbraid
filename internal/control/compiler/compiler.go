@@ -1453,6 +1453,8 @@ var catalogOnlyPlugins = []CapabilityEntry{
 	{Name: "quota", Version: "builtin", Category: "l1", Carrier: "builtin", Stages: []string{"RequestAdmit"}, State: CapabilityPreheatable},
 	{Name: "openai-responses", Version: "builtin", Category: "protocol", Carrier: "builtin", Stages: []string{"Identify", "Decode", "Encode", "EncodeUpstream", "DecodeUpstream"}, State: CapabilityRegistered,
 		Note: "OpenAI Responses requires shared state ownership and registration before downstream delivery"},
+	{Name: "telemetry", Version: "builtin", Category: "observer", Carrier: "builtin", Stages: []string{"ConsumeEvents"}, State: CapabilityRegistered,
+		Note: "host-managed built-in request telemetry sink; enable with --enable-telemetry instead of Entry mounts"},
 }
 
 var catalogRestrictions = []CapabilityRestriction{

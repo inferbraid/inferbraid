@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/control/store/sqlite"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
+	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
 func TestHealthAndVersion(t *testing.T) {
@@ -147,5 +149,98 @@ func TestHandlePluginsReturnsBuiltinCatalogMetadata(t *testing.T) {
 	}
 	if !sawRegisteredOnly {
 		t.Fatal("expected at least one registered-only built-in plugin")
+	}
+}
+
+func TestHandlePluginsReturnsManifestDisplayMetadataAndConfigSchema(t *testing.T) {
+	t.Parallel()
+	reg := registry.New()
+	if err := builtin.RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	server := admin.New(nil, reg)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/v1/plugins", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	res := httptest.NewRecorder()
+	server.Handler().ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("plugins status = %d: %s", res.Code, res.Body.String())
+	}
+	var payload struct {
+		Plugins []struct {
+			Key          string          `json:"key"`
+			DisplayName  string          `json:"displayName"`
+			Description  string          `json:"description"`
+			ConfigSchema json.RawMessage `json:"configSchema"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, p := range payload.Plugins {
+		if p.Key != "telemetry@builtin" {
+			continue
+		}
+		found = true
+		if p.DisplayName == "" || p.Description == "" {
+			t.Fatalf("missing enriched metadata: %+v", p)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(p.ConfigSchema, &schema); err != nil || schema["type"] != "object" {
+			t.Fatalf("configSchema is not a parsed JSON object: %s (%v)", p.ConfigSchema, err)
+		}
+	}
+	if !found {
+		t.Fatal("telemetry@builtin is missing from the plugin catalog")
+	}
+}
+
+// mutableManifestFactory can expose a malformed ConfigSchema after registration
+// so the read path's graceful degradation is exercised.
+type mutableManifestFactory struct {
+	manifest plugin.Manifest
+}
+
+func (f *mutableManifestFactory) Manifest() plugin.Manifest { return f.manifest }
+
+func (f *mutableManifestFactory) Create(context.Context, []byte) (plugin.Instance, error) {
+	return nil, errors.New("fixture factory does not create instances")
+}
+
+func TestHandlePluginsDegradesInvalidConfigSchema(t *testing.T) {
+	t.Parallel()
+	reg := registry.New()
+	factory := &mutableManifestFactory{manifest: plugin.Manifest{
+		Name: "fixture-schema", Version: "builtin", Category: plugin.CategoryObserver,
+		Runtime: plugin.RuntimeBuiltin, Stages: []string{plugin.StageConsumeEvents},
+		ConfigSchema: `{"type":"object","properties":{},"additionalProperties":false}`,
+		Labels:       map[string]string{"displayName": "Fixture Schema"},
+	}}
+	if err := reg.Register(factory); err != nil {
+		t.Fatal(err)
+	}
+	factory.manifest.ConfigSchema = `{"type": "object", "properties":` // invalid JSON
+	server := admin.New(nil, reg)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/v1/plugins", nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	res := httptest.NewRecorder()
+	server.Handler().ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("plugins status = %d: %s", res.Code, res.Body.String())
+	}
+	var payload struct {
+		Plugins []struct {
+			Key          string          `json:"key"`
+			DisplayName  string          `json:"displayName"`
+			ConfigSchema json.RawMessage `json:"configSchema"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Plugins) != 1 || payload.Plugins[0].Key != "fixture-schema@builtin" ||
+		payload.Plugins[0].DisplayName != "Fixture Schema" || len(payload.Plugins[0].ConfigSchema) != 0 {
+		t.Fatalf("invalid ConfigSchema was not omitted without failing the catalog: %s", res.Body.String())
 	}
 }

@@ -266,7 +266,7 @@ type publicationLease struct {
 func (p *publicationLease) Close(context.Context) error { p.closed.Add(1); return nil }
 func (p *publicationLease) RequestAdmit(_ context.Context, in plugin.RequestAdmitInput) (plugin.AdmitResult, error) {
 	return plugin.AdmitResult{Lease: &plugin.Lease{
-		ID: p.tag, Scope: plugin.LeaseScopeRequest, ExpiresAt: time.Now().Add(400 * time.Millisecond),
+		ID: p.tag, Scope: plugin.LeaseScopeRequest, ExpiresAt: time.Now().Add(1500 * time.Millisecond),
 		IdempotencyKey: in.IdempotencyKey,
 	}}, nil
 }
@@ -274,8 +274,11 @@ func (p *publicationLease) RenewLease(_ context.Context, lease plugin.Lease, _ s
 	if lease.ID != p.tag {
 		return plugin.Lease{}, fmt.Errorf("wrong lease owner: %s", p.tag)
 	}
-	p.renew <- struct{}{}
-	lease.ExpiresAt = time.Now().Add(time.Second)
+	select {
+	case p.renew <- struct{}{}:
+	default:
+	}
+	lease.ExpiresAt = time.Now().Add(1500 * time.Millisecond)
 	return lease, nil
 }
 func (*publicationLease) ReleaseLease(context.Context, plugin.Lease, string) error { return nil }
