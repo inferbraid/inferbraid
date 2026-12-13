@@ -227,7 +227,7 @@ describe('form bug fixes', () => {
     await waitFor(() => expect(screen.queryByTestId('caller-key-row-team-shared')).not.toBeInTheDocument())
   })
 
-  it('displays live built-in plugins catalog on Plugin versions page and switches Explain & try tabs', async () => {
+  it('displays live built-in plugins catalog on Plugin center and switches Playground tabs', async () => {
     const user = userEvent.setup()
     render(<App useFixture />)
     const tokenInput = screen.getByTestId('token-input')
@@ -235,11 +235,11 @@ describe('form bug fixes', () => {
     await user.type(tokenInput, 'test-token')
     await user.click(screen.getByRole('button', { name: /sign in/i }))
 
-    await user.click(await screen.findByTestId('type-tab-plugin'))
-    const builtinSection = await screen.findByTestId('builtin-plugins-section')
-    expect(builtinSection).toHaveTextContent('api-key@builtin')
-    expect(builtinSection).toHaveTextContent('Publishable')
-    expect(builtinSection).toHaveTextContent('Registered')
+    await user.click(await screen.findByTestId('tab-plugins'))
+    const center = await screen.findByTestId('plugin-center')
+    expect(center).toHaveTextContent('api-key@builtin')
+    expect(center).toHaveTextContent('executable')
+    expect(center).toHaveTextContent('registered')
 
     await user.click(screen.getByTestId('tab-explain'))
     expect(screen.getByTestId('tab-explain-route')).toHaveAttribute('aria-selected', 'true')

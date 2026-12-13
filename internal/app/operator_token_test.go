@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/internal/control/admin"
+	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/internal/testutil"
 )
 
@@ -222,8 +225,23 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 				{http.MethodPost, "/admin/v1/releases/preview", "{}"},
 				{http.MethodPost, "/admin/v1/revocations", "{}"},
 				{http.MethodPost, "/admin/v1/withdrawals", "{}"},
+				// Dashboard backend endpoints must not widen the Operator grant.
+				{http.MethodPost, "/admin/v1/namespaces/default/diagnostics/probe-upstream", `{"kind":"self_hosted","endpoint":"http://127.0.0.1:1"}`},
+				{http.MethodGet, "/admin/v1/telemetry/status", ""},
+				{http.MethodGet, "/admin/v1/telemetry/overview", ""},
+				{http.MethodGet, "/admin/v1/telemetry/logs", ""},
+				{http.MethodGet, "/admin/v1/telemetry/caller-keys/stats", ""},
+				{http.MethodGet, "/admin/v1/revocations", ""},
 			} {
 				check(tt.method, tt.path, operatorToken, tt.body, nil, http.StatusForbidden)
+			}
+			// The Operator grant itself must not declare the new permissions.
+			for _, permission := range []string{
+				adminv1.PermissionDiagnosticsProbe, adminv1.PermissionRevocationRead, adminv1.PermissionTelemetryRead,
+			} {
+				if admin.OperatorTokenGrant().Permissions[permission] {
+					t.Errorf("Operator token grant declares %s", permission)
+				}
 			}
 			for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
 				_, cookies := check(method, adminSessionPath, operatorToken, "", nil, http.StatusUnauthorized)
@@ -242,5 +260,35 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 			check(http.MethodGet, adminSessionPath, operatorToken, "",
 				map[string]string{"Cookie": cookies[0].Name + "=" + cookies[0].Value}, http.StatusUnauthorized)
 		})
+	}
+}
+
+// TestMinimalTokenCannotReachDashboardBackendEndpoints checks that a non-Operator
+// least-privilege token is also denied the new diagnostics, revocation and
+// telemetry read surfaces.
+func TestMinimalTokenCannotReachDashboardBackendEndpoints(t *testing.T) {
+	t.Parallel()
+	server := admin.New(nil, registry.New())
+	server.Tokens = map[string]admin.TokenGrant{
+		"minimal": {
+			Subject:     "minimal-user",
+			Permissions: map[string]bool{adminv1.PermissionReleaseRead: true},
+		},
+	}
+	for _, tt := range []struct{ method, path, body string }{
+		{http.MethodPost, "/admin/v1/namespaces/default/diagnostics/probe-upstream", `{"kind":"self_hosted","endpoint":"http://127.0.0.1:1"}`},
+		{http.MethodGet, "/admin/v1/telemetry/status", ""},
+		{http.MethodGet, "/admin/v1/telemetry/overview", ""},
+		{http.MethodGet, "/admin/v1/telemetry/logs", ""},
+		{http.MethodGet, "/admin/v1/telemetry/caller-keys/stats", ""},
+		{http.MethodGet, "/admin/v1/revocations", ""},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, strings.NewReader(tt.body))
+		req.Header.Set("Authorization", "Bearer minimal")
+		res := httptest.NewRecorder()
+		server.Handler().ServeHTTP(res, req)
+		if res.Code != http.StatusForbidden {
+			t.Errorf("%s %s returned %d, want 403: %s", tt.method, tt.path, res.Code, res.Body)
+		}
 	}
 }

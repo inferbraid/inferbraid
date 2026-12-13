@@ -3,14 +3,18 @@ package admin
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/internal/control/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
 	"github.com/inferbraid/inferbraid/internal/control/discovery"
+	"github.com/inferbraid/inferbraid/internal/control/telemetry"
+	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/internal/version"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
@@ -28,7 +32,12 @@ type Server struct {
 	HostCapabilities    map[string]string
 	StrictEntryAuth     bool
 	Credentials         CredentialService
-	ReleaseSubmitter    ReleaseSubmitter
+	// CredentialVersions opens immutable credential versions for diagnostics probes.
+	CredentialVersions CredentialVersionOpener
+	// ProbeHTTP is the host-controlled outbound client used by probe-upstream.
+	ProbeHTTP        *transport.HTTPClient
+	TelemetryStore   telemetry.Store
+	ReleaseSubmitter ReleaseSubmitter
 	// AppliedPlan and Explainer are optional I-03 diagnostics hooks.
 	AppliedPlan AppliedPlanProvider
 	Explainer   Explainer
@@ -93,8 +102,10 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /admin/v1/namespaces/{ns}/caller-keys/{name}", s.handleGetCallerKey)
 	s.Mux.HandleFunc("DELETE /admin/v1/namespaces/{ns}/caller-keys/{name}", s.handleDeleteCallerKey)
 	s.Mux.HandleFunc("POST /admin/v1/releases/preview", s.handlePreview)
+	s.Mux.HandleFunc("GET /admin/v1/releases", s.handleListReleases)
 	s.Mux.HandleFunc("POST /admin/v1/releases", s.handleCreateRelease)
 	s.Mux.HandleFunc("GET /admin/v1/releases/{id}", s.handleGetRelease)
+	s.Mux.HandleFunc("GET /admin/v1/revocations", s.handleListRevocations)
 	s.Mux.HandleFunc("POST /admin/v1/revocations", s.handleCreateRevocation)
 	s.Mux.HandleFunc("GET /admin/v1/namespaces/{ns}/discovery/bindings", func(w http.ResponseWriter, r *http.Request) {
 		s.discoveryHandlers().HandleListBindings(w, r)
@@ -116,6 +127,11 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("PUT /admin/v1/withdrawals/{id}/ingress-confirmation", s.handleConfirmIngress)
 	s.Mux.HandleFunc("PUT /admin/v1/withdrawals/{id}/termination-confirmation", s.handleConfirmTermination)
 	s.Mux.HandleFunc("POST /admin/v1/diagnostics/explain", s.handleExplain)
+	s.Mux.HandleFunc("POST /admin/v1/namespaces/{ns}/diagnostics/probe-upstream", s.handleProbeUpstream)
+	s.Mux.HandleFunc("GET /admin/v1/telemetry/status", s.handleTelemetryStatus)
+	s.Mux.HandleFunc("GET /admin/v1/telemetry/overview", s.handleTelemetryOverview)
+	s.Mux.HandleFunc("GET /admin/v1/telemetry/logs", s.handleTelemetryLogs)
+	s.Mux.HandleFunc("GET /admin/v1/telemetry/caller-keys/stats", s.handleTelemetryCallerKeyStats)
 }
 
 // Handler returns the HTTP handler.
@@ -144,17 +160,20 @@ func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handlePlugins(w http.ResponseWriter, _ *http.Request) {
 	type item struct {
-		Name             string   `json:"name"`
-		Version          string   `json:"version"`
-		Category         string   `json:"category"`
-		Runtime          string   `json:"runtime"`
-		Key              string   `json:"key"`
-		Stages           []string `json:"stages,omitempty"`
-		Publishable      bool     `json:"publishable"`
-		State            string   `json:"state,omitempty"`
-		Note             string   `json:"note,omitempty"`
-		ImplementationID string   `json:"implementationId,omitempty"`
-		CarrierProtocol  string   `json:"carrierProtocol,omitempty"`
+		Name             string          `json:"name"`
+		Version          string          `json:"version"`
+		Category         string          `json:"category"`
+		Runtime          string          `json:"runtime"`
+		Key              string          `json:"key"`
+		Stages           []string        `json:"stages,omitempty"`
+		Publishable      bool            `json:"publishable"`
+		State            string          `json:"state,omitempty"`
+		DisplayName      string          `json:"displayName,omitempty"`
+		Description      string          `json:"description,omitempty"`
+		Note             string          `json:"note,omitempty"`
+		ConfigSchema     json.RawMessage `json:"configSchema,omitempty"`
+		ImplementationID string          `json:"implementationId,omitempty"`
+		CarrierProtocol  string          `json:"carrierProtocol,omitempty"`
 	}
 	catalog := compiler.NewWithRegistry(s.Registry).Catalog()
 	byKey := make(map[string]compiler.CapabilityEntry, len(catalog.Plugins))
@@ -182,6 +201,22 @@ func (s *Server) handlePlugins(w http.ResponseWriter, _ *http.Request) {
 			} else if string(m.Category) == "upstream_executor" {
 				note = "Host-managed upstream executor selected automatically by execution plan"
 			}
+			displayName := ""
+			description := ""
+			if m.Labels != nil {
+				displayName = m.Labels["displayName"]
+				description = m.Labels["description"]
+			}
+			var configSchema json.RawMessage
+			if raw := strings.TrimSpace(m.ConfigSchema); raw != "" {
+				var parsed any
+				if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+					slog.Warn("admin: invalid plugin config schema, omitting field",
+						"pluginKey", m.Key(), "reason", err)
+				} else {
+					configSchema = json.RawMessage(raw)
+				}
+			}
 			out = append(out, item{
 				Name:             m.Name,
 				Version:          m.Version,
@@ -191,7 +226,10 @@ func (s *Server) handlePlugins(w http.ResponseWriter, _ *http.Request) {
 				Stages:           stages,
 				Publishable:      publishable,
 				State:            state,
+				DisplayName:      displayName,
+				Description:      description,
 				Note:             note,
+				ConfigSchema:     configSchema,
 				ImplementationID: m.ImplementationID,
 				CarrierProtocol:  m.CarrierVersion,
 			})
@@ -270,6 +308,9 @@ func allPermissions() map[string]bool {
 		adminv1.PermissionStatusRead:         true,
 		adminv1.PermissionSnapshotRead:       true,
 		adminv1.PermissionDiagnosticsExplain: true,
+		adminv1.PermissionDiagnosticsProbe:   true,
+		adminv1.PermissionRevocationRead:     true,
+		adminv1.PermissionTelemetryRead:      true,
 	}
 }
 

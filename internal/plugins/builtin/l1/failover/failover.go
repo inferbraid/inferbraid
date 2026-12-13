@@ -78,16 +78,20 @@ func (i *instance) Failover(_ context.Context, in plugin.FailoverInput) (plugin.
 		return plugin.FailoverResult{}, nil
 	}
 	idx := indexOf(i.cfg.Order, in.FailedPoolID)
+	start := idx + 1
 	if idx < 0 {
 		// Unknown failure source: start from the first configured fallback.
-		idx = -1
+		start = 0
 	}
-	nextIdx := idx + 1
-	if nextIdx < 0 || nextIdx >= len(i.cfg.Order) {
-		return plugin.FailoverResult{}, nil
+	for nextIdx := start; nextIdx < len(i.cfg.Order); nextIdx++ {
+		next := i.cfg.Order[nextIdx]
+		if next == "" || next == in.FailedPoolID {
+			continue
+		}
+		// The host counts actual attempts, which need not start at Order[0].
+		return plugin.FailoverResult{NextPoolID: next}, nil
 	}
-	// The host counts actual attempts, which need not start at Order[0].
-	return plugin.FailoverResult{NextPoolID: i.cfg.Order[nextIdx]}, nil
+	return plugin.FailoverResult{}, nil
 }
 
 func retryable(kind string, allow []string) bool {

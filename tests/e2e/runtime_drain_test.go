@@ -39,7 +39,7 @@ func TestMergedDrainWaitsForServingStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	member := c.Snapshot().Members["merged-dp"]
-	stream := beginStream(t, client, process.dataURL, configuredAPIKey)
+	stream := beginStream(t, client, process.dataURL)
 	defer stream.response.Body.Close()
 	// Keep a second connection to the gateway alive before withdrawal, while
 	// the first one carries the long stream.

@@ -1,11 +1,15 @@
-import { useEffect, useState } from 'react'
-import { ClipboardCheck, RefreshCw, Send } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { ArrowUpRight, ClipboardCheck, RefreshCw, Send, TerminalSquare } from 'lucide-react'
 import type { PreviewResponse, Release, ResourceSelection, Status } from '../api/types'
-import { AdminAPIError } from '../api/client'
+import { AdminAPIError, type AdminClient } from '../api/client'
 import { describePublishReadiness, getReleaseGroups } from '../lib/release'
 import { blockingIssues, formatIssues, validateReleaseRequest, type FieldError } from '../lib/validation'
 import { DiffView } from './DiffView'
 import { MemberStatus } from './MemberStatus'
+import { ReleaseHistoryTab } from './releases/ReleaseHistoryTab'
+
+export type PublishNextView = 'models' | 'explain'
+export type PublishTab = 'publish' | 'history'
 
 export interface PublishPanelProps {
   status?: Status | null
@@ -25,6 +29,15 @@ export interface PublishPanelProps {
   buildSelections: (releaseGroup: string) => ResourceSelection[]
   /** True after a draft write in this session that has not been published yet. */
   unpublishedEdits?: boolean
+  /** Post-convergence navigation to Models Hub ('models') or Playground ('explain'). */
+  onOpenView?: (view: PublishNextView) => void
+  /** Admin client for the built-in History & Rollback tab. */
+  client?: AdminClient
+  /** Optional externally composed history tab (App may compose the page itself). */
+  historyTab?: ReactNode
+  /** Controlled tab API for App composition. */
+  activeTab?: PublishTab
+  onTabChange?: (tab: PublishTab) => void
 }
 
 export function PublishPanel({
@@ -35,7 +48,18 @@ export function PublishPanel({
   onRefreshRelease,
   buildSelections,
   unpublishedEdits = false,
+  onOpenView,
+  client,
+  historyTab,
+  activeTab,
+  onTabChange,
 }: PublishPanelProps) {
+  const [internalTab, setInternalTab] = useState<PublishTab>('publish')
+  const tab = activeTab ?? internalTab
+  function selectTab(next: PublishTab) {
+    if (onTabChange) onTabChange(next)
+    else setInternalTab(next)
+  }
   const [generatedRequestId, setGeneratedRequestId] = useState(makeRequestId)
   const [requestIdOverride, setRequestIdOverride] = useState<string>()
   const [selectedGroup, setSelectedGroup] = useState<string>()
@@ -206,7 +230,41 @@ export function PublishPanel({
   }
 
   return (
-    <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(320px,1fr)]" data-testid="publish-panel">
+    <div className="stack gap-5" data-testid="publish-panel">
+      <div className="flex flex-wrap gap-5 border-b border-slate-200" role="tablist" aria-label="Releases">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'publish'}
+          data-testid="publish-tab-drafts"
+          onClick={() => selectTab('publish')}
+          className={`-mb-px border-b-2 px-1 pb-3 text-sm font-semibold transition-colors ${
+            tab === 'publish' ? 'border-accent text-accent' : 'border-transparent text-slate-500 hover:text-slate-950'
+          }`}
+        >
+          Drafts &amp; Publish
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'history'}
+          data-testid="publish-tab-history"
+          onClick={() => selectTab('history')}
+          className={`-mb-px border-b-2 px-1 pb-3 text-sm font-semibold transition-colors ${
+            tab === 'history' ? 'border-accent text-accent' : 'border-transparent text-slate-500 hover:text-slate-950'
+          }`}
+        >
+          History &amp; Rollback
+        </button>
+      </div>
+      {tab === 'history' ? (
+        <div role="tabpanel" aria-label="History & Rollback">
+          {historyTab ?? (client && status
+            ? <ReleaseHistoryTab client={client} status={status} currentSelections={buildSelections} />
+            : <p className="muted text-sm">Release history requires an Admin client.</p>)}
+        </div>
+      ) : (
+      <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(320px,1fr)]" role="tabpanel" aria-label="Drafts & Publish">
       <div className="min-w-0 space-y-5">
         <section className="panel panel-body" aria-labelledby="prepare-title" aria-busy={busy}>
           <div>
@@ -325,6 +383,19 @@ export function PublishPanel({
           <p data-testid="convergence-banner" className={readiness.ready ? 'ok' : current ? 'warn' : 'muted'} aria-live="polite">
             {readiness.reason}
           </p>
+          {readiness.ready && onOpenView ? (
+            <div className="stack gap-2" data-testid="post-publish-actions">
+              <p className="muted text-xs">Verify the new plan end to end:</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn" data-testid="go-models-hub" onClick={() => onOpenView('models')}>
+                  <ArrowUpRight size={14} aria-hidden="true" /> Go to Models Hub to copy connect code
+                </button>
+                <button type="button" className="btn" data-testid="go-playground" onClick={() => onOpenView('explain')}>
+                  <TerminalSquare size={14} aria-hidden="true" /> Go to Playground and send a test request
+                </button>
+              </div>
+            </div>
+          ) : null}
           {current ? <MemberStatus release={current} /> : null}
         </section>
         <section className="panel panel-body" aria-labelledby="groups-title">
@@ -344,6 +415,8 @@ export function PublishPanel({
           )}
         </section>
       </div>
+      </div>
+      )}
     </div>
   )
 }

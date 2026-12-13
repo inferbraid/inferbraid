@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import type { ModelRoute, ModelRouteSpec, RouteTarget } from '../api/types'
+import type { BuiltinPluginInfo, ModelRoute, ModelRouteSpec, RouteTarget, StagePipeline } from '../api/types'
 import {
   buildL1Pipeline,
   failoverMaxAttempts,
@@ -10,16 +10,24 @@ import {
   withCurrent,
 } from '../lib/catalog'
 import { retainDraftOnConflict, type ConflictState } from '../lib/conflicts'
+import { isCrdSource } from '../lib/sources'
+import { PluginMountSelector } from './common/PluginMountSelector'
 import { SourceBadge } from './SourceBadge'
 
 export interface RouteFormProps {
   route: ModelRoute
   pools?: string[]
+  /** Existing entries in this namespace: the owning entry is always a dropdown. */
+  entries?: string[]
+  builtinPlugins?: BuiltinPluginInfo[]
+  onEntryChange?: (entryId: string) => void
   onSave: (spec: ModelRouteSpec, ifMatch: string) => Promise<ModelRoute>
   disabled?: boolean
 }
 
-export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProps) {
+export function RouteForm({
+  route, pools = [], entries, builtinPlugins, onEntryChange, onSave, disabled,
+}: RouteFormProps) {
   const [draft, setDraft] = useState<ModelRouteSpec>({
     ...route.spec,
     targets: route.spec.targets?.length ? route.spec.targets.map((target) => ({ ...target })) : [{ pool: '', weight: 100 }],
@@ -34,9 +42,21 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
   const [l1Preset, setL1Preset] = useState(() => l1PresetForPipeline(draft.l1Pipeline, targets))
   const [maxAttempts, setMaxAttempts] = useState(() => failoverMaxAttempts(route.spec.l1Pipeline))
   const l1Options = withCurrent(l1Presets.map((preset) => preset.id), [l1Preset])
+  const readOnlySource = isCrdSource(route.meta.source)
+  const locked = disabled || busy || readOnlySource
+  const entryOptions = withCurrent(entries ?? [], [route.entryId])
+
+  const [extraL1, setExtraL1] = useState<StagePipeline>({})
+
+  function patchL1(patch: StagePipeline) {
+    setExtraL1((prev) => ({ ...prev, ...patch }))
+    setDraft((prev) => ({ ...prev, l1Pipeline: { ...(prev.l1Pipeline ?? {}), ...patch } }))
+    setSaved(false)
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
+    if (readOnlySource) return
     if (!draft.operationId?.trim()) {
       setFormError('operationId is required')
       return
@@ -55,12 +75,14 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
     setBusy(true)
     setFormError(null)
     try {
+      // Only mounts explicitly added through the catalog editor survive a
+      // preset replacement; an explicit preset otherwise replaces a custom pipeline.
       const next: ModelRouteSpec = {
         ...draft,
         targets: nextTargets,
         l1Pipeline: l1Preset === 'custom'
           ? (draft.l1Pipeline ?? {})
-          : buildL1Pipeline(l1Preset, nextTargets, { maxAttempts }),
+          : { ...extraL1, ...buildL1Pipeline(l1Preset, nextTargets, { maxAttempts }) },
       }
       const savedRoute = await onSave(next, revision)
       setRevision(savedRoute.meta.revision)
@@ -94,11 +116,28 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
           <code data-testid="route-revision">{revision}</code>
         </p>
       </div>
+      {readOnlySource ? (
+        <p className="warn" role="status" data-testid="crd-readonly-warning">
+          This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.
+        </p>
+      ) : null}
+      <label>
+        Owning entry
+        <select
+          value={route.entryId}
+          disabled={locked || !onEntryChange}
+          data-testid="field-route-entry"
+          onChange={(ev) => onEntryChange?.(ev.target.value)}
+        >
+          {entryOptions.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
+        </select>
+        <span className="muted text-xs">Routes live under /entries/{'{id}'}/routes/{'{key}'}; the parent is always an existing entry.</span>
+      </label>
       <label>
         Model name
         <input
           value={draft.model ?? ''}
-          disabled={disabled || busy}
+          disabled={locked}
           onChange={(ev) => {
             setDraft((prev) => ({ ...prev, model: ev.target.value || undefined }))
             setSaved(false)
@@ -110,7 +149,7 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
         Route key
         <input
           value={draft.routeKey ?? ''}
-          disabled={disabled || busy}
+          disabled={locked}
           onChange={(ev) => {
             setDraft((prev) => ({ ...prev, routeKey: ev.target.value || undefined }))
             setSaved(false)
@@ -121,7 +160,7 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
         Operation ID
         <input
           value={draft.operationId}
-          disabled={disabled || busy}
+          disabled={locked}
           onChange={(ev) => {
             setDraft((prev) => ({ ...prev, operationId: ev.target.value }))
             setSaved(false)
@@ -131,14 +170,16 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
       </label>
       <div className="stack">
         <p className="font-medium">Backend pools</p>
-        <p className="muted text-xs">Weights choose the pool (L1). Weight 0 stays out of normal traffic and is only a fallback target.</p>
+        <p className="muted text-xs" data-testid="route-weight-hint">
+          Structured pool weights choose the pool (L1). Weight 0 stays out of normal traffic and is only a failover backup.
+        </p>
         {targets.map((target, index) => (
           <div className="grid grid-cols-[minmax(0,1fr)_6rem_auto] items-end gap-2" key={`${target.pool}-${index}`}>
             <label>
               {index === 0 ? 'Backend pool' : `Pool ${index + 1}`}
               <select
                 value={target.pool}
-                disabled={disabled || busy || poolOptions.length === 0}
+                disabled={locked || poolOptions.length === 0}
                 data-testid={index === 0 ? 'field-route-pool' : `field-route-pool-${index}`}
                 onChange={(ev) => updateTarget(index, { pool: ev.target.value })}
               >
@@ -152,19 +193,20 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
                 type="number"
                 min={0}
                 value={target.weight}
-                disabled={disabled || busy}
+                disabled={locked}
+                data-testid={index === 0 ? 'field-route-weight' : `field-route-weight-${index}`}
                 onChange={(ev) => updateTarget(index, { weight: Number(ev.target.value) })}
               />
             </label>
             {targets.length > 1 ? (
-              <button type="button" className="btn" disabled={disabled || busy} onClick={() => removeTarget(index)}>Remove</button>
+              <button type="button" className="btn" disabled={locked} onClick={() => removeTarget(index)}>Remove</button>
             ) : <span />}
           </div>
         ))}
         <button
           type="button"
           className="btn"
-          disabled={disabled || busy || poolOptions.length === 0}
+          disabled={locked || poolOptions.length === 0}
           onClick={() => updateTargets([...targets, { pool: '', weight: 0 }])}
         >
           Add pool target
@@ -174,7 +216,7 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
         L1 scheduling
         <select
           value={l1Preset}
-          disabled={disabled || busy}
+          disabled={locked}
           data-testid="field-route-l1-preset"
           onChange={(ev) => {
             setL1Preset(ev.target.value)
@@ -195,6 +237,17 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
         {l1PresetById(l1Preset)?.description
           ?? 'This pipeline is kept as-is unless you choose a preset to replace it.'}
       </p>
+      <PluginMountSelector
+        label="L1 Filter plugins (catalog-driven)"
+        catalog={builtinPlugins}
+        category="l1"
+        stages={['Filter']}
+        mounts={draft.l1Pipeline?.filter ?? []}
+        onChange={(mounts) => patchL1({ filter: mounts })}
+        disabled={locked}
+        description="Only publishable L1 plugins declaring the Filter stage appear here; configuration uses the same Schema editor as the plugin center."
+        testId="route-l1-mounts"
+      />
       {l1Preset === 'weights-failover' ? (
         <div className="stack gap-2">
           {targets.filter((target) => target.pool.trim()).length < 2 ? (
@@ -209,7 +262,7 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
               min={1}
               max={maxEditableL1FailoverAttempts}
               value={maxAttempts}
-              disabled={disabled || busy}
+              disabled={locked}
               data-testid="field-route-failover-attempts"
               onChange={(ev) => {
                 setMaxAttempts(Math.max(1, Number(ev.target.value) || 1))
@@ -228,7 +281,7 @@ export function RouteForm({ route, pools = [], onSave, disabled }: RouteFormProp
       {formError && !conflict ? <p className="error" role="alert">{formError}</p> : null}
       {saved ? <p className="ok" role="status">Draft saved. Publish a release to apply the change.</p> : null}
       <div className="border-t border-slate-200 pt-3">
-        <button type="submit" className="btn btn-primary" disabled={disabled || busy}>
+        <button type="submit" className="btn btn-primary" disabled={locked}>
           {busy ? 'Saving…' : 'Save draft'}
         </button>
       </div>

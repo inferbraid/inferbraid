@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type { Credential, CredentialWrite } from '../api/types'
 import { isRedactedMetadataValue, redactSecretEcho } from '../lib/secrets'
+import { isCrdSource } from '../lib/sources'
 import { validateCredentialWrite, type FieldError } from '../lib/validation'
 
 export interface CredentialFormProps {
@@ -15,9 +16,12 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
   const [submitted, setSubmitted] = useState(false)
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const readOnlySource = isCrdSource(existing?.meta.source)
+  const locked = disabled || busy || readOnlySource
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
+    if (readOnlySource) return
     const write: CredentialWrite = { material }
     const fieldErrors = validateCredentialWrite(write)
     setErrors(fieldErrors)
@@ -40,6 +44,11 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
   return (
     <form className="stack" onSubmit={handleSubmit} aria-busy={busy} data-testid="credential-form">
       <h3 className="wrap-anywhere">{existing?.meta.name ?? 'New credential'}</h3>
+      {readOnlySource ? (
+        <p className="warn" role="status" data-testid="crd-readonly-warning">
+          This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.
+        </p>
+      ) : null}
       {existing ? (
         <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
           <p className="muted">
@@ -74,7 +83,7 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
           autoComplete="off"
           value={material}
           aria-describedby="credential-hint"
-          disabled={disabled || busy}
+          disabled={locked}
           onChange={(ev) => {
             setMaterial(ev.target.value)
             if (submitted) setSubmitted(false)
@@ -99,7 +108,7 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
         </p>
       ) : null}
       <div className="border-t border-slate-200 pt-3">
-        <button type="submit" className="btn btn-primary" disabled={disabled || busy}>
+        <button type="submit" className="btn btn-primary" disabled={locked}>
           {busy ? 'Writing…' : 'Write credential version'}
         </button>
       </div>

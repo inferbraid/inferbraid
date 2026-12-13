@@ -84,6 +84,132 @@ func ParseOpenAIChatUsage(payload []byte, stream bool) (Usage, bool) {
 	return empty, false
 }
 
+// ParseOpenAIResponsesUsage extracts upstream-reported token counts from an
+// OpenAI Responses API JSON response or from the data frames of an SSE
+// response. It never estimates counts. Explicit zero values remain non-nil
+// pointers; a partial set is UsagePartial and no usage object is UsageMissing.
+func ParseOpenAIResponsesUsage(payload []byte, stream bool) (Usage, bool) {
+	return parseUsageFrames(payload, stream, openAIResponsesUsage)
+}
+
+// ParseAnthropicMessagesUsage extracts upstream-reported token counts from an
+// Anthropic Messages API JSON response or from the data frames of an SSE
+// response. Anthropic does not report a total token count, so TotalTokens
+// stays nil; explicit zero values remain non-nil pointers.
+func ParseAnthropicMessagesUsage(payload []byte, stream bool) (Usage, bool) {
+	return parseUsageFrames(payload, stream, anthropicMessagesUsage)
+}
+
+// parseUsageFrames walks JSON or SSE data frames and lets the protocol adapter
+// fold authoritative counts. Frame order is preserved for cumulative streams.
+func parseUsageFrames(payload []byte, stream bool, fold func([]byte, *Usage) bool) (Usage, bool) {
+	if len(bytes.TrimSpace(payload)) == 0 {
+		return Usage{Availability: UsageMissing}, false
+	}
+	frames := make([][]byte, 0, 2)
+	if stream {
+		for line := range bytes.SplitSeq(payload, []byte{'\n'}) {
+			line = bytes.TrimSpace(line)
+			if !bytes.HasPrefix(line, []byte("data:")) {
+				continue
+			}
+			data := bytes.TrimSpace(line[len("data:"):])
+			if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
+				continue
+			}
+			frames = append(frames, data)
+		}
+	} else {
+		frames = append(frames, payload)
+	}
+	usage := Usage{Availability: UsageMissing}
+	seen := false
+	for _, frame := range frames {
+		if fold(frame, &usage) {
+			seen = true
+		}
+	}
+	if !seen {
+		return Usage{Availability: UsageMissing}, false
+	}
+	return usage, true
+}
+
+func openAIResponsesUsage(frame []byte, usage *Usage) bool {
+	var envelope struct {
+		Usage    json.RawMessage `json:"usage"`
+		Response struct {
+			Usage json.RawMessage `json:"usage"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(frame, &envelope); err != nil {
+		return false
+	}
+	raw := envelope.Usage
+	if len(raw) == 0 {
+		raw = envelope.Response.Usage
+	}
+	var counts struct {
+		Input  *int64 `json:"input_tokens"`
+		Output *int64 `json:"output_tokens"`
+		Total  *int64 `json:"total_tokens"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &counts) != nil {
+		return false
+	}
+	if counts.Input == nil && counts.Output == nil && counts.Total == nil {
+		return false
+	}
+	usage.InputTokens, usage.OutputTokens, usage.TotalTokens = counts.Input, counts.Output, counts.Total
+	usage.Availability = UsagePartial
+	if counts.Input != nil && counts.Output != nil && counts.Total != nil {
+		usage.Availability = UsageReported
+	}
+	usage.Semantics = "cumulative"
+	return true
+}
+
+func anthropicMessagesUsage(frame []byte, usage *Usage) bool {
+	var envelope struct {
+		Usage   json.RawMessage `json:"usage"`
+		Message struct {
+			Usage json.RawMessage `json:"usage"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(frame, &envelope); err != nil {
+		return false
+	}
+	raw := envelope.Usage
+	if len(raw) == 0 {
+		raw = envelope.Message.Usage
+	}
+	var counts struct {
+		Input  *int64 `json:"input_tokens"`
+		Output *int64 `json:"output_tokens"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &counts) != nil {
+		return false
+	}
+	if counts.Input == nil && counts.Output == nil {
+		return false
+	}
+	// message_delta frames carry the cumulative final output count; fold them
+	// into the input count reported by message_start.
+	if counts.Input != nil {
+		usage.InputTokens = counts.Input
+	}
+	if counts.Output != nil {
+		usage.OutputTokens = counts.Output
+	}
+	usage.TotalTokens = nil
+	usage.Availability = UsagePartial
+	if usage.InputTokens != nil && usage.OutputTokens != nil {
+		usage.Availability = UsageReported
+	}
+	usage.Semantics = "cumulative"
+	return true
+}
+
 // ChatRequest is the minimal chat.v1 operation-family request.
 type ChatRequest struct {
 	Version         string        `json:"version"`

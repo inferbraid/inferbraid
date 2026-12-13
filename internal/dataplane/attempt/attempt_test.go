@@ -3,6 +3,7 @@ package attempt_test
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/inferbraid/inferbraid/internal/dataplane/attempt"
@@ -35,5 +36,17 @@ func TestClassifySendEvidence(t *testing.T) {
 				t.Fatalf("Classify(%v, %v) = %#v", tt.wrote, tt.err, got)
 			}
 		})
+	}
+}
+
+func TestClassifyWithConnectionTreatsEarlyPeerCloseAsUnknown(t *testing.T) {
+	t.Parallel()
+	got := attempt.ClassifyWithConnection(false, true, io.EOF)
+	if got.State != plugin.SendStateUnknown {
+		t.Fatalf("connected early close = %#v, want unknown send", got)
+	}
+	dial := attempt.ClassifyWithConnection(false, false, errors.New("dial failed"))
+	if dial.State != plugin.SendStateNotSent || !dial.AllStepsNotSent {
+		t.Fatalf("failed dial = %#v, want proven not sent", dial)
 	}
 }

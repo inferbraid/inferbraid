@@ -247,7 +247,7 @@ func TestAdminErrorCompatibility(t *testing.T) {
 func TestAdminPathsDeclarePermissions(t *testing.T) {
 	t.Parallel()
 	spec := readText(t, "../../api/admin/v1/openapi.yaml")
-	for _, path := range []string{
+	required := []string{
 		"/admin/v1/namespaces/{ns}/credentials/{name}",
 		"/admin/v1/namespaces/{ns}/plugins/{name}/versions/{ver}",
 		"/admin/v1/namespaces/{ns}/pools/{name}",
@@ -260,7 +260,26 @@ func TestAdminPathsDeclarePermissions(t *testing.T) {
 		"/admin/v1/status",
 		"/admin/v1/snapshot",
 		"/admin/v1/diagnostics/explain",
-	} {
+		"/admin/v1/namespaces/{ns}/diagnostics/probe-upstream",
+		"/admin/v1/telemetry/status",
+		"/admin/v1/telemetry/overview",
+		"/admin/v1/telemetry/logs",
+		"/admin/v1/telemetry/caller-keys/stats",
+		"/admin/v1/version",
+		"/admin/v1/release-groups/{group}/status",
+		"/admin/v1/releases/{id}",
+		"/admin/v1/namespaces/{ns}/caller-keys",
+		"/admin/v1/namespaces/{ns}/caller-keys/{name}",
+		"/admin/v1/namespaces/{ns}/discovery/bindings",
+		"/admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/writer",
+		"/admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/endpoints",
+		"/admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/observations",
+		"/admin/v1/namespaces/{ns}/discovery/bindings/{bindingId}/observations/ack",
+		"/admin/v1/withdrawals/{id}",
+		"/admin/v1/withdrawals/{id}/ingress-confirmation",
+		"/admin/v1/withdrawals/{id}/termination-confirmation",
+	}
+	for _, path := range required {
 		index := strings.Index(spec, "  "+path+":")
 		if index < 0 {
 			t.Errorf("missing Admin path %s", path)
@@ -274,6 +293,22 @@ func TestAdminPathsDeclarePermissions(t *testing.T) {
 		if !strings.Contains(block, "x-inferbraid-permission:") {
 			t.Errorf("Admin path %s has no permission declaration", path)
 		}
+	}
+	// Derive the permission-bearing paths from the loaded spec so a newly
+	// documented operation cannot bypass the explicit enumeration above.
+	declared := map[string]bool{}
+	for path, item := range loadAdminOpenAPI(t).Paths.Map() {
+		for _, op := range item.Operations() {
+			if operationPermission(op) != "" {
+				declared[path] = true
+			}
+		}
+	}
+	for _, path := range required {
+		delete(declared, path)
+	}
+	for path := range declared {
+		t.Errorf("permission-bearing Admin path %s is not explicitly checked", path)
 	}
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/logobs"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/oteltrace"
 	promobs "github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/prometheus"
+	telemetryobs "github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/telemetry"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/jsonpassthrough"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaichat"
@@ -110,6 +111,7 @@ func RegisterAllWithHost(r *registry.Registry, host HostInterfaces) error {
 		oteltrace.Factory{},
 		accesslog.Factory{Writer: host.AccessLog},
 		httpbatch.Factory{},
+		telemetryobs.Factory{},
 		vllm.Factory{},
 		sglang.Factory{},
 		genericprom.Factory{},

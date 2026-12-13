@@ -1,50 +1,68 @@
 import { useState, type FormEvent } from 'react'
-import type { BackendPool, BackendPoolSpec, StagePipeline } from '../api/types'
+import type {
+  BackendPool, BackendPoolSpec, BuiltinPluginInfo, Endpoint, ProbeUpstreamResponse, StagePipeline,
+} from '../api/types'
 import { l2Presets, withCurrent } from '../lib/catalog'
 import { newEndpointID } from '../lib/createResource'
 import { retainDraftOnConflict, type ConflictState } from '../lib/conflicts'
+import { METRICS_STAGE } from '../lib/pluginSchema'
+import { isCrdSource } from '../lib/sources'
 import { validateBackendPoolSpec } from '../lib/validation'
 import { L2StageEditor } from './L2StageEditor'
+import { PluginMountSelector } from './common/PluginMountSelector'
 import { SourceBadge } from './SourceBadge'
 import { NameSelect } from './NameSelect'
 
 export interface PoolFormProps {
   pool: BackendPool
   credentials?: string[]
+  builtinPlugins?: BuiltinPluginInfo[]
   onSave: (spec: BackendPoolSpec, ifMatch: string) => Promise<BackendPool>
+  onProbeUpstream?: (poolName: string) => Promise<ProbeUpstreamResponse>
   disabled?: boolean
 }
 
-export function PoolForm({ pool, credentials = [], onSave, disabled }: PoolFormProps) {
+const CONTROL_PLANE_UNREACHABLE = 'control_plane_network_unreachable'
+
+export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onProbeUpstream, disabled }: PoolFormProps) {
   const [draft, setDraft] = useState<BackendPoolSpec>({ ...pool.spec })
   const [revision, setRevision] = useState(pool.meta.revision)
   const [conflict, setConflict] = useState<ConflictState<BackendPoolSpec> | null>(null)
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
+  const [probing, setProbing] = useState(false)
+  const [probeResult, setProbeResult] = useState<ProbeUpstreamResponse | null>(null)
+  const [probeError, setProbeError] = useState<string | null>(null)
   const endpoints = draft.staticEndpoints ?? []
-  const readOnlySource = pool.meta.source?.kind === 'crd'
+  const readOnlySource = isCrdSource(pool.meta.source)
+  const locked = disabled || busy || readOnlySource
   const credentialOptions = withCurrent(credentials, [draft.credentialRef])
+  const selfHosted = draft.kind === 'self_hosted'
 
-  function updateEndpointAddress(index: number, address: string) {
-    const next = [...(draft.staticEndpoints ?? [])]
-    if (next[index]) next[index] = { ...next[index], address }
-    else next.push({ id: newEndpointID(next), generation: '1', address, selectable: true })
-    setDraft((prev) => ({ ...prev, staticEndpoints: next }))
+  function patch(patchValue: Partial<BackendPoolSpec>) {
+    setDraft((prev) => ({ ...prev, ...patchValue }))
     setSaved(false)
+  }
+
+  function setEndpoints(next: Endpoint[]) {
+    patch({ staticEndpoints: next })
+  }
+
+  function updateEndpoint(index: number, patchValue: Partial<Endpoint>) {
+    const next = [...(draft.staticEndpoints ?? [])]
+    if (next[index]) next[index] = { ...next[index], ...patchValue }
+    else next.push({ id: newEndpointID(next), generation: '1', address: '', selectable: true, ...patchValue })
+    setEndpoints(next)
   }
 
   function addEndpoint() {
-    const next = [...(draft.staticEndpoints ?? [])]
-    next.push({ id: newEndpointID(next), generation: '1', address: '', selectable: true })
-    setDraft((prev) => ({ ...prev, staticEndpoints: next }))
-    setSaved(false)
+    if (!selfHosted) return
+    setEndpoints([...(draft.staticEndpoints ?? []), { id: newEndpointID(draft.staticEndpoints ?? []), generation: '1', address: '', selectable: true }])
   }
 
   function removeEndpoint(index: number) {
-    const next = (draft.staticEndpoints ?? []).filter((_, item) => item !== index)
-    setDraft((prev) => ({ ...prev, staticEndpoints: next }))
-    setSaved(false)
+    setEndpoints((draft.staticEndpoints ?? []).filter((_, item) => item !== index))
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -53,11 +71,20 @@ export function PoolForm({ pool, credentials = [], onSave, disabled }: PoolFormP
     const staticEndpoints = (draft.staticEndpoints ?? [])
       .map((endpoint) => ({ ...endpoint, address: endpoint.address.trim() }))
       .filter((endpoint) => endpoint.address)
+      .slice(0, selfHosted ? undefined : 1)
     if (staticEndpoints.length === 0) {
       setFormError('At least one endpoint URL is required')
       return
     }
-    const next = { ...draft, staticEndpoints }
+    if (selfHosted && !draft.upstreamModel?.trim()) {
+      setFormError('upstreamModel is required for self-hosted pools')
+      return
+    }
+    const next: BackendPoolSpec = {
+      ...draft,
+      ...(selfHosted ? { l2Pipeline: draft.l2Pipeline ?? {} } : { l2Pipeline: {} }),
+      staticEndpoints,
+    }
     const invalid = validateBackendPoolSpec(next)[0]
     if (invalid) {
       setFormError(`${invalid.field}: ${invalid.message}`)
@@ -96,15 +123,16 @@ export function PoolForm({ pool, credentials = [], onSave, disabled }: PoolFormP
         </p>
       </div>
       {readOnlySource ? (
-        <p className="warn">
-          This pool is managed by Kubernetes. Edit the CRD source for lasting changes; Admin edits may be overwritten on reconcile.
+        <p className="warn" role="status" data-testid="crd-readonly-warning">
+          This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.
+          Admin edits may be overwritten on reconcile.
         </p>
       ) : null}
       <label>
         Pool type
         <select
           value={draft.kind}
-          disabled={disabled || busy || readOnlySource}
+          disabled={locked}
           onChange={(ev) => {
             const nextKind = ev.target.value
             setDraft((prev) => ({
@@ -127,20 +155,41 @@ export function PoolForm({ pool, credentials = [], onSave, disabled }: PoolFormP
           ))}
         </select>
       </label>
-      {draft.kind === 'external' ? (
-        <p className="muted text-xs">
-          External API pools skip L2 entirely. Protocol <code>{draft.protocol?.active || 'openai-chat@builtin'}</code>.
+
+      {selfHosted ? (
+        <p className="muted text-xs rounded-lg border border-slate-200 bg-slate-50 p-3" data-testid="self-hosted-hint">
+          Self-hosted: one <code>upstreamModel</code> sent upstream, multiple replica endpoints, Metrics collectors and publishable L2 stages.
+          Sync Models is not available: replica addresses are not public model names.
         </p>
       ) : (
-        <L2StageEditor
-          pipeline={draft.l2Pipeline ?? {}}
-          disabled={disabled || busy || readOnlySource}
-          onChange={(l2Pipeline) => {
-            setDraft((prev) => ({ ...prev, l2Pipeline }))
-            setSaved(false)
-          }}
-        />
+        <p className="muted text-xs rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900" data-testid="external-hint">
+          External API: one HTTPS base URL plus an upstream credential reference. L2 is skipped entirely.
+          After a successful control-plane probe, use the pool row <strong>Sync</strong> action to create route drafts.
+        </p>
       )}
+
+      {selfHosted ? (
+        <>
+          <L2StageEditor
+            pipeline={draft.l2Pipeline ?? {}}
+            builtinPlugins={builtinPlugins}
+            disabled={locked}
+            onChange={(l2Pipeline) => patch({ l2Pipeline })}
+          />
+          <PluginMountSelector
+            label="Metrics collectors (catalog-driven)"
+            catalog={builtinPlugins}
+            category="metrics"
+            stages={[METRICS_STAGE]}
+            mounts={draft.metricsCollectors ?? []}
+            onChange={(mounts) => patch({ metricsCollectors: mounts })}
+            disabled={locked}
+            description="Publishable metrics_collector / CollectSignals plugins write KV and load signals into the data-plane runtime view."
+            testId="pool-metrics-collectors"
+          />
+        </>
+      ) : null}
+
       <p className="muted text-xs">
         Protocol <code>{draft.protocol?.active || 'openai-chat@builtin'}</code> (fixed in this console; change via Admin API if needed).
       </p>
@@ -148,56 +197,130 @@ export function PoolForm({ pool, credentials = [], onSave, disabled }: PoolFormP
         Upstream model
         <input
           value={draft.upstreamModel ?? ''}
-          disabled={disabled || busy || readOnlySource}
-          onChange={(ev) => {
-            setDraft((prev) => ({ ...prev, upstreamModel: ev.target.value || undefined }))
-            setSaved(false)
-          }}
+          disabled={locked}
+          data-testid={selfHosted ? 'field-pool-upstream-model' : undefined}
+          onChange={(ev) => patch({ upstreamModel: ev.target.value || undefined })}
         />
       </label>
+      <p className="hint" data-testid="pool-upstream-model-hint">
+        {selfHosted
+          ? 'Required for self-hosted pools: this is the model name sent to every replica; public names live in ModelRoute.'
+          : 'Optional rewrite for external upstreams. Public model names are declared in ModelRoute.'}
+      </p>
       <NameSelect
         label="Credential name"
         values={credentialOptions}
         value={draft.credentialRef ?? ''}
         allowEmpty
         emptyLabel="No upstream authentication"
-        disabled={disabled || busy || readOnlySource}
+        disabled={locked}
         testId="field-pool-credential"
         hint={credentials.length === 0 ? 'No credentials in this namespace. Create one before selecting it.' : 'Same namespace only.'}
-        onChange={(credentialRef) => {
-          setDraft((prev) => ({
-            ...prev,
-            credentialRef: credentialRef || undefined,
-            upstreamAuth: credentialRef ? 'credential' : 'none',
-          }))
-          setSaved(false)
-        }}
+        onChange={(credentialRef) => patch({
+          credentialRef: credentialRef || undefined,
+          upstreamAuth: credentialRef ? 'credential' : 'none',
+        })}
       />
       <div className="stack">
-        <p className="font-medium">Endpoints</p>
-        <p className="muted text-xs">Self-hosted pools use every selectable endpoint for in-pool routing. External pools use the list as upstream bases.</p>
-        {(endpoints.length ? endpoints : [{ id: 'primary', generation: '1', address: '', selectable: true }]).map((endpoint, index) => (
-          <div className="flex items-end gap-2" key={`${endpoint.id}-${index}`}>
-            <label className="min-w-0 flex-1">
-              {index === 0 ? 'Endpoint URL' : `Endpoint ${index + 1}`}
-              <input
-                value={endpoint.address}
-                disabled={disabled || busy || readOnlySource}
-                placeholder="https://models.example.test"
-                onChange={(ev) => updateEndpointAddress(index, ev.target.value)}
-                data-testid={index === 0 ? 'field-pool-endpoint' : `field-pool-endpoint-${index}`}
-              />
-            </label>
-            {endpoints.length > 1 ? (
-              <button type="button" className="btn" disabled={disabled || busy || readOnlySource} onClick={() => removeEndpoint(index)}>
-                Remove
-              </button>
+        <p className="font-medium">{selfHosted ? 'Replica endpoints' : 'Upstream base URL'}</p>
+        <p className="muted text-xs">
+          {selfHosted
+            ? 'Every selectable endpoint is a candidate for in-pool L2 scheduling; IDs are stable identities.'
+            : 'External pools use exactly one HTTPS upstream base.'}
+        </p>
+        {(endpoints.length ? (selfHosted ? endpoints : endpoints.slice(0, 1)) : [{ id: 'primary', generation: '1', address: '', selectable: true }]).map((endpoint, index) => (
+          <div className="stack gap-2 rounded-lg border border-slate-200 p-3" key={`${endpoint.id}-${index}`} data-testid={`pool-endpoint-row-${index}`}>
+            <div className="flex items-end gap-2">
+              <label className="min-w-0 flex-1">
+                {index === 0 ? 'Endpoint URL' : `Endpoint ${index + 1}`}
+                <input
+                  value={endpoint.address}
+                  disabled={locked}
+                  placeholder="https://models.example.test"
+                  onChange={(ev) => updateEndpoint(index, { address: ev.target.value })}
+                  data-testid={index === 0 ? 'field-pool-endpoint' : `field-pool-endpoint-${index}`}
+                />
+              </label>
+              {selfHosted && endpoints.length > 1 ? (
+                <button type="button" className="btn" disabled={locked} onClick={() => removeEndpoint(index)} data-testid={`remove-pool-endpoint-${index}`}>
+                  Remove
+                </button>
+              ) : null}
+            </div>
+            {selfHosted ? (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label>
+                  Endpoint ID
+                  <input
+                    value={endpoint.id}
+                    disabled={locked}
+                    data-testid={`field-pool-endpoint-id-${index}`}
+                    onChange={(ev) => updateEndpoint(index, { id: ev.target.value })}
+                  />
+                </label>
+                <label className="choice">
+                  <input
+                    type="checkbox"
+                    checked={endpoint.selectable}
+                    disabled={locked}
+                    data-testid={`field-pool-endpoint-selectable-${index}`}
+                    onChange={(ev) => updateEndpoint(index, { selectable: ev.target.checked })}
+                  />
+                  <span>Selectable for in-pool routing</span>
+                </label>
+              </div>
             ) : null}
           </div>
         ))}
-        <button type="button" className="btn" disabled={disabled || busy || readOnlySource} onClick={addEndpoint}>
-          Add endpoint
-        </button>
+        {selfHosted ? (
+          <button type="button" className="btn" disabled={locked} onClick={addEndpoint} data-testid="add-pool-endpoint">
+            Add endpoint
+          </button>
+        ) : null}
+        {onProbeUpstream ? (
+          <div className="stack gap-2 border-t border-slate-200 pt-3">
+            <p className="font-medium text-sm">Probe upstream</p>
+            <p className="muted text-xs">Runs from the control-plane network using the saved pool declaration when possible.</p>
+            <button
+              type="button"
+              className="btn btn-secondary w-fit"
+              data-testid="pool-probe-upstream"
+              disabled={locked || probing}
+              onClick={() => {
+                if (!onProbeUpstream) return
+                setProbing(true)
+                setProbeError(null)
+                void onProbeUpstream(pool.meta.name)
+                  .then((response) => setProbeResult(response))
+                  .catch((err) => setProbeError(err instanceof Error ? err.message : 'Probe failed'))
+                  .finally(() => setProbing(false))
+              }}
+            >
+              {probing ? 'Probing…' : 'Probe from control plane'}
+            </button>
+            {probeResult ? (
+              <div className="stack gap-1 text-sm" data-testid="pool-probe-result" role="status">
+                <p>
+                  <span className="badge badge-neutral" data-testid="pool-probe-origin">
+                    probeOrigin: {probeResult.probeOrigin || 'control-plane'}
+                  </span>{' '}
+                  {probeResult.ok ? 'OK' : 'Failed'} · {probeResult.statusCode ?? '—'} ·{' '}
+                  {probeResult.latencyMs ?? '—'} ms · {probeResult.modelCount ?? probeResult.models?.length ?? 0} models
+                </p>
+                {!probeResult.ok ? (
+                  <p className={probeResult.errorCode === CONTROL_PLANE_UNREACHABLE ? 'warn' : 'error'} data-testid="pool-probe-failure">
+                    {probeResult.errorCode === CONTROL_PLANE_UNREACHABLE
+                      ? 'Control-plane network unreachable: the control plane cannot reach this address. This is not an upstream channel failure; forwarding happens on the data plane.'
+                      : `Failed: ${probeResult.message ?? probeResult.errorCode ?? 'unknown'}`}
+                  </p>
+                ) : (
+                  <p className="hint">A successful probe does not prove that the data plane can forward after publishing.</p>
+                )}
+              </div>
+            ) : null}
+            {probeError ? <p className="error" role="alert">{probeError}</p> : null}
+          </div>
+        ) : null}
       </div>
       {conflict ? (
         <p className="warn" role="alert" data-testid="conflict-banner">
@@ -208,7 +331,7 @@ export function PoolForm({ pool, credentials = [], onSave, disabled }: PoolFormP
       {formError && !conflict ? <p className="error" role="alert">{formError}</p> : null}
       {saved ? <p className="ok" role="status">Draft saved. Publish a release to apply the change.</p> : null}
       <div className="border-t border-slate-200 pt-3">
-        <button type="submit" className="btn btn-primary" disabled={disabled || busy || readOnlySource}>
+        <button type="submit" className="btn btn-primary" disabled={locked}>
           {busy ? 'Saving…' : 'Save draft'}
         </button>
       </div>

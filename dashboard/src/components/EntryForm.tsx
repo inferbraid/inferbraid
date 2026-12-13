@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import type { Entry, EntrySpec, PluginMount } from '../api/types'
+import type { BuiltinPluginInfo, Entry, EntrySpec, PluginMount } from '../api/types'
+import type { WorkspaceView } from './SideNav'
 import {
   apiKeyRowsFromConfig, buildPrimaryAuth, emptyForwardDraft, emptyJwtDraft,
   forwardDraftFromConfig, isGlobalApiKeysConfig, jwtDraftFromConfig,
@@ -14,16 +15,35 @@ import {
   withCurrent,
 } from '../lib/catalog'
 import { retainDraftOnConflict, type ConflictState } from '../lib/conflicts'
+import { authPlugins, findPlugin, mountActive, observerPlugins, schemaForPlugin } from '../lib/pluginSchema'
+import { isCrdSource } from '../lib/sources'
 import { validateEntrySpec, type FieldError } from '../lib/validation'
 import { CallerAuthEditor } from './CallerAuthFields'
+import { isHostManagedMount } from './common/hostManaged'
+import { SchemaConfigEditor } from './SchemaConfigEditor'
 import { SourceBadge } from './SourceBadge'
+
+/** Minimal route identity for the parent/child list inside the Entry editor. */
+export interface EntryRouteSummary {
+  namespace: string
+  name: string
+  entryId: string
+  model?: string
+  revision?: string
+}
 
 export interface EntryFormProps {
   entry: Entry
+  builtinPlugins?: BuiltinPluginInfo[]
   onSave: (spec: EntrySpec, ifMatch: string) => Promise<Entry>
   disabled?: boolean
   /** Known release groups from Admin status; used for a simple select when present. */
   groups?: string[]
+  /** Child routes of this entry (from the Admin snapshot). */
+  routes?: EntryRouteSummary[]
+  onAddRoute?: (entryId: string) => void
+  onEditRoute?: (route: EntryRouteSummary) => void
+  onOpenView?: (view: WorkspaceView) => void
 }
 
 const DEFAULT_LISTENER = 'data'
@@ -31,7 +51,9 @@ const DEFAULT_PROTOCOL = 'openai-chat@builtin'
 
 type EntryWithAuthMode = Entry & { authMode?: 'public' | 'trusted' }
 
-export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormProps) {
+export function EntryForm({
+  entry, builtinPlugins, onSave, disabled, groups = [], routes, onAddRoute, onEditRoute, onOpenView,
+}: EntryFormProps) {
   const savedWithMode = entry as EntryWithAuthMode
   const [draft, setDraft] = useState<EntrySpec>({
     ...entry.spec,
@@ -66,18 +88,42 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
     savedAuth?.active === 'forward-auth@builtin' ? forwardDraftFromConfig(savedAuth.config) : emptyForwardDraft()
   ))
   const groupOptions = groups.length ? groups : [draft.releaseGroup].filter(Boolean)
-  const authOptions = withPlugin(builtinAuthPlugins, savedAuth?.active)
+  // Catalog-driven options; the small legacy list is only a fallback when an
+  // older Admin returns no plugin catalog at all.
+  const dynamicAuth = authPlugins(builtinPlugins).map(mountActive)
+  const dynamicObservers = observerPlugins(builtinPlugins).map(mountActive)
+  const authOptions = withPlugin(dynamicAuth.length ? dynamicAuth : [...builtinAuthPlugins], savedAuth?.active)
   const [observers, setObservers] = useState<string[]>(() => observerActives(entry.spec.observerPlugins))
-  const observerOptions = withCurrent([...builtinObserverPlugins], observers)
+  const observerOptions = withCurrent(dynamicObservers.length ? dynamicObservers : [...builtinObserverPlugins], observers)
+    .filter((item) => !isHostManagedMount(item))
+  const readOnlySource = isCrdSource(entry.meta.source)
+  const locked = disabled || busy || readOnlySource
+  const childRoutes = (routes ?? []).filter((route) =>
+    route.entryId === entry.meta.name && route.namespace === entry.meta.namespace,
+  )
 
   function update<K extends keyof EntrySpec>(key: K, value: EntrySpec[K]) {
     setDraft((prev) => ({ ...prev, [key]: value }))
     setSaved(false)
   }
 
+  function observerMount(active: string): PluginMount {
+    return draft.observerPlugins?.find((mount) => mount.active === active) ?? { active }
+  }
+
+  function patchObserverMount(active: string, mount: PluginMount) {
+    setDraft((prev) => {
+      const rest = (prev.observerPlugins ?? []).filter((item) => item.active !== active)
+      return { ...prev, observerPlugins: [...rest, mount] }
+    })
+    setSaved(false)
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    const auth = resolvePrimaryAuth(authMode, authPlugin, authDirty, draft.primaryAuth, { keyRows, useGlobalKeys, jwt, forward })
+    if (readOnlySource) return
+    const activeAuthMode = entryAuthMode === 'public' && authMode === 'anonymous' ? 'plugin' : authMode
+    const auth = resolvePrimaryAuth(activeAuthMode, authPlugin, authDirty, draft.primaryAuth, { keyRows, useGlobalKeys, jwt, forward })
     if (auth.error) {
       setFormError(auth.error)
       return
@@ -138,13 +184,25 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
           Entry · {entry.meta.namespace} · <code data-testid="entry-revision">{revision}</code>
         </p>
       </div>
+      {readOnlySource ? (
+        <p className="warn" role="status" data-testid="crd-readonly-warning">
+          This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.
+        </p>
+      ) : null}
+
+      <EntryRoutesSection
+        routes={childRoutes}
+        onAddRoute={onAddRoute ? () => onAddRoute(entry.meta.name) : undefined}
+        onEditRoute={onEditRoute}
+        onOpenView={onOpenView}
+      />
 
       <div className="stack">
         <label>
           Host
           <input
             value={draft.host}
-            disabled={disabled || busy}
+            disabled={locked}
             onChange={(ev) => update('host', ev.target.value)}
             data-testid="field-host"
             placeholder="* or api.example.test"
@@ -158,7 +216,7 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
         Path prefix
         <input
           value={draft.pathPrefix}
-          disabled={disabled || busy}
+          disabled={locked}
           onChange={(ev) => update('pathPrefix', ev.target.value)}
           data-testid="field-pathPrefix"
         />
@@ -167,7 +225,7 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
         Match by
         <select
           value={draft.matchMode}
-          disabled={disabled || busy}
+          disabled={locked}
           onChange={(ev) => update('matchMode', ev.target.value)}
           data-testid="field-matchMode"
         >
@@ -180,9 +238,11 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
         Entry access mode
         <select
           value={entryAuthMode}
-          disabled={disabled || busy}
+          disabled={locked}
           onChange={(ev) => {
-            setEntryAuthMode(ev.target.value === 'trusted' ? 'trusted' : 'public')
+            const next = ev.target.value === 'trusted' ? 'trusted' : 'public'
+            setEntryAuthMode(next)
+            if (next === 'public' && authMode === 'anonymous') setAuthMode('plugin')
             setSaved(false)
           }}
           data-testid="field-entry-auth-mode"
@@ -196,7 +256,7 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
         Caller authentication
         <select
           value={authMode}
-          disabled={disabled || busy}
+          disabled={locked}
           onChange={(ev) => {
             setAuthMode(ev.target.value)
             setAuthDirty(true)
@@ -204,9 +264,14 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
           }}
           data-testid="field-caller-auth"
         >
-          <option value="anonymous">No authentication (trusted ingress only)</option>
-          <option value="plugin">Builtin authentication plugin</option>
+          <option value="anonymous" disabled={entryAuthMode === 'public'}>No authentication (trusted ingress only)</option>
+          <option value="plugin">Authentication plugin</option>
         </select>
+        {entryAuthMode === 'public' ? (
+          <span className="muted text-xs" data-testid="public-anonymous-disabled">
+            A public entry requires primary authentication; anonymous callers are disabled.
+          </span>
+        ) : null}
       </label>
       {authMode === 'plugin' && (unavailableAuthPlugins as readonly string[]).includes(authPlugin) ? (
         <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="status">
@@ -219,7 +284,7 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
           Authentication plugin
           <select
             value={authPlugin}
-            disabled={disabled || busy}
+            disabled={locked}
             onChange={(ev) => {
               setAuthPlugin(ev.target.value)
               setAuthDirty(true)
@@ -248,8 +313,19 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
           onJwt={(next) => { setAuthDirty(true); setSaved(false); setJwt(next) }}
           forward={forward}
           onForward={(next) => { setAuthDirty(true); setSaved(false); setForward(next) }}
-          disabled={disabled || busy}
+          disabled={locked}
         />
+      ) : null}
+      {authMode === 'plugin' && schemaForPlugin(builtinPlugins, authPlugin) ? (
+        <div className="rounded-lg border border-slate-200 p-3" data-testid="auth-schema-config">
+          <p className="muted mb-2 text-xs"><code>{authPlugin}</code> configuration</p>
+          <SchemaConfigEditor
+            schema={schemaForPlugin(builtinPlugins, authPlugin)}
+            mount={draft.primaryAuth?.active === authPlugin ? draft.primaryAuth : { active: authPlugin }}
+            disabled={locked}
+            onChange={(next) => update('primaryAuth', next)}
+          />
+        </div>
       ) : null}
 
       {groupOptions.length > 1 ? (
@@ -257,7 +333,7 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
           Publish ring
           <select
             value={draft.releaseGroup}
-            disabled={disabled || busy}
+            disabled={locked}
             onChange={(ev) => update('releaseGroup', ev.target.value)}
             data-testid="field-releaseGroup"
           >
@@ -286,7 +362,10 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
 
       <fieldset className="choice-card" data-testid="field-observers">
         <legend>Observers</legend>
-        <p className="hint">Async access logs / metrics. Nothing is emitted unless at least one is mounted.</p>
+        <p className="hint">
+          Async access logs / metrics selected from the live Admin catalog (publishable Observer / ConsumeEvents only).
+          <code>telemetry@builtin</code> is host-managed and never appears in a publish list.
+        </p>
         <div className="stack gap-2">
           {observerOptions.map((plugin) => {
             const checked = observers.includes(plugin)
@@ -295,7 +374,7 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={disabled || busy}
+                  disabled={locked}
                   data-testid={`observer-${plugin}`}
                   onChange={(event) => {
                     setObservers((prev) => (
@@ -311,6 +390,22 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
             )
           })}
         </div>
+        {observers.map((plugin) => {
+          const schema = schemaForPlugin(builtinPlugins, plugin)
+          const known = Boolean(findPlugin(builtinPlugins, plugin))
+          if (!schema && !known && observerMount(plugin).config === undefined) return null
+          return (
+            <div key={`${plugin}-config`} className="mt-2 rounded-lg border border-slate-200 p-3" data-testid={`observer-config-${plugin}`}>
+              <p className="muted mb-2 text-xs"><code>{plugin}</code> configuration</p>
+              <SchemaConfigEditor
+                schema={schema}
+                mount={observerMount(plugin)}
+                disabled={locked}
+                onChange={(next) => patchObserverMount(plugin, next)}
+              />
+            </div>
+          )
+        })}
       </fieldset>
 
       {errors.map((err) => (
@@ -331,7 +426,7 @@ export function EntryForm({ entry, onSave, disabled, groups = [] }: EntryFormPro
       ) : null}
       {saved ? <p className="ok" role="status">Draft saved. Publish a release to apply the change.</p> : null}
       <div className="border-t border-slate-200 pt-3">
-        <button type="submit" className="btn btn-primary" disabled={disabled || busy}>
+        <button type="submit" className="btn btn-primary" disabled={locked}>
           {busy ? 'Saving…' : 'Save draft'}
         </button>
       </div>
@@ -375,4 +470,46 @@ function resolvePrimaryAuth(
 function withPlugin(plugins: readonly string[], current?: string): string[] {
   if (!current || plugins.includes(current)) return [...plugins]
   return [current, ...plugins]
+}
+
+/** Child model routes are declared under /entries/{id}/routes/{key}. */
+function EntryRoutesSection({
+  routes, onAddRoute, onEditRoute, onOpenView,
+}: {
+  routes: EntryRouteSummary[]
+  onAddRoute?: () => void
+  onEditRoute?: (route: EntryRouteSummary) => void
+  onOpenView?: (view: WorkspaceView) => void
+}) {
+  if (!routes.length && !onAddRoute) return null
+  return (
+    <fieldset className="choice-card" data-testid="entry-routes">
+      <legend>Model routes under this entry</legend>
+      <p className="hint">
+        <span className="badge badge-neutral" data-testid="entry-route-count">{routes.length}</span>{' '}
+        {routes.length === 1 ? 'route' : 'routes'} declared under this entry. Each route is a draft until published.
+      </p>
+      {routes.length ? (
+        <ul className="stack gap-1">
+          {routes.map((route) => (
+            <li key={`${route.namespace}/${route.name}`} className="flex flex-wrap items-center gap-2 text-xs">
+              <code className="wrap-anywhere">{route.model ?? route.name}</code>
+              {route.revision ? <span className="muted font-mono">{route.revision}</span> : null}
+              {onEditRoute ? (
+                <button type="button" className="btn py-1" data-testid={`entry-route-edit-${route.name}`} onClick={() => onEditRoute(route)}>Edit route</button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        {onAddRoute ? (
+          <button type="button" className="btn" data-testid="entry-add-route" onClick={onAddRoute}>Add route</button>
+        ) : null}
+        {onOpenView ? (
+          <button type="button" className="btn btn-secondary" data-testid="entry-view-routes" onClick={() => onOpenView('route')}>View model routes</button>
+        ) : null}
+      </div>
+    </fieldset>
+  )
 }

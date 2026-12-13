@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import type { ListedResource } from '../api/types'
+import type { BuiltinPluginInfo, ListedResource } from '../api/types'
 import { AdminAPIError } from '../api/client'
 import {
   builtinAuthPlugins,
@@ -13,7 +13,9 @@ import type { StagePipeline } from '../api/types'
 import { CallerAuthCreateFields } from './CallerAuthFields'
 import { L2StageEditor } from './L2StageEditor'
 import { readResourceDraft, type NewResource, type NewResourceKind } from '../lib/createResource'
+import { authPlugins, mountActive, observerPlugins } from '../lib/pluginSchema'
 import { resourceKindLabels } from '../lib/resourceKey'
+import { isHostManagedMount } from './common/hostManaged'
 import { NameSelect } from './NameSelect'
 
 const FIXED_LISTENER = 'data'
@@ -23,12 +25,17 @@ const FIXED_OPERATION = 'openai.chat'
 interface CreateResourceDialogProps {
   resources: ListedResource[]
   groups: string[]
+  builtinPlugins?: BuiltinPluginInfo[]
   initialKind?: NewResourceKind
+  /** Prefill the owning entry when creating a route from an entry row. */
+  initialEntryId?: string
   onCreate: (resource: NewResource) => Promise<void>
   onClose: () => void
 }
 
-export function CreateResourceDialog({ resources, groups, initialKind = 'entry', onCreate, onClose }: CreateResourceDialogProps) {
+export function CreateResourceDialog({
+  resources, groups, builtinPlugins, initialKind = 'entry', initialEntryId, onCreate, onClose,
+}: CreateResourceDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [kind, setKind] = useState<NewResourceKind>(initialKind)
   const namespaces = knownNamespaces(resources)
@@ -111,9 +118,9 @@ export function CreateResourceDialog({ resources, groups, initialKind = 'entry',
             Name
             <input name="name" required placeholder={kind === 'route' ? 'chat-route' : undefined} />
           </label>
-          {kind === 'entry' ? <EntryFields groups={groups} /> : null}
-          {kind === 'pool' ? <PoolFields credentials={credentials} /> : null}
-          {kind === 'route' ? <RouteFields entries={entries} pools={pools} /> : null}
+          {kind === 'entry' ? <EntryFields groups={groups} builtinPlugins={builtinPlugins} /> : null}
+          {kind === 'pool' ? <PoolFields credentials={credentials} builtinPlugins={builtinPlugins} /> : null}
+          {kind === 'route' ? <RouteFields entries={entries} pools={pools} initialEntryId={initialEntryId} /> : null}
           {credential ? (
             <div className="space-y-1.5 sm:col-span-2">
               <label>
@@ -148,9 +155,14 @@ function pickDefaultGroup(groups: string[]): string {
     ?? 'default'
 }
 
-function EntryFields({ groups }: { groups: string[] }) {
+function EntryFields({ groups, builtinPlugins }: { groups: string[]; builtinPlugins?: BuiltinPluginInfo[] }) {
+  const dynamicAuth = authPlugins(builtinPlugins).map(mountActive)
+  const dynamicObservers = observerPlugins(builtinPlugins).map(mountActive)
+  const authOptions = dynamicAuth.length ? dynamicAuth : [...builtinAuthPlugins]
+  const observerOptions = (dynamicObservers.length ? dynamicObservers : [...builtinObserverPlugins])
+    .filter((item) => !isHostManagedMount(item))
   const [auth, setAuth] = useState('global-api-key')
-  const [plugin, setPlugin] = useState<string>(builtinAuthPlugins[0])
+  const [plugin, setPlugin] = useState<string>(authOptions[0])
   const defaultGroup = pickDefaultGroup(groups)
   const showGroup = groups.length > 1
   return (
@@ -196,7 +208,7 @@ function EntryFields({ groups }: { groups: string[] }) {
           <label className="sm:col-span-2">
             Authentication plugin
             <select name="authPlugin" value={plugin} onChange={(event) => setPlugin(event.target.value)} required>
-              {builtinAuthPlugins.map((item) => <option key={item} value={item}>{item}</option>)}
+              {authOptions.map((item) => <option key={item} value={item}>{item}</option>)}
             </select>
           </label>
           <CallerAuthCreateFields plugin={plugin} />
@@ -206,7 +218,7 @@ function EntryFields({ groups }: { groups: string[] }) {
         <legend>Observers</legend>
         <p className="hint">Optional async logging/metrics. Leave access-log on to see request lines in the gateway log.</p>
         <div className="stack gap-2">
-          {builtinObserverPlugins.map((item) => (
+          {observerOptions.map((item) => (
             <label key={item} className="choice">
               <input type="checkbox" name="observer" value={item} defaultChecked={item === 'access-log@builtin'} />
               <span><code>{item}</code></span>
@@ -222,7 +234,7 @@ function EntryFields({ groups }: { groups: string[] }) {
   )
 }
 
-function PoolFields({ credentials }: { credentials: string[] }) {
+function PoolFields({ credentials, builtinPlugins }: { credentials: string[]; builtinPlugins?: BuiltinPluginInfo[] }) {
   const [poolKind, setPoolKind] = useState('self_hosted')
   const [l2Pipeline, setL2Pipeline] = useState<StagePipeline>(
     () => JSON.parse(JSON.stringify(l2Presets[0].pipeline)) as StagePipeline,
@@ -242,7 +254,7 @@ function PoolFields({ credentials }: { credentials: string[] }) {
       </label>
       {poolKind === 'self_hosted' ? (
         <div className="sm:col-span-2">
-          <L2StageEditor pipeline={l2Pipeline} onChange={setL2Pipeline} />
+          <L2StageEditor pipeline={l2Pipeline} builtinPlugins={builtinPlugins} onChange={setL2Pipeline} />
         </div>
       ) : (
         <p className="muted sm:col-span-2 text-xs rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900" data-testid="l2-external-hint">
@@ -272,7 +284,7 @@ function PoolFields({ credentials }: { credentials: string[] }) {
   )
 }
 
-function RouteFields({ entries, pools }: { entries: string[]; pools: string[] }) {
+function RouteFields({ entries, pools, initialEntryId }: { entries: string[]; pools: string[]; initialEntryId?: string }) {
   const [l1Preset, setL1Preset] = useState(l1Presets[0].id)
   return (
     <>
@@ -281,6 +293,7 @@ function RouteFields({ entries, pools }: { entries: string[]; pools: string[] })
         label="Entry name"
         name="entry"
         values={entries}
+        defaultValue={initialEntryId}
         required
         emptyLabel="Create an entry first"
         hint={entries.length === 0 ? 'This namespace has no entries.' : undefined}

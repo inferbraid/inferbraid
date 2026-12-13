@@ -207,8 +207,11 @@ func (c *HTTPClient) roundTrip(ctx context.Context, req *http.Request, firstResp
 		return nil, attempt.Classify(false, err), err
 	}
 	req = req.Clone(ctx)
-	var wrote atomic.Bool
+	var wrote, connected atomic.Bool
 	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) {
+			connected.Store(true)
+		},
 		WroteRequest: func(httptrace.WroteRequestInfo) {
 			wrote.Store(true)
 		},
@@ -232,13 +235,13 @@ func (c *HTTPClient) roundTrip(ctx context.Context, req *http.Request, firstResp
 	} else {
 		resp, err = client.Do(req) //nolint:gosec // G704: host validates plan-selected targets in Execute
 	}
-	evidence := attempt.Classify(wrote.Load(), err)
+	evidence := attempt.ClassifyWithConnection(wrote.Load(), connected.Load(), err)
 	if err != nil {
 		return resp, evidence, err
 	}
 	if resp == nil {
 		err = errors.New("transport: nil response without error")
-		return nil, attempt.Classify(wrote.Load(), err), err
+		return nil, attempt.ClassifyWithConnection(wrote.Load(), connected.Load(), err), err
 	}
 	return resp, evidence, nil
 }

@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,9 +14,11 @@ import (
 )
 
 const (
-	maxObserverDeliveries = 64
-	maxObserverTextBytes  = 256
-	observerTimeout       = 2 * time.Second
+	maxObserverDeliveries   = 64
+	maxObserverTextBytes    = 256
+	maxAttemptFailures      = 8
+	maxAttemptFailuresBytes = 2048
+	observerTimeout         = 2 * time.Second
 )
 
 func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[string]plugin.Observer) []plugin.Observer {
@@ -99,6 +102,16 @@ func (s *Server) DroppedObserverDeliveries() uint64 {
 	return s.observerDelivery.dropped.Load()
 }
 
+func (s *Server) emitHostObservers(pinned *plan.PinnedPlan, event observerEvent) {
+	if len(s.HostObservers) == 0 {
+		return
+	}
+	if event.kind != requestCompleted && event.kind != requestFailed {
+		return
+	}
+	s.emitObservers(pinned, s.HostObservers, event)
+}
+
 func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []plugin.Observer, event observerEvent) {
 	if len(observers) == 0 {
 		return
@@ -147,13 +160,16 @@ const (
 // Identities come from the matched plan and host-generated correlation IDs.
 // Result and failure labels are host classifications, never raw errors.
 type observerEvent struct {
-	kind, requestID, attemptID    string
-	namespace, entryID, routeKey  string
-	operationID, poolID, listener string
-	result, failureKind           string
-	durationMs                    int64
-	status, attempts              int
-	usage                         meta.Usage
+	kind, requestID, attemptID        string
+	namespace, entryID, routeKey      string
+	operationID, poolID, listener     string
+	subject, releaseGroup, endpointID string
+	result, failureKind               string
+	attemptFailuresJSON               string
+	durationMs, ttftMs, tsUnixMs      int64
+	status, attempts                  int
+	stream                            bool
+	usage                             meta.Usage
 }
 
 func (e observerEvent) bounded() bool {
@@ -162,14 +178,37 @@ func (e observerEvent) bounded() bool {
 	default:
 		return false
 	}
-	// With no arbitrary maps or slices, limiting every value bounds the size
-	// of the entire event before allocating any observer payloads.
+	// Every text field is checked before projection. An oversized field drops
+	// the whole event (and emitObservers counts the drop); it is never
+	// truncated into a smaller, potentially misleading observation.
 	for _, text := range []string{
 		e.kind, e.requestID, e.attemptID, e.namespace, e.entryID, e.routeKey,
 		e.operationID, e.poolID, e.listener, e.result, e.failureKind,
+		e.subject, e.releaseGroup, e.endpointID,
 		string(e.usage.Availability), e.usage.Semantics,
 	} {
 		if len(text) > maxObserverTextBytes {
+			return false
+		}
+	}
+	return validAttemptFailures(e.attemptFailuresJSON)
+}
+
+// validAttemptFailures accepts only bounded, well-formed compact JSON. Invalid
+// or truncated JSON drops the event instead of reaching an observer.
+func validAttemptFailures(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	if len(raw) > maxAttemptFailuresBytes {
+		return false
+	}
+	var items []attemptFailureSummary
+	if err := json.Unmarshal([]byte(raw), &items); err != nil || len(items) > maxAttemptFailures {
+		return false
+	}
+	for _, item := range items {
+		if len(item.PoolID) > maxObserverTextBytes || len(item.FailureKind) > maxObserverTextBytes {
 			return false
 		}
 	}
@@ -186,7 +225,47 @@ func (e observerEvent) project(id string) plugin.Event {
 	switch e.kind {
 	case requestCompleted, requestFailed:
 		payload["listener"], payload["status"], payload["durationMs"] = e.listener, e.status, e.durationMs
+		if e.tsUnixMs > 0 {
+			payload["tsUnixMs"] = e.tsUnixMs
+		}
 		payload["result"], payload["failureKind"], payload["attempts"] = e.result, e.failureKind, e.attempts
+		if e.subject != "" {
+			payload["subject"] = e.subject
+		}
+		if e.releaseGroup != "" {
+			payload["releaseGroup"] = e.releaseGroup
+		}
+		if e.routeKey != "" {
+			payload["routeKey"] = e.routeKey
+		}
+		if e.operationID != "" {
+			payload["operationId"] = e.operationID
+		}
+		if e.endpointID != "" {
+			payload["endpointId"] = e.endpointID
+		}
+		if e.ttftMs > 0 {
+			payload["ttftMs"] = e.ttftMs
+		}
+		if e.stream {
+			payload["stream"] = true
+		}
+		if failures := decodeAttemptFailuresJSON(e.attemptFailuresJSON); failures != nil {
+			payload["attemptFailures"] = failures
+		}
+		if e.usage.Availability != "" {
+			payload["usageAvailability"] = string(e.usage.Availability)
+			payload["usageSemantics"] = e.usage.Semantics
+			if e.usage.InputTokens != nil {
+				payload["inputTokens"] = *e.usage.InputTokens
+			}
+			if e.usage.OutputTokens != nil {
+				payload["outputTokens"] = *e.usage.OutputTokens
+			}
+			if e.usage.TotalTokens != nil {
+				payload["totalTokens"] = *e.usage.TotalTokens
+			}
+		}
 	default:
 		payload["routeKey"], payload["operationId"], payload["attemptId"] = e.routeKey, e.operationID, e.attemptID
 	}

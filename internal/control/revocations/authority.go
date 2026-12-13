@@ -41,6 +41,9 @@ type Request struct {
 	// HardDeadline is the latest time associated streams may remain active.
 	// A zero value means cancellation is immediate when CancelInFlight is true.
 	HardDeadline time.Time
+	// Reason is optional operator-supplied audit context. It is not part of the
+	// revocation identity, so a retry with the same RequestID stays idempotent.
+	Reason string `json:"reason,omitempty"`
 }
 
 // Record is an immutable revocation fact.
@@ -74,18 +77,30 @@ type WatermarkAdvancer func(context.Context, store.Txn, string, uint64) error
 type WatermarkObserver func(context.Context, string, uint64) error
 
 // AuditWriter persists one audit fact inside the authoritative transaction.
+// The actor is the authenticated subject, never a request-body field.
 type AuditWriter func(context.Context, store.Txn, Record, string) error
+
+// AuditDetails is the operator-attributed context of one audit fact. Reason is
+// bounded free-form text supplied by the authorized caller.
+type AuditDetails struct {
+	Actor  string
+	Reason string
+}
+
+// AuditDetailWriter persists one audit fact with its operator context inside
+// the authoritative transaction.
+type AuditDetailWriter func(context.Context, store.Txn, Record, AuditDetails) error
 
 // Authority owns durable revocation facts and authoritative refresh reads.
 type Authority struct {
 	store store.Store
 
-	mu      sync.RWMutex
-	publish Publisher
-	advance WatermarkAdvancer
-	observe WatermarkObserver
-	audit   AuditWriter
-	now     func() time.Time
+	mu          sync.RWMutex
+	publish     Publisher
+	advance     WatermarkAdvancer
+	observe     WatermarkObserver
+	auditDetail AuditDetailWriter
+	now         func() time.Time
 }
 
 // NewAuthority constructs an authority over the generic Store SPI.
@@ -118,11 +133,27 @@ func (a *Authority) SetWatermarkObserver(observe WatermarkObserver) {
 	a.observe = observe
 }
 
-// SetAuditor installs the in-transaction audit writer.
+// SetAuditor installs the in-transaction audit writer. The legacy writer only
+// receives the authenticated actor; callers that need the optional reason use
+// SetAuditDetailWriter.
 func (a *Authority) SetAuditor(audit AuditWriter) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.audit = audit
+	if audit == nil {
+		a.auditDetail = nil
+		return
+	}
+	a.auditDetail = func(ctx context.Context, tx store.Txn, record Record, details AuditDetails) error {
+		return audit(ctx, tx, record, details.Actor)
+	}
+}
+
+// SetAuditDetailWriter installs an in-transaction audit writer that also
+// receives the optional operator reason.
+func (a *Authority) SetAuditDetailWriter(audit AuditDetailWriter) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.auditDetail = audit
 }
 
 // Revoke atomically appends a fact and increments the group watermark.
@@ -145,8 +176,9 @@ func (a *Authority) RevokeWithActor(ctx context.Context, request Request, actor 
 	publish := a.publish
 	advance := a.advance
 	observe := a.observe
-	audit := a.audit
+	audit := a.auditDetail
 	a.mu.RUnlock()
+	details := AuditDetails{Actor: actor, Reason: request.Reason}
 
 	var result Record
 	var snapshot Snapshot
@@ -219,7 +251,7 @@ func (a *Authority) RevokeWithActor(ctx context.Context, request Request, actor 
 			snapshot = state.snapshot()
 		}
 		if audit != nil {
-			if err := audit(ctx, tx, result, actor); err != nil {
+			if err := audit(ctx, tx, result, details); err != nil {
 				return fmt.Errorf("revocations: write audit: %w", err)
 			}
 		}
@@ -374,8 +406,25 @@ func targetKey(kind Kind, versionID string) string {
 	return string(kind) + "\x00" + versionID
 }
 
+// requestFingerprint covers only the fields that define the revocation fact.
+// Audit context (Reason) and the authenticated actor are deliberately excluded,
+// and the field names stay stable for state persisted by earlier versions.
 func requestFingerprint(request Request) string {
-	payload, _ := json.Marshal(request)
+	payload, _ := json.Marshal(struct {
+		RequestID      string
+		ReleaseGroup   string
+		Kind           Kind
+		VersionID      string
+		CancelInFlight bool
+		HardDeadline   time.Time
+	}{
+		RequestID:      request.RequestID,
+		ReleaseGroup:   request.ReleaseGroup,
+		Kind:           request.Kind,
+		VersionID:      request.VersionID,
+		CancelInFlight: request.CancelInFlight,
+		HardDeadline:   request.HardDeadline,
+	})
 	return string(payload)
 }
 

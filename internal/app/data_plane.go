@@ -35,6 +35,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
+	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
 type planAssembly struct {
@@ -119,7 +120,16 @@ func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 		RequestTimeout: opt.RequestTimeout,
 		AllowLoopback:  opt.AllowLoopback,
 	})
-	dataServer := httpserver.NewWithOptions(runtime.engine.runner, httpserver.Options{
+	telRuntime, err := startTelemetryRuntime(ctx, opt, runtime)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if telRuntime != nil {
+			telRuntime.close(context.Background())
+		}
+	}()
+	dataOptions := httpserver.Options{
 		Pin:          runtime.client.PinHTTP,
 		PlanRequired: opt.Upstream == "",
 		Listener:     "data", Upstream: opt.Upstream,
@@ -137,7 +147,11 @@ func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 		UseGuard:             runtime.engine.useGuard,
 		UseGuardRequired:     true,
 		AccessLog:            os.Stdout,
-	})
+	}
+	if telRuntime != nil {
+		dataOptions.HostObservers = []plugin.Observer{telRuntime.observer}
+	}
+	dataServer := httpserver.NewWithOptions(runtime.engine.runner, dataOptions)
 	dataHTTP := &http.Server{
 		Addr:        opt.Listen,
 		Handler:     proxy.WithWriteBudget(splitDataHandler(dataServer.Handler(), runtime, opt.Production), opt.WriteTimeout),

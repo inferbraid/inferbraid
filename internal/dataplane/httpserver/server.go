@@ -82,6 +82,9 @@ type Options struct {
 	// Observers are host-wired, entry-bound observers keyed by compiled mount ID.
 	// The process wiring supplies these from the pinned runtime.
 	Observers map[string]plugin.Observer
+	// HostObservers are process-owned observers (for example telemetry@builtin)
+	// that are not selected through Entry publish mounts.
+	HostObservers []plugin.Observer
 	// UseGuard gates each credential use against the DP-local revocation view.
 	UseGuard UseGuard
 	// UseGuardRequired fails closed when no guard is wired. Process wiring
@@ -118,6 +121,7 @@ type Server struct {
 	MaxConcurrent        int
 	QueueSlots           int
 	Observers            map[string]plugin.Observer
+	HostObservers        []plugin.Observer
 	UseGuard             UseGuard
 	UseGuardRequired     bool
 	StateStore           protocol.StateStore
@@ -174,6 +178,7 @@ func NewWithOptions(p *pipeline.Runner, opt Options) *Server {
 		MaxConcurrent:        opt.MaxConcurrent,
 		QueueSlots:           opt.QueueSlots,
 		Observers:            opt.Observers,
+		HostObservers:        opt.HostObservers,
 		UseGuard:             opt.UseGuard,
 		UseGuardRequired:     opt.UseGuardRequired,
 		StateStore:           opt.StateStore,
@@ -355,15 +360,22 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		observers = s.Observers
 	}
 	mounts := observerMounts(applied, entry, observers)
+	trace := &requestTrace{releaseGroup: applied.ReleaseGroup}
 	emit := func(event observerEvent) {
 		s.emitObservers(pinned, mounts, event)
 	}
 	emitRequest := func(eventType, result, failureKind, poolID string, attempts int) {
-		emit(observerEvent{
+		event := observerEvent{
 			kind: eventType, requestID: requestID, namespace: entry.Namespace, entryID: entry.EntryID,
 			listener: s.Listener, status: writer.status, durationMs: time.Since(start).Milliseconds(),
-			result: result, failureKind: failureKind, poolID: poolID, attempts: attempts,
-		})
+			tsUnixMs: time.Now().UTC().UnixMilli(),
+			result:   result, failureKind: failureKind, poolID: poolID, attempts: attempts,
+		}
+		event = enrichTerminalEvent(event, trace, eventType)
+		emit(event)
+		if eventType == requestCompleted || eventType == requestFailed {
+			s.emitHostObservers(pinned, event)
+		}
 	}
 
 	authResult, err := runtime.Runner.Authenticate(r.Context(), entry, r.Header, firstQueryValues(r.URL.Query()))
@@ -376,6 +388,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		emitRequest(requestFailed, "auth_failed", "auth_failed", "", 0)
 		return
 	}
+	trace.subject = authResult.Subject.ID
 	if err := runtime.checkProtocolUse(r.Context(), applied.Stages, entryProtocolBinding(entry)); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "protocol_unavailable"})
 		emitRequest(requestFailed, "protocol_unavailable", "protocol_unavailable", "", 0)
@@ -422,6 +435,8 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		emitRequest(requestFailed, "route_not_found", "route_not_found", "", 0)
 		return
 	}
+	trace.routeKey = route.RouteKey
+	trace.operationID = operationID
 
 	if previousResponseID != "" && operationID == "openai.responses" {
 		decision := protocol.ValidateInputRef(r.Context(), s.StateStore, protocol.StateRef{
@@ -598,13 +613,15 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				return
 			}
 			usage := meta.Usage{Availability: meta.UsageNotApplicable}
-			if operationID == "openai.chat" {
-				var seen bool
-				usage, seen = meta.ParseOpenAIChatUsage(usagePayload, usageStream)
-				if !seen {
-					usage.Availability = meta.UsageMissing
-				}
+			switch operationID {
+			case "openai.chat":
+				usage, _ = meta.ParseOpenAIChatUsage(usagePayload, usageStream)
+			case "openai.responses":
+				usage, _ = meta.ParseOpenAIResponsesUsage(usagePayload, usageStream)
+			case "anthropic.messages":
+				usage, _ = meta.ParseAnthropicMessagesUsage(usagePayload, usageStream)
 			}
+			trace.captureUsage(usage)
 			emitUsage(emit, requestID, attemptID, entry, route, decision.Pool.ID, resultLabel, usage)
 		}
 		if planExecutor != nil {
@@ -662,6 +679,8 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		poolID, attempts = decision.Pool.ID, attemptNo
 		if revoked && !proxyResult.Committed {
 			finishReason, failureKind, resultLabel = plugin.FinishReasonCanceled, "version_revoked", "version_revoked"
+			trace.recordFailure(decision.Pool.ID, failureKind)
+			trace.endpointID = decision.Endpoint.ID
 			emitAttemptFailure(emit, requestID, attemptID, entry, route, decision.Pool.ID, failureKind)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "version_revoked"})
 			return
@@ -669,14 +688,18 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		if proxyErr == nil {
 			decision.RecordSuccess()
 			finishReason, resultLabel = plugin.FinishReasonCompleted, "completed"
+			trace.endpointID = decision.Endpoint.ID
 			emitCapturedUsage()
 			if proxyResult.Stream && proxyResult.FirstContentLatency > 0 {
+				trace.captureFirstToken(proxyResult.FirstContentLatency.Milliseconds(), true)
+				trace.endpointID = decision.Endpoint.ID
 				emitFirstToken(emit, requestID, attemptID, entry, route, decision.Pool.ID, proxyResult.FirstContentLatency)
 			}
 			return
 		}
 		if proxyResult.Committed {
 			decision.RecordSuccess()
+			trace.endpointID = decision.Endpoint.ID
 			finishReason = plugin.FinishReasonCompleted
 			if revoked {
 				finishReason = plugin.FinishReasonCanceled
@@ -699,6 +722,8 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		case errors.Is(proxyErr, context.DeadlineExceeded):
 			finishReason = plugin.FinishReasonTimeout
 		}
+		trace.recordFailure(decision.Pool.ID, kind)
+		trace.endpointID = decision.Endpoint.ID
 		emitAttemptFailure(emit, requestID, attemptID, entry, route, decision.Pool.ID, kind)
 		if !proxyResult.BusinessRejected && !errors.Is(proxyErr, context.Canceled) {
 			decision.RecordTransportFailure()

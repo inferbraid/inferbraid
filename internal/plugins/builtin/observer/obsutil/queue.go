@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -35,6 +36,7 @@ type Queue struct {
 	sink          Sink
 	batch         BatchSink
 	batchMax      int
+	flushInterval time.Duration
 	maxEventBytes int
 	maxStringLen  int
 	workers       int
@@ -47,7 +49,9 @@ type Queue struct {
 type QueueOptions struct {
 	QueueSize int
 	BatchMax  int
-	Workers   int
+	// FlushInterval bounds how long a partial batch may wait in the queue.
+	FlushInterval time.Duration
+	Workers       int
 	// MaxEventBytes and MaxStringLen bound a single observation. Zero disables
 	// the corresponding check for observers that pre-project their payload.
 	MaxEventBytes int
@@ -79,6 +83,7 @@ func StartQueue(opts QueueOptions) *Queue {
 		sink:          opts.Sink,
 		batch:         opts.BatchSink,
 		batchMax:      batchMax,
+		flushInterval: opts.FlushInterval,
 		maxEventBytes: opts.MaxEventBytes,
 		maxStringLen:  opts.MaxStringLen,
 		workers:       workers,
@@ -193,11 +198,26 @@ func (q *Queue) runBatch() {
 		q.backlog.Add(-int64(len(buf)))
 		buf = buf[:0]
 	}
-	for event := range q.queue {
-		buf = append(buf, event)
-		if len(buf) >= q.batchMax {
+	var ticker *time.Ticker
+	var ticks <-chan time.Time
+	if q.flushInterval > 0 {
+		ticker = time.NewTicker(q.flushInterval)
+		ticks = ticker.C
+		defer ticker.Stop()
+	}
+	for {
+		select {
+		case event, ok := <-q.queue:
+			if !ok {
+				flush()
+				return
+			}
+			buf = append(buf, event)
+			if len(buf) >= q.batchMax {
+				flush()
+			}
+		case <-ticks:
 			flush()
 		}
 	}
-	flush()
 }

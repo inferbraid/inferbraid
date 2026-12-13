@@ -1,0 +1,88 @@
+import type { BuiltinPluginInfo, PluginMount } from '../../api/types'
+import { mountActive, pluginKey, publishablePlugins, schemaForPlugin } from '../../lib/pluginSchema'
+import { isHostManagedMount } from './hostManaged'
+import { SchemaConfigEditor } from '../SchemaConfigEditor'
+
+export interface PluginMountSelectorProps {
+  label: string
+  catalog?: BuiltinPluginInfo[]
+  category: string
+  stages: readonly string[]
+  mounts: PluginMount[]
+  onChange: (mounts: PluginMount[]) => void
+  disabled?: boolean
+  description?: string
+  testId?: string
+}
+
+/**
+ * Catalog-driven mount checklist used by Entry observers, route L1,
+ * pool metrics collectors and other stage editors. Only publishable plugins
+ * whose stages include the requested stage can be added.
+ */
+export function PluginMountSelector({
+  label, catalog, category, stages, mounts, onChange, disabled, description, testId,
+}: PluginMountSelectorProps) {
+  const available = publishablePlugins(catalog, { category, stages })
+  const options: { active: string; label: string; retained?: boolean; catalogPlugin?: BuiltinPluginInfo }[] =
+    available.map((plugin) => ({ active: mountActive(plugin), label: plugin.displayName ?? plugin.name, catalogPlugin: plugin }))
+  const seen = new Set(options.map((item) => item.active))
+  for (const mount of mounts) {
+    if (isHostManagedMount(mount.active) || seen.has(mount.active)) continue
+    const retained = catalog?.find((item) => pluginKey(item) === mount.active || item.key === mount.active)
+    seen.add(mount.active)
+    options.push({ active: mount.active, label: retained?.displayName ?? mount.active, retained: true })
+  }
+
+  function toggle(active: string, enabled: boolean) {
+    const rest = mounts.filter((mount) => mount.active !== active)
+    onChange(enabled ? [...rest, { active }] : rest)
+  }
+
+  function replace(active: string, next: PluginMount) {
+    onChange(mounts.map((mount) => mount.active === active ? next : mount))
+  }
+
+  return (
+    <fieldset className="choice-card" data-testid={testId} disabled={disabled}>
+      <legend>{label}</legend>
+      {description ? <p className="hint">{description}</p> : null}
+      {!options.length ? (
+        <p className="hint">No publishable {category} plugin for stages {stages.join(' / ')} in the current Admin catalog.</p>
+      ) : null}
+      <div className="stack gap-2">
+        {options.map((option) => {
+          const mount = mounts.find((item) => item.active === option.active)
+          return (
+            <div key={option.active} className="stack gap-2">
+              <label className="choice">
+                <input
+                  type="checkbox"
+                  checked={Boolean(mount)}
+                  disabled={disabled || (option.retained && !mount)}
+                  data-testid={`mount-${option.active}`}
+                  onChange={(event) => toggle(option.active, event.target.checked)}
+                />
+                <span>
+                  <span className="font-medium text-slate-900">{option.label}</span>
+                  <span className="muted mt-0.5 block font-mono text-[11px]">{option.active}</span>
+                  {option.retained ? <span className="muted block text-[11px]">Existing mount (not offered by the current catalog)</span> : null}
+                </span>
+              </label>
+              {mount && (option.catalogPlugin || schemaForPlugin(catalog, option.active) || mount.config !== undefined) ? (
+                <div className="rounded-lg border border-slate-200 p-3" data-testid={`mount-config-${option.active}`}>
+                  <SchemaConfigEditor
+                    schema={schemaForPlugin(catalog, option.active)}
+                    mount={mount}
+                    disabled={disabled}
+                    onChange={(next) => replace(option.active, next)}
+                  />
+                </div>
+              ) : null}
+            </div>
+          )
+        })}
+      </div>
+    </fieldset>
+  )
+}

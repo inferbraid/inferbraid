@@ -237,6 +237,7 @@ type jsonSchema struct {
 	Maximum              *float64               `json:"maximum"`
 	MinLength            *int                   `json:"minLength"`
 	MinItems             *int                   `json:"minItems"`
+	Default              any                    `json:"default,omitempty"`
 }
 
 func parseSchema(raw string) (schema, error) {

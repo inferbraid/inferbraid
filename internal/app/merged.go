@@ -151,6 +151,7 @@ func (s *releaseSubmitter) Submit(
 	releaseID := request.RequestID
 	record, err := s.coordinator.BeginRelease(ctx, release.ReleaseRequest{
 		ReleaseID:         releaseID,
+		RequestID:         request.RequestID,
 		BaseRevision:      request.BaseRevision,
 		CandidateRevision: plan.Revision,
 		PlanDigest:        plan.Digest,
