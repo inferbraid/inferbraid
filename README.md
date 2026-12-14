@@ -23,7 +23,7 @@ InferBraid is an open-source AI inference gateway for self-hosted replicas and e
 
 ## Key Features
 
-- **Designed for full pluggability.** Typed stages separate protocol handling, authentication, routing, and other policies from host-owned safety checks. Today, third-party plugins can implement L1 `Match` / `Filter` and L2 `Filter` / `Score` using public Protobuf over a Unix socket, with no gateway rebuild.
+- **Designed for full pluggability.** Typed stages separate protocol handling, authentication, routing, and other policies from host-owned safety checks. Today, third-party plugins can implement L1 `Match` / `Filter` and L2 `Filter` / `Score` / `Pick` using public Protobuf over a Unix socket, with no gateway rebuild.
 - **Two-level routing.** L1 selects a service pool; L2 selects a replica inside a self-hosted pool. External API pools skip L2.
 - **Versioned releases.** Save drafts, preview changes, and publish through the Dashboard, CLI, or Admin REST API. A candidate that fails preparation does not replace the active plan.
 - **JSON and streaming.** Use the same Chat endpoint for JSON responses and Server-Sent Events (SSE).
@@ -79,7 +79,7 @@ The plugin catalog distinguishes versions available for publishing from register
 
 ## Current Scope
 
-Start with single-node SQLite, static backends, OpenAI Chat JSON/SSE, and the four external routing stages above. Split CP/DP with PostgreSQL has its own integration gate. See the [feature matrix and roadmap](docs/features.md) for what is implemented, experimental, or planned, and for the checks to run before a production rollout. Mock-backed tests do not establish compatibility with a specific inference engine or a production SLO.
+Start with single-node SQLite, static backends, OpenAI Chat JSON/SSE, and the five external routing stages above. Split CP/DP with PostgreSQL has its own integration gate. See the [feature matrix and roadmap](docs/features.md) for what is implemented, experimental, or planned, and for the checks to run before a production rollout. Mock-backed tests do not establish compatibility with a specific inference engine or a production SLO.
 
 ## Contribute
 

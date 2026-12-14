@@ -13,7 +13,7 @@ means some pieces exist but aren't supported in the Core release path.
 | --- | --- | --- |
 | AI inference gateway | Implemented | Expose stable model names via OpenAI-compatible Chat (JSON and streaming SSE) and model listing, while changing the model names or providers behind them. |
 | Two-level model routing | Implemented | Route across service pools, then select replicas within self-hosted pools. Use static or dynamically discovered replicas, or connect to a third-party HTTPS model API. |
-| Pluggable routing | Implemented | Compose built-in policies or plug in your own pool matching/filtering and replica filtering/scoring over a local gRPC socket. See the [plugin guide](plugins.md). |
+| Pluggable routing | Implemented | Compose built-in policies or plug in your own pool matching/filtering and replica filtering, scoring, and selection over a local gRPC socket. See the [plugin guide](plugins.md). |
 | Access and credentials | Implemented | Scope and rotate caller API keys, manage upstream credentials separately, and revoke an upstream credential or plugin version without restarting the gateway. |
 | Configuration and operations | Implemented | Use the embedded Dashboard, CLI, or Admin REST API to manage configuration, preview and publish revisions, roll back, and inspect live status. Routing Explain is available in merged mode. |
 | Availability and lifecycle | Implemented | Publish versioned plans, configure cross-pool failover where retry is safe, and drain instances for replacement. Lossless drain depends on the ingress configuration. |
@@ -24,6 +24,8 @@ means some pieces exist but aren't supported in the Core release path.
 | Deployment | Implemented | Start from a Linux binary or OCI image with SQLite, or run separate control and data planes with PostgreSQL and mTLS. See the [quickstart](quickstart.md). |
 
 ## Roadmap
+
+The [iteration plan](iterations.md) lists dependencies and acceptance cases. The table above defines current support.
 
 | Feature area | Status | Direction |
 | --- | --- | --- |
