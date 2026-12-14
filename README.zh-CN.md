@@ -23,7 +23,7 @@ InferBraid 是面向自托管副本和外部模型 API 的开源 AI 推理网关
 
 ## 核心特性
 
-- **面向全插件化设计**：协议、认证、路由等策略通过类型化阶段扩展，核心保留授权和传输校验。现在可以通过公开 Protobuf 和本地 Unix socket 接入 L1 `Match` / `Filter`、L2 `Filter` / `Score`，不改动或重编网关。
+- **面向全插件化设计**：协议、认证、路由等策略通过类型化阶段扩展，核心保留授权和传输校验。现在可以通过公开 Protobuf 和本地 Unix socket 接入 L1 `Match` / `Filter`、L2 `Filter` / `Score` / `Pick`，不改动或重编网关。
 - **两级路由**：L1 选服务池，L2 在自托管池内选副本。外部 API 池跳过 L2。
 - **版本化发布**：用 Dashboard、CLI 或 Admin REST 保存草稿、预览并发布。预热失败的候选不会覆盖生效计划。
 - **JSON 与流式响应**：同一个 Chat 接口支持 JSON 和 SSE。
@@ -79,7 +79,7 @@ Core 的发布二进制和 Docker 镜像内置管理 Dashboard，无需单独部
 
 ## 当前范围
 
-从单机 SQLite、静态上游、OpenAI Chat JSON/SSE 和以上四个外置阶段开始。拆分 CP/DP 与 PostgreSQL 有独立的集成门禁。[功能与路线图](docs/features.zh-CN.md)列出了已实现、实验性及规划中的功能，以及上线前的验收项。Mock 测试不代表特定推理引擎兼容性或生产 SLO。
+从单机 SQLite、静态上游、OpenAI Chat JSON/SSE 和以上五个外置阶段开始。拆分 CP/DP 与 PostgreSQL 有独立的集成门禁。[功能与路线图](docs/features.zh-CN.md)列出了已实现、实验性及规划中的功能，以及上线前的验收项。Mock 测试不代表特定推理引擎兼容性或生产 SLO。
 
 ## 参与项目
 
