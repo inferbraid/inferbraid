@@ -157,10 +157,10 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	set := putFullDeclarations(t, client, process.admin, upstreamURL, upstreamURL, "self_hosted")
 
 	const ns = "/admin/v1/namespaces/default"
-	_ = putDeclaration(t, client, process.admin+ns+"/plugins/admit/versions/v1", "", adminv1.PluginVersionSpec{
+	admitRev := putDeclaration(t, client, process.admin+ns+"/plugins/admit/versions/v1", "", adminv1.PluginVersionSpec{
 		Category: "l1", Carrier: "grpc", ImplementationID: "example/admit/1", Stages: []string{"RequestAdmit"},
 	})
-	_ = putDeclaration(t, client, process.admin+ns+"/plugins/obs/versions/v1", "", adminv1.PluginVersionSpec{
+	obsRev := putDeclaration(t, client, process.admin+ns+"/plugins/obs/versions/v1", "", adminv1.PluginVersionSpec{
 		Category: "observer", Carrier: "grpc", ImplementationID: "example/obs/1", Stages: []string{"ConsumeEvents"},
 	})
 	// Mount request admission on the route and observer on the entry.
@@ -186,7 +186,28 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	}
 	set.entry = putDeclaration(t, client, process.admin+ns+"/entries/chat", set.entry, entryWithObserver)
 
-	baseline := publishPlan(t, client, process.admin, "governance-baseline", "", set)
+	governanceSelections := []adminv1.ResourceSelection{
+		{Namespace: "default", Kind: "PluginVersion", Name: "admit@v1", Revision: admitRev},
+		{Namespace: "default", Kind: "PluginVersion", Name: "obs@v1", Revision: obsRev},
+		{Namespace: "default", Kind: "Entry", Name: "chat", Revision: set.entry},
+		{Namespace: "default", Kind: "ModelRoute", Name: "mock-gpt", Revision: set.route},
+		{Namespace: "default", Kind: "BackendPool", Name: "pool-a", Revision: set.poolA},
+		{Namespace: "default", Kind: "BackendPool", Name: "pool-b", Revision: set.poolB},
+	}
+	baselineResponse := adminRequest(t, client, http.MethodPost, process.admin+"/admin/v1/releases", "",
+		adminv1.ReleaseRequest{
+			RequestID: "governance-baseline", ReleaseGroup: fullGroup,
+			Selections: governanceSelections,
+		})
+	baselineBody, _ := io.ReadAll(baselineResponse.Body)
+	_ = baselineResponse.Body.Close()
+	var baseline adminv1.Release
+	if err := json.Unmarshal(baselineBody, &baseline); err != nil {
+		t.Fatal(err)
+	}
+	if baselineResponse.StatusCode != http.StatusAccepted {
+		t.Fatalf("publish status=%d body=%s", baselineResponse.StatusCode, baselineBody)
+	}
 	waitAdmitted(t, client, process.admin, baseline.CandidateRevision)
 
 	chat := func() int {
