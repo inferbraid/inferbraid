@@ -12,6 +12,7 @@
 | 两级模型路由 | 已实现 | 先选服务池，再为自托管池选副本。支持静态或动态发现副本，也可接入第三方 HTTPS 模型 API。 |
 | 可插拔路由 | 已实现 | 组合内置策略，或通过本地 gRPC socket 接入自定义的池匹配与过滤、副本过滤、评分与选点。见[插件开发指南](plugins.zh-CN.md)。 |
 | 访问与凭证 | 已实现 | 设定调用方 API Key 的访问范围并轮换；独立管理上游凭证，无需重启网关即可撤销上游凭证或插件版本。 |
+| 外置准入与观察插件 | 已实现 | 通过本地 gRPC 挂载第三方 RequestAdmit（按调用方做 RPM / 并发限制，计数器放在插件自有的 Redis 等存储，Core 不依赖 Redis）与 Observer（异步、有界、尽力而为地投递版本化用量事件）。拒绝返回 429 且零上游调用，必需插件缺失时失败关闭返回 503。 |
 | 配置管理与运维 | 已实现 | 通过内置 Dashboard、CLI 或 Admin REST 管理配置、预览和发布版本、回滚并查看状态。合并模式支持路由解释（Explain）。 |
 | 可用性与生命周期 | 已实现 | 发布版本化计划，在可安全重试时跨池切换，并对待替换实例摘流。能否无损摘流取决于入口配置。 |
 | 可观测性与用量 | 已实现 | 查看指标和脱敏事件，收集上游报告的 Token 用量。Core 不做计费。 |
@@ -29,7 +30,7 @@
 | 更多模型 API 与有状态推理 | 实验性 | 从 Chat 扩展至有状态的 OpenAI Responses 及其他供应商协议。 |
 | 分离式模型服务 | 实验性 | 在实际网关路径支持 Prefill/Decode 分离执行。 |
 | 缓存与会话感知路由 | 规划中 | 增加副本调度策略和按权限开放的路由信号。 |
-| 更开放的插件生态 | 实验性 / 规划中 | 探索 WASM、CEL 和远程 gRPC；宿主契约就绪后开放认证、准入、变换与观察等扩展点。 |
+| 更开放的插件生态 | 实验性 / 规划中 | 当前外置 gRPC 阶段为 PluginInfo、L1 RequestAdmit/Match/Filter、L2 Filter/Score/Pick 与 Observer ConsumeEvents。继续探索 WASM、CEL 和远程 gRPC；宿主契约就绪后再开放认证、变换与其余准入阶段。 |
 | 更多管理与存储选项 | 实验性 / 规划中 | MySQL 仍处于实验阶段。PostgreSQL 遥测适配器为实验性，尚无生产验收证据。Admin gRPC 与拆分模式的路由解释仍在规划，预留 RPC 不提供服务。 |
 | Kubernetes Operator | 实验性 | 独立的 [Operator](../operator/) 模块可通过 Admin 同步受支持的 Kubernetes 资源。它不在 Core 发布产物中。真实集群检查 `make test-k8s-e2e` 是可选预览，不是 tag 发布门禁。 |
 | Gateway API 与 EPP | 规划中 | 对接 Kubernetes Gateway API，并支持委托选点。 |

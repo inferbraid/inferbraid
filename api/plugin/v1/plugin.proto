@@ -10,8 +10,9 @@ option go_package = "github.com/inferbraid/inferbraid/api/plugin/v1;pluginv1";
 // contract, not live enablement in Core. As of v1, live external gRPC mounts
 // over a local Unix socket are enabled for:
 //   - PluginInfo: Describe, ValidateConfig (required for all external plugins)
-//   - L1: Match, Filter
+//   - L1: RequestAdmit, Match, Filter
 //   - L2: Filter, Score, Pick (Pick is always fail-closed)
+//   - Observer: ConsumeEvents (asynchronous, bounded, best-effort)
 //
 // All other services and RPCs below are reserved in the v1 contract and are
 // not enabled for live external gRPC mounts in Core. Query GET /admin/v1/plugins
@@ -90,10 +91,10 @@ message AllowedModels {
 }
 
 // L1 stage service for pool-level routing decisions.
-// Live external gRPC status: Match and Filter are LIVE in Core v1; all other
-// RPCs on this service are RESERVED (not enabled for live external mounts).
+// Live external gRPC status: RequestAdmit, Match and Filter are LIVE in Core v1;
+// all other RPCs on this service are RESERVED (not enabled for live mounts).
 service L1 {
-  rpc RequestAdmit(AdmitRequest) returns (AdmitResponse);  // Reserved for external gRPC in Core v1.
+  rpc RequestAdmit(AdmitRequest) returns (AdmitResponse);  // Live external gRPC stage in Core v1.
   rpc Match(L1DecisionRequest) returns (MatchResponse);    // Live external gRPC stage in Core v1.
   rpc Filter(L1DecisionRequest) returns (FilterResponse);  // Live external gRPC stage in Core v1.
   rpc Select(L1DecisionRequest) returns (SelectResponse);  // Reserved for external gRPC in Core v1.
@@ -290,9 +291,11 @@ message Signal {
 }
 
 // Observer service for asynchronous gateway event consumption.
-// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
+// Live external gRPC status: LIVE in Core v1. Delivery is bounded and
+// best-effort: the host never waits for plugin acknowledgment on the request
+// path, and the first release does not replay batches with unknown acks.
 service Observer {
-  rpc ConsumeEvents(EventBatch) returns (EventAck); // Reserved for external gRPC in Core v1.
+  rpc ConsumeEvents(EventBatch) returns (EventAck); // Live external gRPC stage in Core v1.
 }
 
 message EventBatch {

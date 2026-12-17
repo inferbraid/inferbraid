@@ -787,3 +787,84 @@ func TestCompileExternalGRPCL2Pick(t *testing.T) {
 	_, issues = compiler.NewWithRegistry(reg).Compile(t.Context(), in)
 	assertIssueAt(t, issues, compiler.IssueInvalidDeclaration, "spec.l2Pipeline.pick[0].failurePolicy")
 }
+
+// fakeGovernanceFactory mirrors an external gRPC factory for compile-only
+// tests: the manifest drives publishability and carrier/stage checks.
+type fakeGovernanceFactory struct{ manifest plugin.Manifest }
+
+func (f fakeGovernanceFactory) Manifest() plugin.Manifest { return f.manifest }
+func (fakeGovernanceFactory) Create(context.Context, []byte) (plugin.Instance, error) {
+	return nil, nil
+}
+
+func TestCompileExternalGovernanceStages(t *testing.T) {
+	t.Parallel()
+	reg := registry.New()
+	for _, m := range []plugin.Manifest{
+		{
+			Name: "ext-admit", Version: "v1", ImplementationID: "example/ext-admit/1",
+			Category: plugin.CategoryL1, Runtime: plugin.RuntimeGRPC,
+			Stages: []string{plugin.StageRequestAdmit}, ContractVersion: capabilities.GRPCContract,
+			CarrierVersion: capabilities.GRPCContract,
+		},
+		{
+			Name: "ext-obs", Version: "v1", ImplementationID: "example/ext-obs/1",
+			Category: plugin.CategoryObserver, Runtime: plugin.RuntimeGRPC,
+			Stages: []string{plugin.StageConsumeEvents}, ContractVersion: capabilities.GRPCContract,
+			CarrierVersion: capabilities.GRPCContract,
+		},
+	} {
+		if err := reg.Register(fakeGovernanceFactory{manifest: m}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	in := staticChatInput()
+	in.Plugins = append(in.Plugins,
+		adminv1.PluginVersion{
+			Meta: adminv1.ResourceMeta{Namespace: "default", Name: "ext-admit", Revision: "ext-admit-r1", Source: adminv1.Source{Kind: "admin"}},
+			Spec: adminv1.PluginVersionSpec{
+				Version: "v1", Category: "l1", Carrier: "grpc", ImplementationID: "example/ext-admit/1",
+				Stages: []string{"RequestAdmit"},
+			},
+		},
+		adminv1.PluginVersion{
+			Meta: adminv1.ResourceMeta{Namespace: "default", Name: "ext-obs", Revision: "ext-obs-r1", Source: adminv1.Source{Kind: "admin"}},
+			Spec: adminv1.PluginVersionSpec{
+				Version: "v1", Category: "observer", Carrier: "grpc", ImplementationID: "example/ext-obs/1",
+				Stages: []string{"ConsumeEvents"},
+			},
+		},
+	)
+	in.Routes[0].Spec.RequestAdmitPipeline = []adminv1.PluginMount{{Active: "ext-admit@v1"}}
+	in.Entries[0].Spec.ObserverPlugins = []adminv1.PluginMount{{Active: "ext-obs@v1"}}
+
+	plan, issues := compiler.NewWithRegistry(reg).Compile(context.Background(), in)
+	if len(issues) != 0 {
+		t.Fatalf("expected external governance stages to compile, issues=%#v", issues)
+	}
+	var admit, observer bool
+	for _, stage := range plan.Stages {
+		if stage.Category == "l1" && stage.Stage == plugin.StageRequestAdmit && stage.PluginName == "ext-admit" && stage.Carrier == "grpc" {
+			admit = true
+		}
+		if stage.Category == "observer" && stage.Stage == plugin.StageConsumeEvents && stage.PluginName == "ext-obs" && stage.Carrier == "grpc" {
+			observer = true
+		}
+	}
+	if !admit || !observer {
+		t.Fatalf("compiled plan missing external governance stages: admit=%t observer=%t stages=%#v", admit, observer, plan.Stages)
+	}
+
+	// A privileged external observer is not publishable.
+	if !capabilities.ExternalManifest(plugin.Manifest{
+		Name: "ext-obs", Version: "v1", ImplementationID: "example/ext-obs/1",
+		Category: plugin.CategoryObserver, Runtime: plugin.RuntimeGRPC,
+		Stages: []string{plugin.StageConsumeEvents}, ContractVersion: capabilities.GRPCContract,
+		Permissions: []string{"raw_body"},
+	}) {
+		// expected rejection
+		return
+	}
+	t.Fatal("privileged observer must not be publishable")
+}

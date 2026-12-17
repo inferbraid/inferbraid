@@ -465,6 +465,7 @@ func (i *instance) ConsumeEvents(ctx context.Context, batch plugin.EventBatch) (
 			AttemptID:   e.AttemptID,
 			Type:        e.Type,
 			PayloadJSON: payload,
+			Usage:       eventUsage(e.Payload),
 		})
 	}
 	var resp EventAckWire
