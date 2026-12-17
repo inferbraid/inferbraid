@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,6 +85,10 @@ func (p *testExternalPicker) Pick(_ context.Context, req *pluginv1.L2DecisionReq
 }
 
 func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+
 	dir := t.TempDir()
 	scoreSocket := filepath.Join(dir, "score.sock")
 	pickSocket := filepath.Join(dir, "pick.sock")

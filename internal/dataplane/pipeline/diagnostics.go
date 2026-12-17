@@ -48,7 +48,7 @@ func (r *Runner) Explain(ctx context.Context, in DecisionRequest) (ExplainResult
 		return result, nil
 	}
 
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageRequestAdmit) {
+	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageRequestAdmit) {
 		result.Trace = append(result.Trace, TraceEvent{
 			Stage: plugin.StageRequestAdmit, MountID: stage.MountID,
 			Status: "unsupported",
@@ -63,11 +63,19 @@ func (r *Runner) Explain(ctx context.Context, in DecisionRequest) (ExplainResult
 		})
 	}
 
-	poolCandidates, events, err := r.explainL1(ctx, in, poolCandidates)
+	poolCandidates, events, l1Blocked, err := r.explainL1(ctx, in, poolCandidates)
 	result.Trace = append(result.Trace, events...)
 	if err != nil {
 		result.Trace = append(result.Trace, TraceEvent{
 			Stage: "l1", Status: "error", Detail: map[string]string{"class": "plugin_failure"},
+		})
+		return result, nil
+	}
+	if l1Blocked {
+		result.Selected = map[string]string{}
+		result.Trace = append(result.Trace, TraceEvent{
+			Stage: "explain", Status: "partial",
+			Detail: map[string]string{"reason": "required_external_stage_unsupported"},
 		})
 		return result, nil
 	}
@@ -78,7 +86,7 @@ func (r *Runner) Explain(ctx context.Context, in DecisionRequest) (ExplainResult
 
 	selectedPoolID := poolCandidates[0].ID
 	result.Selected["poolId"] = selectedPoolID
-	pool, ok := poolByID(candidates, selectedPoolID)
+	pool, ok := poolByResource(candidates, in.Route.RouteNamespace(), selectedPoolID)
 	if !ok {
 		result.Trace = append(result.Trace, TraceEvent{
 			Stage: plugin.StageSelect, Status: "illegal_candidate",
@@ -87,14 +95,14 @@ func (r *Runner) Explain(ctx context.Context, in DecisionRequest) (ExplainResult
 		return result, nil
 	}
 
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageAdmit) {
+	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageAdmit) {
 		result.Trace = append(result.Trace, TraceEvent{
 			Stage: plugin.StageAdmit, MountID: stage.MountID,
 			Status: "unsupported",
 			Detail: map[string]string{"reason": "side_effect_stage_skipped"},
 		})
 	}
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageFailover) {
+	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageFailover) {
 		result.Trace = append(result.Trace, TraceEvent{
 			Stage: plugin.StageFailover, MountID: stage.MountID,
 			Status: "unsupported",
@@ -125,11 +133,20 @@ func (r *Runner) Explain(ctx context.Context, in DecisionRequest) (ExplainResult
 	}
 
 	endpointCandidates := endpointPluginCandidates(endpoints)
-	endpointCandidates, l2Events, err := r.explainL2(ctx, in, pool.ID, endpointCandidates)
+	endpointCandidates, l2Events, l2Blocked, err := r.explainL2(ctx, in, pool.ID, endpointCandidates)
 	result.Trace = append(result.Trace, l2Events...)
 	if err != nil {
+		result.Selected = map[string]string{}
 		result.Trace = append(result.Trace, TraceEvent{
 			Stage: "l2", Status: "error", Detail: map[string]string{"class": "plugin_failure"},
+		})
+		return result, nil
+	}
+	if l2Blocked {
+		result.Selected = map[string]string{}
+		result.Trace = append(result.Trace, TraceEvent{
+			Stage: "explain", Status: "partial",
+			Detail: map[string]string{"reason": "required_external_stage_unsupported"},
 		})
 		return result, nil
 	}
@@ -141,7 +158,7 @@ func (r *Runner) Explain(ctx context.Context, in DecisionRequest) (ExplainResult
 	result.Selected["endpointId"] = selected.ID
 	result.Selected["endpointGeneration"] = selected.Generation
 
-	for _, stage := range matchingPoolStages(in.Plan.Stages, pool.ID, plugin.StagePostSchedule) {
+	for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StagePostSchedule) {
 		result.Trace = append(result.Trace, TraceEvent{
 			Stage: plugin.StagePostSchedule, MountID: stage.MountID,
 			Status: "unsupported",
@@ -160,26 +177,35 @@ func (r *Runner) explainL1(
 	ctx context.Context,
 	in DecisionRequest,
 	poolCandidates []plugin.Candidate,
-) ([]plugin.Candidate, []TraceEvent, error) {
+) ([]plugin.Candidate, []TraceEvent, bool, error) {
 	var events []TraceEvent
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageMatch) {
+	blocked := false
+	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageMatch) {
+		if !builtinStage(stage) {
+			events = append(events, TraceEvent{
+				Stage: plugin.StageMatch, MountID: stage.MountID, Status: "unsupported",
+				Detail: map[string]string{"reason": "external_stage_not_simulated"},
+			})
+			blocked = true
+			continue
+		}
 		matcher := r.L1Matchers[stage.MountID]
 		if matcher == nil {
 			events = append(events, TraceEvent{
 				Stage: plugin.StageMatch, MountID: stage.MountID, Status: "unavailable",
 			})
-			return nil, events, unavailable("l1_unavailable", stage.MountID)
+			return nil, events, blocked, unavailable("l1_unavailable", stage.MountID)
 		}
 		result, err := matcher.Match(stageContext(ctx, in, stage), plugin.L1DecisionInput{
 			Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, Candidates: poolCandidates,
 		})
 		if err != nil {
-			return nil, events, err
+			return nil, events, blocked, err
 		}
 		before := candidateIDs(poolCandidates)
 		poolCandidates, err = applyPreferences(poolCandidates, result.PreferredIDs)
 		if err != nil {
-			return nil, events, err
+			return nil, events, blocked, err
 		}
 		events = append(events, TraceEvent{
 			Stage: plugin.StageMatch, MountID: stage.MountID, Status: "evaluated",
@@ -189,24 +215,32 @@ func (r *Runner) explainL1(
 			},
 		})
 	}
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageFilter) {
+	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageFilter) {
+		if !builtinStage(stage) {
+			events = append(events, TraceEvent{
+				Stage: plugin.StageFilter, MountID: stage.MountID, Status: "unsupported",
+				Detail: map[string]string{"reason": "external_stage_not_simulated"},
+			})
+			blocked = true
+			continue
+		}
 		filterer := r.L1Filterers[stage.MountID]
 		if filterer == nil {
 			events = append(events, TraceEvent{
 				Stage: plugin.StageFilter, MountID: stage.MountID, Status: "unavailable",
 			})
-			return nil, events, unavailable("l1_unavailable", stage.MountID)
+			return nil, events, blocked, unavailable("l1_unavailable", stage.MountID)
 		}
 		result, err := filterer.Filter(stageContext(ctx, in, stage), plugin.L1DecisionInput{
 			Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, Candidates: poolCandidates,
 		})
 		if err != nil {
-			return nil, events, err
+			return nil, events, blocked, err
 		}
 		before := candidateIDs(poolCandidates)
 		poolCandidates, err = applyFilter(poolCandidates, result.CandidateIDs)
 		if err != nil {
-			return nil, events, err
+			return nil, events, blocked, err
 		}
 		events = append(events, TraceEvent{
 			Stage: plugin.StageFilter, MountID: stage.MountID, Status: "evaluated",
@@ -217,24 +251,32 @@ func (r *Runner) explainL1(
 		})
 	}
 	if len(poolCandidates) == 0 {
-		return poolCandidates, events, nil
+		return poolCandidates, events, blocked, nil
 	}
-	for _, stage := range matchingStages(in.Plan.Stages, in.Entry.EntryID, in.Route.RouteKey, plugin.StageSelect) {
+	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageSelect) {
+		if !builtinStage(stage) {
+			events = append(events, TraceEvent{
+				Stage: plugin.StageSelect, MountID: stage.MountID, Status: "unsupported",
+				Detail: map[string]string{"reason": "external_stage_not_simulated"},
+			})
+			blocked = true
+			continue
+		}
 		selector := r.L1Selectors[stage.MountID]
 		if selector == nil {
 			events = append(events, TraceEvent{
 				Stage: plugin.StageSelect, MountID: stage.MountID, Status: "unavailable",
 			})
-			return nil, events, unavailable("l1_unavailable", stage.MountID)
+			return nil, events, blocked, unavailable("l1_unavailable", stage.MountID)
 		}
 		result, err := selector.Select(stageContext(ctx, in, stage), plugin.L1DecisionInput{
 			Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, Candidates: poolCandidates,
 		})
 		if err != nil {
-			return nil, events, err
+			return nil, events, blocked, err
 		}
-		if !candidatePresent(poolCandidates, result.CandidateID, "") {
-			return nil, events, illegalCandidate(result.CandidateID)
+		if err := validatePoolSelection(poolCandidates, result.CandidateID, stage, in.Route.RouteNamespace()); err != nil {
+			return nil, events, blocked, err
 		}
 		events = append(events, TraceEvent{
 			Stage: plugin.StageSelect, MountID: stage.MountID, Status: "evaluated",
@@ -243,7 +285,7 @@ func (r *Runner) explainL1(
 		selected, _ := pluginCandidateByID(poolCandidates, result.CandidateID)
 		poolCandidates = []plugin.Candidate{selected}
 	}
-	return poolCandidates, events, nil
+	return poolCandidates, events, blocked, nil
 }
 
 func (r *Runner) explainL2(
@@ -251,26 +293,35 @@ func (r *Runner) explainL2(
 	in DecisionRequest,
 	poolID string,
 	endpointCandidates []plugin.Candidate,
-) ([]plugin.Candidate, []TraceEvent, error) {
+) ([]plugin.Candidate, []TraceEvent, bool, error) {
 	var events []TraceEvent
-	for _, stage := range matchingPoolStages(in.Plan.Stages, poolID, plugin.StageFilter) {
+	blocked := false
+	for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), poolID, plugin.StageFilter) {
+		if !builtinStage(stage) {
+			events = append(events, TraceEvent{
+				Stage: plugin.StageFilter, MountID: stage.MountID, Status: "unsupported",
+				Detail: map[string]string{"reason": "external_stage_not_simulated"},
+			})
+			blocked = true
+			continue
+		}
 		filterer := r.L2Filterers[stage.MountID]
 		if filterer == nil {
 			events = append(events, TraceEvent{
 				Stage: plugin.StageFilter, MountID: stage.MountID, Status: "unavailable",
 			})
-			return nil, events, unavailable("l2_unavailable", stage.MountID)
+			return nil, events, blocked, unavailable("l2_unavailable", stage.MountID)
 		}
 		result, err := filterer.Filter(stageContext(ctx, in, stage), plugin.L2DecisionInput{
 			PoolID: poolID, Meta: in.Meta, Candidates: endpointCandidates,
 		})
 		if err != nil {
-			return nil, events, err
+			return nil, events, blocked, err
 		}
 		before := candidateIDs(endpointCandidates)
 		endpointCandidates, err = applyFilter(endpointCandidates, result.CandidateIDs)
 		if err != nil {
-			return nil, events, err
+			return nil, events, blocked, err
 		}
 		events = append(events, TraceEvent{
 			Stage: plugin.StageFilter, MountID: stage.MountID, Status: "evaluated",
@@ -281,27 +332,41 @@ func (r *Runner) explainL2(
 		})
 	}
 	if len(endpointCandidates) == 0 {
-		return endpointCandidates, events, nil
+		return endpointCandidates, events, blocked, nil
 	}
 	aggregator := newScoreAggregator()
-	for _, stage := range matchingPoolStages(in.Plan.Stages, poolID, plugin.StageScore) {
+	for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), poolID, plugin.StageScore) {
+		if !builtinStage(stage) {
+			events = append(events, TraceEvent{
+				Stage: plugin.StageScore, MountID: stage.MountID, Status: "unsupported",
+				Detail: map[string]string{"reason": "external_stage_not_simulated"},
+			})
+			if !stage.Optional {
+				blocked = true
+			}
+			continue
+		}
 		scorer := r.L2Scorers[stage.MountID]
 		if scorer == nil {
 			events = append(events, TraceEvent{
 				Stage: plugin.StageScore, MountID: stage.MountID, Status: "unavailable",
 			})
-			return nil, events, unavailable("l2_unavailable", stage.MountID)
+			return nil, events, blocked, unavailable("l2_unavailable", stage.MountID)
 		}
 		result, err := scorer.Score(stageContext(ctx, in, stage), plugin.L2DecisionInput{
 			PoolID: poolID, Meta: in.Meta, Candidates: endpointCandidates,
 			AggregatedScores: aggregator.result(endpointCandidates),
 		})
 		if err != nil {
-			return nil, events, err
+			return nil, events, blocked, err
 		}
-		if len(result.Scores) > 0 {
+		apply, err := scoreResultUsage(stage, result, false)
+		if err != nil {
+			return nil, events, blocked, err
+		}
+		if apply {
 			if err := aggregator.merge(endpointCandidates, result.Scores, stage.ScoreWeight); err != nil {
-				return nil, events, err
+				return nil, events, blocked, err
 			}
 		}
 		redacted := make([]map[string]any, 0, len(result.Scores))
@@ -320,28 +385,36 @@ func (r *Runner) explainL2(
 		var err error
 		endpointCandidates, err = applyScores(endpointCandidates, aggregated)
 		if err != nil {
-			return nil, events, err
+			return nil, events, blocked, err
 		}
 	}
 	selected := endpointCandidates[0]
-	for _, stage := range matchingPoolStages(in.Plan.Stages, poolID, plugin.StagePick) {
+	for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), poolID, plugin.StagePick) {
+		if !builtinStage(stage) {
+			events = append(events, TraceEvent{
+				Stage: plugin.StagePick, MountID: stage.MountID, Status: "unsupported",
+				Detail: map[string]string{"reason": "external_stage_not_simulated"},
+			})
+			blocked = true
+			continue
+		}
 		picker := r.L2Pickers[stage.MountID]
 		if picker == nil {
 			events = append(events, TraceEvent{
 				Stage: plugin.StagePick, MountID: stage.MountID, Status: "unavailable",
 			})
-			return nil, events, unavailable("l2_unavailable", stage.MountID)
+			return nil, events, blocked, unavailable("l2_unavailable", stage.MountID)
 		}
 		result, err := picker.Pick(stageContext(ctx, in, stage), plugin.L2DecisionInput{
 			PoolID: poolID, Meta: in.Meta, Candidates: endpointCandidates,
 			AggregatedScores: aggregated,
 		})
 		if err != nil {
-			return nil, events, err
+			return nil, events, blocked, err
 		}
-		candidate, found := pluginCandidateByID(endpointCandidates, result.CandidateID)
-		if !found {
-			return nil, events, illegalCandidate(result.CandidateID)
+		candidate, err := validateEndpointSelection(endpointCandidates, result.CandidateID)
+		if err != nil {
+			return nil, events, blocked, err
 		}
 		selected = candidate
 		detail := map[string]any{"selectedId": result.CandidateID}
@@ -355,7 +428,7 @@ func (r *Runner) explainL2(
 			Stage: plugin.StagePick, MountID: stage.MountID, Status: "evaluated", Detail: detail,
 		})
 	}
-	return []plugin.Candidate{selected}, events, nil
+	return []plugin.Candidate{selected}, events, blocked, nil
 }
 
 func candidateIDs(candidates []plugin.Candidate) []string {

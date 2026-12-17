@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -122,6 +123,10 @@ func TestBaselineWASMAndExternalRPCScore(t *testing.T) {
 	})
 
 	t.Run("external_rpc_score", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("UDS peer identity verification requires Linux")
+		}
+
 		sock := filepath.Join(t.TempDir(), "score.sock")
 		srv := &grpccarrier.Server{
 			VersionID: "grpc-score@v1",

@@ -60,19 +60,20 @@ func (e planExplainer) Explain(
 	routeKey := strings.TrimSpace(in.Model)
 	if routeKey == "" && len(plan.AuthorizedRoutes) > 0 {
 		for _, route := range plan.AuthorizedRoutes {
-			if route.EntryID == entry.EntryID {
-				routeKey = route.RouteKey
-				if operationID == "" {
-					operationID = route.OperationID
-				}
-				break
+			if route.EntryID != entry.EntryID || route.RouteNamespace() != explainNamespace(in.Namespace) {
+				continue
 			}
+			routeKey = route.RouteKey
+			if operationID == "" {
+				operationID = route.OperationID
+			}
+			break
 		}
 	}
 	if operationID == "" {
 		operationID = "openai.chat"
 	}
-	route, err := pipeline.AuthorizeRoute(plan.AuthorizedRoutes, entry.EntryID, routeKey, operationID, nil)
+	route, err := pipeline.AuthorizeRouteInNamespace(plan.AuthorizedRoutes, in.Namespace, entry.EntryID, routeKey, operationID, nil)
 	if err != nil {
 		return adminv1.ExplainResponse{}, err
 	}
@@ -96,20 +97,24 @@ func (e planExplainer) Explain(
 	return adminv1.ExplainResponse{Revision: plan.Revision, Trace: trace}, nil
 }
 
+func explainNamespace(namespace string) string {
+	if namespace == "" {
+		return "default"
+	}
+	return namespace
+}
+
+// findExplainEntry matches namespace and entry identity together. An explicit
+// namespace with no matching entry must report not found instead of falling
+// back to a same-named entry from another namespace.
 func findExplainEntry(entries []planv1.EntryMatch, namespace, entryID string) (planv1.EntryMatch, bool) {
-	var fallback planv1.EntryMatch
-	foundFallback := false
+	want := explainNamespace(namespace)
 	for _, candidate := range entries {
-		if candidate.EntryID != entryID {
-			continue
-		}
-		if namespace == "" || candidate.Namespace == namespace || candidate.Namespace == "" {
+		if candidate.EntryID == entryID && explainNamespace(candidate.Namespace) == want {
 			return candidate, true
 		}
-		fallback = candidate
-		foundFallback = true
 	}
-	return fallback, foundFallback
+	return planv1.EntryMatch{}, false
 }
 
 func explainOperation(requestPath string) string {

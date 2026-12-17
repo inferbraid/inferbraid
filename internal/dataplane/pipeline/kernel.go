@@ -388,9 +388,8 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		if err != nil {
 			return Decision{}, classifyPluginError(err)
 		}
-		if !candidatePresent(poolCandidates, result.CandidateID, "") ||
-			!stageAllowsPool(stage, in.Route.RouteNamespace(), result.CandidateID) {
-			return Decision{}, illegalCandidate(result.CandidateID)
+		if err := validatePoolSelection(poolCandidates, result.CandidateID, stage, in.Route.RouteNamespace()); err != nil {
+			return Decision{}, err
 		}
 		selectedPoolID = result.CandidateID
 	}
@@ -468,12 +467,12 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			if err != nil {
 				return Decision{}, classifyPluginError(err)
 			}
-			if degraded || (stage.Optional && len(result.Scores) == 0) {
-				continue
+			apply, err := scoreResultUsage(stage, result, degraded)
+			if err != nil {
+				return Decision{}, err
 			}
-			if len(result.Scores) == 0 {
-				return Decision{}, &Fault{Class: "l2_score_missing", Status: http.StatusServiceUnavailable,
-					Cause: fmt.Errorf("mount %q returned no scores", stage.MountID)}
+			if !apply {
+				continue
 			}
 			if err := aggregator.merge(endpointCandidates, result.Scores, stage.ScoreWeight); err != nil {
 				return Decision{}, err
@@ -512,9 +511,9 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 					releaser.ReleaseInflight(candidateID)
 				})
 			}
-			candidate, found := pluginCandidateByID(endpointCandidates, result.CandidateID)
-			if !found {
-				return Decision{}, illegalCandidate(result.CandidateID)
+			candidate, err := validateEndpointSelection(endpointCandidates, result.CandidateID)
+			if err != nil {
+				return Decision{}, err
 			}
 			selectedEndpoint = candidate
 			planType = result.PlanType

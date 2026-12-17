@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,6 +32,10 @@ const (
 )
 
 func TestSplitExternalPluginRevocationThroughGateway(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+
 	dir := t.TempDir()
 	catalog, scorer := startSplitScorer(t)
 	certificates := testutil.NewTestCertificates(t)
