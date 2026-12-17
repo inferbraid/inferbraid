@@ -85,7 +85,7 @@ func (p *testGovernancePlugin) OnFinish(context.Context, *pluginv1.FinishRequest
 }
 
 func (p *testGovernancePlugin) ConsumeEvents(_ context.Context, in *pluginv1.EventBatch) (*pluginv1.EventAck, error) {
-	p.events.Add(int32(len(in.GetEvents())))
+	p.events.Add(int32(len(in.GetEvents()))) //nolint:gosec // event batches are bounded by the host
 	for _, event := range in.GetEvents() {
 		if event.GetUsage() != nil {
 			p.lastUsage.Store(event.GetUsage())
@@ -189,7 +189,7 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	baseline := publishPlan(t, client, process.admin, "governance-baseline", "", set)
 	waitAdmitted(t, client, process.admin, baseline.CandidateRevision)
 
-	chat := func() *http.Response {
+	chat := func() int {
 		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
 			process.dataURL+"/v1/chat/completions",
 			bytes.NewBufferString(`{"model":"mock-gpt","messages":[{"role":"user","content":"hello"}]}`))
@@ -205,15 +205,15 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
-		return resp
+		return resp.StatusCode
 	}
 
 	// Rejection must not reach the upstream.
 	admit.reject.Store(true)
 	before := upstream.ChatRequests.Load()
 	rejected := chat()
-	if rejected.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("rejected status = %d, want 429", rejected.StatusCode)
+	if rejected != http.StatusTooManyRequests {
+		t.Fatalf("rejected status = %d, want 429", rejected)
 	}
 	if upstream.ChatRequests.Load() != before {
 		t.Fatalf("upstream called on rejection: before=%d after=%d", before, upstream.ChatRequests.Load())
@@ -223,8 +223,8 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	// Accepted request reaches upstream and emits a terminal observer event.
 	before = upstream.ChatRequests.Load()
 	accepted := chat()
-	if accepted.StatusCode != http.StatusOK {
-		t.Fatalf("accepted status = %d", accepted.StatusCode)
+	if accepted != http.StatusOK {
+		t.Fatalf("accepted status = %d", accepted)
 	}
 	if upstream.ChatRequests.Load() != before+1 {
 		t.Fatalf("upstream calls = %d, want %d", upstream.ChatRequests.Load(), before+1)

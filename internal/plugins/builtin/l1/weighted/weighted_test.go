@@ -91,10 +91,10 @@ func TestSelectCumulativeWeightsBeyondUint32(t *testing.T) {
 			sel := inst.(plugin.L1Selector)
 			candidates := []plugin.Candidate{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "standby"}}
 			seen := map[string]bool{}
-			for n := 0; n < 300; n++ {
+			for n := range 300 {
 				// Spread the seeds: FNV-1a keeps high bits correlated for
 				// near-identical strings, which would skew a sequential sample.
-				seed := strconv.Itoa(int(uint32(n) * 2654435761))
+				seed := strconv.Itoa(int(uint32(n) * 2654435761)) //nolint:gosec // bounded loop counter
 				ctx := plugin.WithCall(context.Background(), plugin.CallContext{RequestID: seed})
 				res, err := sel.Select(ctx, plugin.L1DecisionInput{Candidates: candidates})
 				if err != nil {

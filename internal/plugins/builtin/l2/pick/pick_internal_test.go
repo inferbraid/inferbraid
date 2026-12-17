@@ -42,7 +42,7 @@ func TestDiagnosticsPickIsReadOnly(t *testing.T) {
 		ctx := plugin.WithCall(context.Background(), plugin.CallContext{
 			RequestID: "diagnostic", Mode: mode,
 		})
-		for n := 0; n < 100; n++ {
+		for n := range 100 {
 			res, err := i.Pick(ctx, in)
 			if err != nil {
 				t.Fatalf("mode %s iteration %d: %v", mode, n, err)

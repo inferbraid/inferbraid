@@ -813,10 +813,6 @@ func poolSupports(pool planv1.BackendPool, route planv1.AuthorizedRoute) bool {
 	return true
 }
 
-func matchingStages(stages []planv1.Stage, entryID, routeKey, stageName string) []planv1.Stage {
-	return matchingStagesInNamespace(stages, "default", entryID, routeKey, stageName)
-}
-
 func matchingStagesInNamespace(stages []planv1.Stage, namespace, entryID, routeKey, stageName string) []planv1.Stage {
 	wantNamespace := namespaceOrDefault(namespace)
 	prefix := ""
@@ -835,10 +831,6 @@ func matchingStagesInNamespace(stages []planv1.Stage, namespace, entryID, routeK
 		}
 	}
 	return result
-}
-
-func matchingPoolStages(stages []planv1.Stage, poolID, stageName string) []planv1.Stage {
-	return matchingPoolStagesInNamespace(stages, "default", poolID, stageName)
 }
 
 func matchingPoolStagesInNamespace(stages []planv1.Stage, namespace, poolID, stageName string) []planv1.Stage {
@@ -1039,15 +1031,6 @@ func applyScores(candidates []plugin.Candidate, scores []plugin.CandidateScore) 
 		}
 	}
 	return result, nil
-}
-
-func poolByID(pools []planv1.BackendPool, id string) (planv1.BackendPool, bool) {
-	for _, pool := range pools {
-		if pool.ID == id {
-			return pool, true
-		}
-	}
-	return planv1.BackendPool{}, false
 }
 
 func poolByResource(pools []planv1.BackendPool, namespace, id string) (planv1.BackendPool, bool) {

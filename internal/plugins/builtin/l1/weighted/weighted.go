@@ -97,10 +97,10 @@ func (i *instance) Select(ctx context.Context, in plugin.L1DecisionInput) (plugi
 	_, _ = h.Write([]byte(callSeed(ctx, in)))
 	n := h.Sum64() % uint64(total)
 	for _, it := range items {
-		if n < uint64(it.weight) {
+		if n < uint64(it.weight) { //nolint:gosec // weight validated non-negative above
 			return plugin.SelectResult{CandidateID: it.id}, nil
 		}
-		n -= uint64(it.weight)
+		n -= uint64(it.weight) //nolint:gosec // weight validated non-negative above
 	}
 	return plugin.SelectResult{CandidateID: items[len(items)-1].id}, nil
 }
