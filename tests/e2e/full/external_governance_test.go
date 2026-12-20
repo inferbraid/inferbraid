@@ -293,7 +293,7 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 		}
 	}
 	marker := admitSocket + ".reject"
-	if err := os.WriteFile(marker, nil, 0600); err != nil {
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	send(429)
@@ -306,17 +306,26 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	seen := map[string]bool{}
 	terminal := func(want *pluginv1.Usage) {
 		t.Helper()
+		var requestID string
+		matched := map[string]bool{}
 		timeout := time.After(3 * time.Second)
 		for {
 			select {
 			case e := <-observer.events:
-				if e.GetType() != "request.completed" {
+				if e.GetType() != "request.completed" && e.GetType() != "usage" {
 					continue
 				}
-				if e.GetRequestId() == "" || seen[e.GetRequestId()] || !proto.Equal(e.GetUsage(), want) {
+				if requestID == "" {
+					requestID = e.GetRequestId()
+				}
+				if requestID == "" || requestID != e.GetRequestId() || matched[e.GetType()] || seen[e.GetRequestId()] || !proto.Equal(e.GetUsage(), want) {
 					t.Fatalf("terminal %v want %v", e, want)
 				}
-				seen[e.GetRequestId()] = true
+				matched[e.GetType()] = true
+				if len(matched) < 2 {
+					continue
+				}
+				seen[requestID] = true
 				return
 			case <-timeout:
 				t.Fatalf("missing terminal usage %v", want)

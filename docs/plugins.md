@@ -114,6 +114,6 @@ From the repository root, run the combined gateway with two mock OpenAI backends
 go test -v -count=1 ./tests/e2e/full -run '^TestExternalGovernanceThroughGateway$'
 ```
 
-The test installs both sockets in the catalog and publishes v1. A capacity rejection returns 429. Four JSON responses exercise cumulative input/output/total counts (8/16/24), absent usage (no semantics), partial usage (4/absent/absent) and explicit zeros. Each successful request must produce a distinct completion with the expected usage within three seconds in this controlled run. Observer delivery remains best effort.
+The test installs both sockets in the catalog and publishes v1. A capacity rejection returns 429. Four JSON responses exercise cumulative input/output/total counts (8/16/24), absent usage (no semantics), partial usage (4/absent/absent) and explicit zeros. Each successful request must produce a usage event and a completion with the same request ID and expected usage within three seconds in this controlled run. Observer delivery remains best effort.
 
 Keep the log for all three revisions. While SSE lease `v1-6` stays open on pool A, v2 serves a new request on pool B (1/2/3). Look for a v1 renewal after upgrade, then a single release when the stream finishes. The test republishes the original selections as a new revision, verifies `v1-7`, then stops v1 and expects 503. The two rejections add no upstream calls. Expect six calls on A, one on B and seven successful completions. This fixture does not validate Redis, real engines, split deployment or production readiness.
