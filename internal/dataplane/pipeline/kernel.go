@@ -378,7 +378,7 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			return Decision{}, unavailable("l1_unavailable", stage.MountID)
 		}
 		var result plugin.SelectResult
-		_, err := invokeStage(ctx, stage, func(stageCtx context.Context) error {
+		_, err := invokeStage(stageContext(ctx, in, stage), stage, func(stageCtx context.Context) error {
 			var callErr error
 			result, callErr = selector.Select(stageCtx, plugin.L1DecisionInput{
 				Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, Candidates: poolCandidates,

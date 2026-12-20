@@ -29,7 +29,7 @@ func CheckGRPCPrivileges(required, permissions []string) error {
 // Live external gRPC mounts are limited to a narrow, privilege-free projection:
 //
 //	PluginInfo Describe/ValidateConfig (required of every external plugin)
-//	L1        RequestAdmit, Match, Filter
+//	L1        RequestAdmit, Match, Filter, Select
 //	L2        Filter, Score, Pick (Pick is fail-closed)
 //	Observer  ConsumeEvents (asynchronous, bounded, best-effort)
 //
@@ -44,7 +44,7 @@ func ExternalStage(runtime plugin.Runtime, category plugin.Category, stage strin
 	}
 	switch category {
 	case plugin.CategoryL1:
-		return stage == plugin.StageRequestAdmit || stage == plugin.StageMatch || stage == plugin.StageFilter
+		return stage == plugin.StageRequestAdmit || stage == plugin.StageMatch || stage == plugin.StageFilter || stage == plugin.StageSelect
 	case plugin.CategoryL2:
 		return stage == plugin.StageFilter || stage == plugin.StageScore || stage == plugin.StagePick
 	case plugin.CategoryObserver:

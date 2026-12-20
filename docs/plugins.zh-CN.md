@@ -8,11 +8,12 @@
 | --- | --- | --- |
 | `L1.Match` | `ModelRoute.l1Pipeline.match` | 在现有服务池中表达偏好 |
 | `L1.Filter` | `ModelRoute.l1Pipeline.filter` | 返回允许继续参与选池的候选 ID |
+| `L1.Select` | `ModelRoute.l1Pipeline.select` | 仅可选择一个已授权池，只投影无符号 32 位 cost_units、latency_ms、capacity 提示，缺失则省略。空 ID 或未知 ID 均拒绝请求。 |
 | `L2.Filter` | `BackendPool.l2Pipeline.filter` | 在 `self_hosted` 池内筛选候选副本 |
 | `L2.Score` | `BackendPool.l2Pipeline.score` | 给候选副本返回 `[0, 1]` 的有限数值评分，由宿主合成并通过 `aggregated_scores` 传给 `L2.Pick` |
 | `L2.Pick` | `BackendPool.l2Pipeline.pick` | 选定一个已授权副本 ID，并可返回已注册的执行计划（`plan_type`、`plan_version`、`execution_plan`） |
 
-认证、租约、变换和观测等外置阶段，以及 TCP、WASM、CEL，未接入这条正式发布路径。`L2.Pick` 始终采用 fail-closed 策略（不支持 `failurePolicy: skip`），其 `execution_plan` 载荷有字节上限，并会由宿主按当前池的授权端点和代际复核；非默认执行计划（例如后续接入的 PD 分离引擎协议）需在宿主注册对应的 `PlanExecutor`，未配置时将 fail-closed 拒绝而不发送上游流量。[Go SPI 阶段目录](../sdk/go/plugin/stages.go)定义阶段可用于哪些类别和载体，不等同于 Core 已接入该实现。Protobuf 文件里存在某个 RPC，不表示 Core 可以发布它；`Explain` 和 Shadow 不调用本指南中的外置服务。
+外置 RequestAdmit 和 ConsumeEvents 已接入。外置认证、变换以及 TCP、WASM、CEL 暂未开放。`L2.Pick` 始终采用 fail-closed 策略（不支持 `failurePolicy: skip`），其 `execution_plan` 载荷有字节上限，并会由宿主按当前池的授权端点和代际复核；非默认执行计划（例如后续接入的 PD 分离引擎协议）需在宿主注册对应的 `PlanExecutor`，未配置时将 fail-closed 拒绝而不发送上游流量。[Go SPI 阶段目录](../sdk/go/plugin/stages.go)定义阶段可用于哪些类别和载体，不等同于 Core 已接入该实现。Protobuf 文件里存在某个 RPC，不表示 Core 可以发布它；`Explain` 和 Shadow 不调用本指南中的外置服务。
 
 ## 1. 运行第一个插件
 
@@ -103,3 +104,7 @@ go test -v -count=1 ./tests/e2e/full -run '^TestExternalGovernanceThroughGateway
 测试将两个 socket 写入目录并发布 v1。容量拒绝返回 429。四条 JSON 响应分别验证累计输入、输出和总 Token 数（8/16/24）、缺失用量（无 semantics）、部分用量（4/缺失/缺失）和显式全零。本次受控测试要求每条成功请求在三秒内收到请求 ID 一致、用量匹配的 usage 事件和完成事件。观察器仍按尽力而为方式投递。
 
 保留三次发布的 revision 日志。池 A 的 SSE 租约 `v1-6` 保持期间，v2 在池 B 处理新请求（1/2/3）。检查升级后 v1 继续续租，流结束时仅释放一次。测试以新 revision 重新发布原选择，验证 `v1-7` 后停止 v1，预期返回 503。两次拒绝均不增加上游调用。预期池 A 调用六次、池 B 一次，成功完成事件共七条。该演示未验证 Redis、真实引擎、拆分部署或生产就绪性。
+
+## 6. 对比选池策略
+
+Linux 下执行 `go test -v ./tests/e2e/full -run 'TestPolicyBaseline|TestRestrictedSelect'`。后者通过 gRPC 验证零权重池、未知或空 ID 在发送前被拒绝。前者离线模拟 3,000 个等权请求，每十次用一次加权结果模拟提示缺失。平均值按成本单位、延迟提示毫秒数、容量单位排列。加权为（2.01，49.80，46.57），最低成本为（1.10，77.00，22.88），最低延迟为（2.90，23.00，31.88），最大容量为（2.00，50.00，85.88）。这些值来自池声明，不代表实测性能或账单。提示缺失时由选择插件决定回退策略，宿主拒绝非法结果。

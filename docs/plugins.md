@@ -8,11 +8,12 @@ Implement a public gRPC service and run it behind a local Unix socket. Your plug
 | --- | --- | --- |
 | `L1.Match` | `ModelRoute.l1Pipeline.match` | Preferred pool IDs from the current candidates |
 | `L1.Filter` | `ModelRoute.l1Pipeline.filter` | Pool IDs that may continue to selection |
+| `L1.Select` | `ModelRoute.l1Pipeline.select` | One authorized pool. Only unsigned 32-bit cost_units, latency_ms and capacity hints are projected. Missing hints remain absent. Empty or unknown IDs fail closed. |
 | `L2.Filter` | `BackendPool.l2Pipeline.filter` | Replica IDs that may continue within a `self_hosted` pool |
 | `L2.Score` | `BackendPool.l2Pipeline.score` | A finite score in `[0, 1]` per scored candidate; the host combines scores and passes `aggregated_scores` to `L2.Pick` |
 | `L2.Pick` | `BackendPool.l2Pipeline.pick` | One authorized replica ID and an optional registered execution plan (`plan_type`, `plan_version`, `execution_plan`) |
 
-Other external stages, including authentication, leases, transforms, and observers, are not enabled in the live gateway. Neither are TCP, WASM, or CEL for this path. `L2.Pick` is always fail-closed (`failurePolicy: skip` is rejected), and its `execution_plan` payload is bounded and revalidated by the host against the pool's authorized endpoints and generations. Non-default execution plans (such as future disaggregated prefill/decode engine protocols) require a matching host `PlanExecutor` registration and fail closed when unconfigured. The [Go SPI stage catalog](../sdk/go/plugin/stages.go) defines where a stage is valid; that alone does not make it executable in Core. An RPC in the schema does not imply support. `Explain` and Shadow do not call these external services.
+External RequestAdmit and ConsumeEvents are also available. External authentication and transforms remain unavailable. Neither are TCP, WASM, or CEL for this path. `L2.Pick` is always fail-closed (`failurePolicy: skip` is rejected), and its `execution_plan` payload is bounded and revalidated by the host against the pool's authorized endpoints and generations. Non-default execution plans (such as future disaggregated prefill/decode engine protocols) require a matching host `PlanExecutor` registration and fail closed when unconfigured. The [Go SPI stage catalog](../sdk/go/plugin/stages.go) defines where a stage is valid; that alone does not make it executable in Core. An RPC in the schema does not imply support. `Explain` and Shadow do not call these external services.
 
 ## 1. Run the example
 
@@ -117,3 +118,7 @@ go test -v -count=1 ./tests/e2e/full -run '^TestExternalGovernanceThroughGateway
 The test installs both sockets in the catalog and publishes v1. A capacity rejection returns 429. Four JSON responses exercise cumulative input/output/total counts (8/16/24), absent usage (no semantics), partial usage (4/absent/absent) and explicit zeros. Each successful request must produce a usage event and a completion with the same request ID and expected usage within three seconds in this controlled run. Observer delivery remains best effort.
 
 Keep the log for all three revisions. While SSE lease `v1-6` stays open on pool A, v2 serves a new request on pool B (1/2/3). Look for a v1 renewal after upgrade, then a single release when the stream finishes. The test republishes the original selections as a new revision, verifies `v1-7`, then stops v1 and expects 503. The two rejections add no upstream calls. Expect six calls on A, one on B and seven successful completions. This fixture does not validate Redis, real engines, split deployment or production readiness.
+
+## 6. Compare pool policies
+
+Run `go test -v ./tests/e2e/full -run 'TestPolicyBaseline|TestRestrictedSelect'` on Linux. The second test exercises gRPC and denies zero-weight, unknown and empty IDs before sending. The first compares offline policy decisions on 3,000 synthetic requests with equal weights. Every tenth request uses the weighted result to simulate missing hints. Mean (cost units, latency hint in ms, capacity units) was (2.01, 49.80, 46.57) for weighted, (1.10, 77.00, 22.88) for minimum cost, (2.90, 23.00, 31.88) for minimum latency and (2.00, 50.00, 85.88) for maximum capacity. These are declared pool hints, not measured performance or billing. The selector owns any fallback on missing hints. The host rejects invalid results.

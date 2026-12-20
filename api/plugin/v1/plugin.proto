@@ -96,7 +96,7 @@ service L1 {
   rpc RequestAdmit(AdmitRequest) returns (AdmitResponse);  // Reserved for external gRPC in Core v1.
   rpc Match(L1DecisionRequest) returns (MatchResponse);    // Live external gRPC stage in Core v1.
   rpc Filter(L1DecisionRequest) returns (FilterResponse);  // Live external gRPC stage in Core v1.
-  rpc Select(L1DecisionRequest) returns (SelectResponse);  // Reserved for external gRPC in Core v1.
+  rpc Select(L1DecisionRequest) returns (SelectResponse);  // Live external gRPC stage in Core v1.
   rpc Admit(AdmitRequest) returns (AdmitResponse);         // Reserved for external gRPC in Core v1.
   rpc Failover(FailoverRequest) returns (FailoverResponse); // Reserved for external gRPC in Core v1.
   rpc RenewLease(LeaseRequest) returns (LeaseResponse);    // Reserved for external gRPC in Core v1.
