@@ -17,6 +17,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/auth/apikey"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/accesslog"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaichat"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaiembeddings"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
@@ -95,6 +96,7 @@ func TestCoreModesAdvertiseTheSameWireCapabilities(t *testing.T) {
 	hub := ctrlsync.NewHub(st, []string{"sync/v1"})
 	hub.SetRevocations(revocations.NewAuthority(st))
 	reg := registry.New()
+	reg.MustRegister(anthropicmessages.Factory{})
 	reg.MustRegister(openaichat.Factory{})
 	reg.MustRegister(openaiembeddings.Factory{})
 	reg.MustRegister(apikey.Factory{})
@@ -105,7 +107,7 @@ func TestCoreModesAdvertiseTheSameWireCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = merged.close(context.Background()) })
-	want := []string{"chat.v1@1", "dynamic-discovery@1", "embeddings.v1@1", "plugin.auth@1", "static-endpoints@1"}
+	want := []string{"anthropic.messages.v1@1", "chat.v1@1", "dynamic-discovery@1", "embeddings.v1@1", "plugin.auth@1", "static-endpoints@1"}
 	mergedHello, splitHello := merged.dpSession.Hello(), split.client.BeginSession().Hello()
 	if !slices.Equal(mergedHello.Capabilities, want) || !slices.Equal(splitHello.Capabilities, want) {
 		t.Fatalf("Hello capabilities: merged=%v split=%v, want %v", mergedHello.Capabilities, splitHello.Capabilities, want)

@@ -213,10 +213,16 @@ func putProtocolDeclarations(t *testing.T, client *http.Client, adminURL, poolAU
 	if poolAKind == "" {
 		poolAKind = "self_hosted"
 	}
+	caps := map[string]string{"operation": operation, "streaming": streaming}
+	if operation == "anthropic.messages" {
+		caps["tools"] = "true"
+		caps["tool_stream"] = "true"
+		caps["structured_output"] = "true"
+	}
 	poolA := adminv1.BackendPoolSpec{
 		Kind: poolAKind, Protocol: adminv1.PluginMount{Active: mount},
 		UpstreamModel: "mock-a", UpstreamAuth: "none",
-		Capabilities: map[string]string{"operation": operation, "streaming": streaming},
+		Capabilities: caps,
 		StaticEndpoints: []adminv1.Endpoint{
 			{ID: "a-healthy", Generation: "a-1", Address: poolAURL, Selectable: true},
 		},
@@ -224,7 +230,7 @@ func putProtocolDeclarations(t *testing.T, client *http.Client, adminURL, poolAU
 	poolB := adminv1.BackendPoolSpec{
 		Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: mount},
 		UpstreamModel: "mock-b", UpstreamAuth: "none",
-		Capabilities: map[string]string{"operation": operation, "streaming": streaming},
+		Capabilities: caps,
 		StaticEndpoints: []adminv1.Endpoint{
 			{ID: "b-healthy", Generation: "b-1", Address: poolBURL, Selectable: true},
 		},

@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	Messages         = "anthropic.messages.v1"
 	Embeddings       = "embeddings.v1"
 	Chat             = "chat.v1"
 	PluginAuth       = "plugin.auth"
@@ -38,6 +39,8 @@ func NewCore(wiredBuiltins []plugin.Manifest, dynamicDiscovery bool) Core {
 			continue
 		}
 		switch {
+		case m.Category == plugin.CategoryProtocol && m.Name == "anthropic-messages" && slices.Contains(m.Capabilities, Messages) && slices.Contains(m.Stages, plugin.StageDecode) && slices.Contains(m.Stages, plugin.StageEncodeUpstream):
+			plan[Messages] = PlanVersion1
 		case m.Category == plugin.CategoryProtocol && m.Name == "openai-embeddings" && slices.Contains(m.Capabilities, Embeddings) && slices.Contains(m.Stages, plugin.StageDecode) && slices.Contains(m.Stages, plugin.StageEncodeUpstream):
 			plan[Embeddings] = PlanVersion1
 		case m.Category == plugin.CategoryProtocol &&

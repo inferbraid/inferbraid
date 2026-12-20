@@ -301,7 +301,8 @@ func TestGatewayObserverPreservesMissingAndNotApplicableUsage(t *testing.T) {
 			applied.AuthorizedRoutes[0].OperationID = tt.operationID
 			server.Plan.Store(applied)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://chat.example.test/gateway"+tt.path,
-				strings.NewReader(`{"model":"model-a"}`))
+				strings.NewReader(`{"model":"model-a","messages":[{"role":"user","content":"ok"}],"max_tokens":1}`))
+			req.Header.Set("Anthropic-Version", "2023-06-01")
 			rec := httptest.NewRecorder()
 			server.Handler().ServeHTTP(rec, req)
 			waitForObserverDeliveries(t, server)

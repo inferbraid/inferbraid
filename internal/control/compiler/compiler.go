@@ -443,6 +443,12 @@ func (s *compileState) compileRoutes() {
 				)
 				continue
 			}
+			const messagesMount = "anthropic-messages@builtin"
+			if route.Spec.OperationID == "anthropic.messages" || entry.Spec.Protocol.Active == messagesMount || pool.Spec.Protocol.Active == messagesMount {
+				if route.Spec.OperationID != "anthropic.messages" || entry.Spec.Protocol.Active != messagesMount || pool.Spec.Protocol.Active != messagesMount || pool.Spec.Capabilities["operation"] != "anthropic.messages" || pool.Spec.Capabilities["pathRewrite"] != "" {
+					s.addIssue(IssueUnpublishableCapability, resource, "spec.operationId", "messages requires matching entry, route and pool")
+				}
+			}
 			const embeddingMount = "openai-embeddings@builtin"
 			if route.Spec.OperationID == "openai.embeddings" || entry.Spec.Protocol.Active == embeddingMount || pool.Spec.Protocol.Active == embeddingMount {
 				if route.Spec.OperationID != "openai.embeddings" || entry.Spec.Protocol.Active != embeddingMount || pool.Spec.Protocol.Active != embeddingMount || pool.Spec.Capabilities["operation"] != "openai.embeddings" || pool.Spec.Capabilities["streaming"] == "true" || pool.Spec.Capabilities["pathRewrite"] != "" {
@@ -897,7 +903,7 @@ func (s *compileState) compileMount(
 		return planv1.Stage{}, false
 	}
 	config := cloneRaw(mount.Config)
-	if mount.Active == "openai-embeddings@builtin" && len(config) > 0 {
+	if (mount.Active == "openai-embeddings@builtin" || mount.Active == "anthropic-messages@builtin") && len(config) > 0 {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(config, &fields) != nil || len(fields) != 0 {
 			s.addIssue(IssueUnpublishableCapability, where.resource, where.field+".config", "inline protocol requires default configuration")
@@ -1415,6 +1421,11 @@ var builtinPlugins = map[string]resolvedPlugin{
 		implementationID: "builtin/pick/1", stages: []string{"Pick"},
 		executionState: CapabilityExecutable,
 		note:           "uses scores aggregated by the host from L2 Score stages",
+	},
+	"anthropic-messages": {
+		name: "anthropic-messages", version: "builtin-v1", category: "protocol", carrier: "builtin",
+		implementationID: "builtin/anthropic-messages/1", stages: []string{plugin.StageDecode, plugin.StageEncodeUpstream},
+		executionState: CapabilityExecutable, planCapability: capabilities.Messages,
 	},
 	"openai-embeddings": {
 		name: "openai-embeddings", version: "builtin-v1", category: "protocol", carrier: "builtin",

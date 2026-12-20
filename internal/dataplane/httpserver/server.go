@@ -24,6 +24,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/dataplane/revocations"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaiembeddings"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/upstream/plans"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
@@ -439,6 +440,15 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	trace.routeKey = route.RouteKey
 	trace.operationID = operationID
 
+	if operationID == "anthropic.messages" {
+		required, validationErr := anthropicmessages.NativeCapabilities(body, r.Header)
+		if validationErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_messages"})
+			emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
+			return
+		}
+		route.RequiredCapabilities = append(append([]string(nil), route.RequiredCapabilities...), required...)
+	}
 	var transformJSON func([]byte) ([]byte, error)
 	if operationID == "openai.embeddings" {
 		count, validationErr := openaiembeddings.BatchSize(body)

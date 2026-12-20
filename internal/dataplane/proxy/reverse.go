@@ -418,13 +418,14 @@ func readWithTimeout(ctx context.Context, reader io.Reader, buffer []byte, timeo
 
 func forwardedHeaders(source http.Header, callerAuthFields []string) http.Header {
 	allowed := map[string]struct{}{
-		"Accept":           {},
-		"Accept-Encoding":  {},
-		"Accept-Language":  {},
-		"Content-Encoding": {},
-		"Content-Type":     {},
-		"Openai-Beta":      {},
-		"User-Agent":       {},
+		"Accept":            {},
+		"Accept-Encoding":   {},
+		"Accept-Language":   {},
+		"Content-Encoding":  {},
+		"Content-Type":      {},
+		"Anthropic-Version": {},
+		"Openai-Beta":       {},
+		"User-Agent":        {},
 	}
 	credentials := map[string]struct{}{
 		http.CanonicalHeaderKey("Authorization"):       {},
