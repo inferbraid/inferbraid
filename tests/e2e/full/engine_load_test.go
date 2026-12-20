@@ -17,8 +17,8 @@ func TestEngineLoadGateway(t *testing.T) {
 	for engine, metric := range map[string]string{"vllm": "vllm:num_requests_waiting", "sglang": "sglang:num_queue_requests"} {
 		t.Run(engine, func(t *testing.T) {
 			var scrapes atomic.Int32
-			endpoints := []adminv1.Endpoint{}
 			mocks := []*mockopenai.Server{mockopenai.New(), mockopenai.New()}
+			endpoints := make([]adminv1.Endpoint, 0, len(mocks))
 			for index, mock := range mocks {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/metrics" {
@@ -31,7 +31,7 @@ func TestEngineLoadGateway(t *testing.T) {
 					}
 					mock.Handler().ServeHTTP(w, r)
 				}))
-				defer server.Close()
+				t.Cleanup(server.Close)
 				endpoints = append(endpoints, adminv1.Endpoint{ID: fmt.Sprintf("ep-%d", index), Generation: "one", Selectable: true, Address: server.URL, Capabilities: map[string]string{"metrics_text": metric + " 1", "metrics_url": "http://ignored.invalid/metrics"}})
 			}
 			p := startFullProcess(t, tempStore(t))
