@@ -19,6 +19,8 @@ import (
 
 // AttemptOptions describes a validated, single-endpoint proxy attempt.
 type AttemptOptions struct {
+	// TransformJSON validates a bounded success body before downstream commitment.
+	TransformJSON       func([]byte) ([]byte, error)
 	TargetURL           string
 	TargetID            string
 	TargetGeneration    string
@@ -108,6 +110,9 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 		return Result{Evidence: attempt.Classify(false, err)}, err
 	}
 	out.Header = forwardedHeaders(in.Header, options.CallerAuthFields)
+	if options.TransformJSON != nil {
+		out.Header.Set("Accept-Encoding", "identity")
+	}
 	if requestID := strings.TrimSpace(options.HostRequestID); requestID != "" {
 		out.Header.Set("X-Request-ID", requestID)
 	}
@@ -120,6 +125,13 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	}
 	start := time.Now()
 	firstDeadline := deadlineFromTimeout(options.FirstContentTimeout)
+	// A transformed response cannot commit until the complete body is validated.
+	if options.TransformJSON != nil && !firstDeadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, firstDeadline)
+		defer cancel()
+		out = out.WithContext(ctx)
+	}
 	resp, evidence, err := client.Execute(ctx, dptransport.Attempt{
 		Request: out, TargetID: options.TargetID, TargetGeneration: options.TargetGeneration,
 		RequireHTTPS: options.RequireHTTPS, Revalidate: options.Revalidate, Credential: options.Credential,
@@ -128,7 +140,7 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	})
 	result := Result{Evidence: evidence}
 	if resp != nil && resp.Body != nil {
-		defer func() { _ = resp.Body.Close() }()
+		defer func(body io.Closer) { _ = body.Close() }(resp.Body)
 	}
 	if err != nil {
 		return result, err
@@ -140,6 +152,27 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	result.BusinessRejected = resp.StatusCode >= 400 && resp.StatusCode < 500
 	stream := dptransport.IsEventStream(resp.Header)
 	result.Stream = stream
+	if options.TransformJSON != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if stream {
+			return result, errors.New("proxy: expected JSON response")
+		}
+		const limit = 4 << 20
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if readErr != nil {
+			return result, fmt.Errorf("proxy: read JSON: %w", readErr)
+		}
+		if len(raw) > limit {
+			return result, errors.New("proxy: response exceeds JSON limit")
+		}
+		transformed, transformErr := options.TransformJSON(raw)
+		if transformErr != nil {
+			return result, fmt.Errorf("proxy: transform JSON: %w", transformErr)
+		}
+		resp.Header.Del("Content-Length")
+		resp.Header.Del("ETag")
+		resp.Header.Set("Content-Type", "application/json")
+		resp.Body = io.NopCloser(bytes.NewReader(transformed))
+	}
 
 	capture := &captureWriter{ResponseWriter: w, started: start}
 	if options.UsageSink != nil {

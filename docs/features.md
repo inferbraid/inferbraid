@@ -12,6 +12,7 @@ means some pieces exist but aren't supported in the Core release path.
 | Feature | Status | What you can do |
 | --- | --- | --- |
 | AI inference gateway | Implemented | Expose stable model names via OpenAI-compatible Chat (JSON and streaming SSE) and model listing, while changing the model names or providers behind them. |
+| OpenAI Embeddings | Mock-tested | POST `/v1/embeddings`, `openai.embeddings`, `openai-embeddings@builtin` on entry and pool. Same protocol only. One text or a text batch, JSON float vectors, no streaming, 4 MiB upstream success limit. Restores input order and public model. No token arrays or base64. [Gateway test](../tests/e2e/full/embeddings_test.go). |
 | Two-level model routing | Implemented | Route across service pools, then select replicas within self-hosted pools. Use static or dynamically discovered replicas, or connect to a third-party HTTPS model API. |
 | Pluggable routing | Implemented | Compose built-in policies or plug in your own pool matching/filtering and replica filtering, scoring, and selection over a local gRPC socket. See the [plugin guide](plugins.md). |
 | Access and credentials | Implemented | Scope and rotate caller API keys, manage upstream credentials separately, and revoke an upstream credential or plugin version without restarting the gateway. |

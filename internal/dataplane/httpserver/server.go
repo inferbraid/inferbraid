@@ -24,6 +24,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/dataplane/revocations"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaiembeddings"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/upstream/plans"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
@@ -438,6 +439,16 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	trace.routeKey = route.RouteKey
 	trace.operationID = operationID
 
+	var transformJSON func([]byte) ([]byte, error)
+	if operationID == "openai.embeddings" {
+		count, validationErr := openaiembeddings.BatchSize(body)
+		if validationErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_embeddings"})
+			emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
+			return
+		}
+		transformJSON = func(raw []byte) ([]byte, error) { return openaiembeddings.OrderResponse(raw, count, routeKey) }
+	}
 	if previousResponseID != "" && operationID == "openai.responses" {
 		decision := protocol.ValidateInputRef(r.Context(), s.StateStore, protocol.StateRef{
 			OpaqueID: previousResponseID, Domain: "responses", OwnerID: "gateway",
@@ -614,6 +625,8 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			}
 			usage := meta.Usage{Availability: meta.UsageNotApplicable}
 			switch operationID {
+			case "openai.embeddings":
+				usage = openaiembeddings.Usage(usagePayload)
 			case "openai.chat":
 				usage, _ = meta.ParseOpenAIChatUsage(usagePayload, usageStream)
 			case "openai.responses":
@@ -671,7 +684,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				Credential: credential, FirstContentTimeout: s.FirstContentTimeout,
 				CallerAuthFields: authResult.CredentialHeaders, HostRequestID: requestID,
 				StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
-				TotalTimeout: s.RequestTimeout, UsageSink: usageSink,
+				TotalTimeout: s.RequestTimeout, UsageSink: usageSink, TransformJSON: transformJSON,
 			})
 		}
 		revoked := errors.Is(context.Cause(attemptCtx), revocations.ErrRevoked)
@@ -904,6 +917,8 @@ func identifyOperation(method, requestPath string) string {
 		return "openai.models"
 	case method == http.MethodPost && requestPath == "/v1/chat/completions":
 		return "openai.chat"
+	case method == http.MethodPost && requestPath == "/v1/embeddings":
+		return "openai.embeddings"
 	case method == http.MethodPost && requestPath == "/v1/responses":
 		return "openai.responses"
 	case method == http.MethodPost && requestPath == "/v1/messages":
@@ -970,11 +985,11 @@ func singleJoiningSlash(left, right string) string {
 }
 
 func replaceJSONModel(body []byte, model string) ([]byte, error) {
-	var value map[string]any
+	var value map[string]json.RawMessage
 	if err := json.Unmarshal(body, &value); err != nil {
 		return nil, err
 	}
-	value["model"] = model
+	value["model"], _ = json.Marshal(model)
 	return json.Marshal(value)
 }
 

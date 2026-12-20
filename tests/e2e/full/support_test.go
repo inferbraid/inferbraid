@@ -190,6 +190,10 @@ func putFullDeclarations(
 	poolAKind string,
 ) declarationSet {
 	t.Helper()
+	return putProtocolDeclarations(t, client, adminURL, poolAURL, poolBURL, poolAKind, "openai-chat@builtin", "openai.chat", "true")
+}
+func putProtocolDeclarations(t *testing.T, client *http.Client, adminURL, poolAURL, poolBURL, poolAKind, mount, operation, streaming string) declarationSet {
+	t.Helper()
 	authConfig := json.RawMessage(fmt.Sprintf(`{"keys":{%q:"full-user"}}`, fullAPIKey))
 	entry := struct {
 		adminv1.EntrySpec
@@ -201,7 +205,7 @@ func putFullDeclarations(
 			Host:         fullHost,
 			PathPrefix:   "/",
 			MatchMode:    "by_model",
-			Protocol:     adminv1.PluginMount{Active: "openai-chat@builtin"},
+			Protocol:     adminv1.PluginMount{Active: mount},
 			PrimaryAuth:  &adminv1.PluginMount{Active: "api-key@builtin", Config: authConfig},
 		},
 		AuthMode: "public",
@@ -210,23 +214,23 @@ func putFullDeclarations(
 		poolAKind = "self_hosted"
 	}
 	poolA := adminv1.BackendPoolSpec{
-		Kind: poolAKind, Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+		Kind: poolAKind, Protocol: adminv1.PluginMount{Active: mount},
 		UpstreamModel: "mock-a", UpstreamAuth: "none",
-		Capabilities: map[string]string{"operation": "openai.chat", "streaming": "true"},
+		Capabilities: map[string]string{"operation": operation, "streaming": streaming},
 		StaticEndpoints: []adminv1.Endpoint{
 			{ID: "a-healthy", Generation: "a-1", Address: poolAURL, Selectable: true},
 		},
 	}
 	poolB := adminv1.BackendPoolSpec{
-		Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+		Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: mount},
 		UpstreamModel: "mock-b", UpstreamAuth: "none",
-		Capabilities: map[string]string{"operation": "openai.chat", "streaming": "true"},
+		Capabilities: map[string]string{"operation": operation, "streaming": streaming},
 		StaticEndpoints: []adminv1.Endpoint{
 			{ID: "b-healthy", Generation: "b-1", Address: poolBURL, Selectable: true},
 		},
 	}
 	route := adminv1.ModelRouteSpec{
-		Model: "mock-gpt", OperationID: "openai.chat",
+		Model: "mock-gpt", OperationID: operation,
 		Targets: []adminv1.RouteTarget{
 			{Pool: "pool-a", Weight: 100},
 			{Pool: "pool-b", Weight: 0},

@@ -101,7 +101,7 @@ func TestCoreCapabilityInventorySkipsRegisteredOnlyFactories(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, want := capabilities.NewCore(builtin.CoreCapabilityManifests(all.List()), true).Hello(),
-		[]string{"chat.v1@1", "dynamic-discovery@1", "plugin.auth@1", "static-endpoints@1"}; !slices.Equal(got, want) {
+		[]string{"chat.v1@1", "dynamic-discovery@1", "embeddings.v1@1", "plugin.auth@1", "static-endpoints@1"}; !slices.Equal(got, want) {
 		t.Fatalf("wired inventory = %v, want %v", got, want)
 	}
 }

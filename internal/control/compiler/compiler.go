@@ -443,6 +443,12 @@ func (s *compileState) compileRoutes() {
 				)
 				continue
 			}
+			const embeddingMount = "openai-embeddings@builtin"
+			if route.Spec.OperationID == "openai.embeddings" || entry.Spec.Protocol.Active == embeddingMount || pool.Spec.Protocol.Active == embeddingMount {
+				if route.Spec.OperationID != "openai.embeddings" || entry.Spec.Protocol.Active != embeddingMount || pool.Spec.Protocol.Active != embeddingMount || pool.Spec.Capabilities["operation"] != "openai.embeddings" || pool.Spec.Capabilities["streaming"] == "true" || pool.Spec.Capabilities["pathRewrite"] != "" {
+					s.addIssue(IssueUnpublishableCapability, resource, "spec.operationId", "embeddings requires matching non-streaming entry, route and pool")
+				}
+			}
 			s.validateRoutePoolCapabilities(resource, route.Spec, pool)
 			if _, duplicate := weights[poolName]; duplicate {
 				s.addIssue(IssueInvalidDeclaration, resource, fmt.Sprintf("spec.targets[%d].pool", i),
@@ -891,6 +897,13 @@ func (s *compileState) compileMount(
 		return planv1.Stage{}, false
 	}
 	config := cloneRaw(mount.Config)
+	if mount.Active == "openai-embeddings@builtin" && len(config) > 0 {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(config, &fields) != nil || len(fields) != 0 {
+			s.addIssue(IssueUnpublishableCapability, where.resource, where.field+".config", "inline protocol requires default configuration")
+			return planv1.Stage{}, false
+		}
+	}
 	scoreWeight := 1.0
 	optional := resolved.carrier == string(plugin.RuntimeBuiltin) && resolved.name == "prefix-cache"
 	if where.stage == "Score" {
@@ -1402,6 +1415,11 @@ var builtinPlugins = map[string]resolvedPlugin{
 		implementationID: "builtin/pick/1", stages: []string{"Pick"},
 		executionState: CapabilityExecutable,
 		note:           "uses scores aggregated by the host from L2 Score stages",
+	},
+	"openai-embeddings": {
+		name: "openai-embeddings", version: "builtin-v1", category: "protocol", carrier: "builtin",
+		implementationID: "builtin/openai-embeddings/1", stages: []string{plugin.StageDecode, plugin.StageEncodeUpstream},
+		executionState: CapabilityExecutable, planCapability: capabilities.Embeddings,
 	},
 	"openai-chat": {
 		name: "openai-chat", version: "builtin-v1", category: "protocol", carrier: "builtin",
