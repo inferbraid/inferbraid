@@ -42,7 +42,7 @@ func TestNewPlanSignalSchedulersWritesSharedStore(t *testing.T) {
 		}},
 	}
 
-	schedulers, err := newPlanSignalSchedulers(plan, store, map[string]dpsignals.Collector{
+	schedulers, err := newPlanSignalSchedulers(plan, map[string]*dpsignals.Store{"pool/pool-a": store}, map[string]dpsignals.Collector{
 		"metrics-a": collector,
 	})
 	if err != nil {

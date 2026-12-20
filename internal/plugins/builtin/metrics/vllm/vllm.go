@@ -40,6 +40,7 @@ var engineMappings = []common.MetricMapping{
 	{PromName: "vllm_num_requests_running", SignalName: common.SignalLoadRunningRequests, Semantic: common.SemanticLoadV1},
 	{PromName: "vllm:num_requests_waiting", SignalName: common.SignalLoadWaitingRequests, Semantic: common.SemanticLoadV1},
 	{PromName: "vllm_num_requests_waiting", SignalName: common.SignalLoadWaitingRequests, Semantic: common.SemanticLoadV1},
+	{PromName: "vllm:kv_cache_usage_perc", SignalName: common.SignalLoadGPUCacheUsage, Semantic: common.SemanticLoadV1},
 	{PromName: "vllm:gpu_cache_usage_perc", SignalName: common.SignalLoadGPUCacheUsage, Semantic: common.SemanticLoadV1},
 	{PromName: "vllm_gpu_cache_usage_perc", SignalName: common.SignalLoadGPUCacheUsage, Semantic: common.SemanticLoadV1},
 	// Approximate prefix preference — never emitted as a KV hit.

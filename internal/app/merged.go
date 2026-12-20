@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +34,8 @@ import (
 	dpsignals "github.com/inferbraid/inferbraid/internal/dataplane/signals"
 	dpsync "github.com/inferbraid/inferbraid/internal/dataplane/sync"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/l2/engineload"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/metrics/common"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
 	"github.com/inferbraid/inferbraid/internal/revocationref"
@@ -715,6 +718,7 @@ func (p *preparedRuntime) Activate() (value any, reclaim func(), err error) {
 			p.schedulerDone.Add(1)
 			go func(current *dpsignals.Scheduler) {
 				defer p.schedulerDone.Done()
+				_, _ = current.CollectOnce(schedulerCtx)
 				_ = current.Run(schedulerCtx)
 			}(scheduler)
 		}
@@ -767,6 +771,12 @@ func (d *dataPlaneRuntime) prepareRuntime(
 	observers := make(map[string]plugin.Observer)
 	protocolUses := make(map[string]func(context.Context) error)
 	runner := newPlanRunner(d.runner)
+	stores := map[string]*dpsignals.Store{}
+	for _, stage := range plan.Stages {
+		if stage.Category == string(plugin.CategoryMetricsCollector) {
+			stores[stage.Scope] = d.signalStore.NewScope()
+		}
+	}
 	implementations := make(map[[3]string]string, len(plan.PluginVersions))
 	for _, pin := range plan.PluginVersions {
 		ns := pin.Namespace
@@ -792,6 +802,9 @@ func (d *dataPlaneRuntime) prepareRuntime(
 		}
 		mounts = append(mounts, spec)
 		mount := &runtimeMount{}
+		if stage.PluginName == "engine-load" && spec.Carrier == plugin.RuntimeBuiltin {
+			mount.engineStore = stores[stage.Scope]
+		}
 		pins[stage.MountID] = mount
 		if spec.Category == plugin.CategoryProtocol && (spec.Stage == plugin.StageDecode || spec.Stage == plugin.StageEncodeUpstream) {
 			protocolUses[stage.MountID] = mount.checkEmbeddedUse
@@ -812,7 +825,7 @@ func (d *dataPlaneRuntime) prepareRuntime(
 	if err := runtime.PrepareProtocolBindings(plan); err != nil {
 		return nil, err
 	}
-	schedulers, err := newPlanSignalSchedulers(plan, d.signalStore, collectors)
+	schedulers, err := newPlanSignalSchedulers(plan, stores, collectors)
 	if err != nil {
 		return nil, err
 	}
@@ -875,7 +888,7 @@ func runtimeMountSpec(stage planv1.Stage) pluginruntime.MountSpec {
 
 func newPlanSignalSchedulers(
 	plan planv1.Plan,
-	signalStore *dpsignals.Store,
+	stores map[string]*dpsignals.Store,
 	collectors map[string]dpsignals.Collector,
 ) ([]*dpsignals.Scheduler, error) {
 	var schedulers []*dpsignals.Scheduler
@@ -907,9 +920,17 @@ func newPlanSignalSchedulers(
 				if !endpoint.Selectable {
 					continue
 				}
+				attrs := maps.Clone(endpoint.Capabilities)
+				if stage.PluginName == "vllm" || stage.PluginName == "sglang" {
+					u, err := url.Parse(endpoint.Address)
+					if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+						return nil, fmt.Errorf("invalid engine origin for %q", endpoint.ID)
+					}
+					origin := url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/metrics"}
+					attrs = map[string]string{common.AttrMetricsURL: origin.String()}
+				}
 				endpoints = append(endpoints, plugin.Candidate{
-					ID: endpoint.ID, Generation: endpoint.Generation,
-					Attrs: maps.Clone(endpoint.Capabilities),
+					ID: endpoint.ID, Generation: endpoint.Generation, Attrs: attrs,
 				})
 			}
 			break
@@ -918,7 +939,7 @@ func newPlanSignalSchedulers(
 			return nil, fmt.Errorf("signal collector mount %q references unknown pool %q", stage.MountID, poolID)
 		}
 		endpointSnapshot := append([]plugin.Candidate(nil), endpoints...)
-		scheduler, err := dpsignals.NewScheduler(signalStore, collector, dpsignals.SchedulerConfig{
+		scheduler, err := dpsignals.NewScheduler(stores[stage.Scope], collector, dpsignals.SchedulerConfig{
 			MountID: stage.MountID,
 			PoolID:  poolID,
 			Endpoints: func() []plugin.Candidate {
@@ -1126,7 +1147,8 @@ func (g revocationUseGuard) checkWarmup(plan planv1.Plan, restoring bool) (map[r
 }
 
 type runtimeMount struct {
-	ref *pluginruntime.Ref
+	engineStore *dpsignals.Store
+	ref         *pluginruntime.Ref
 }
 
 func (m *runtimeMount) checkEmbeddedUse(ctx context.Context) error {
@@ -1223,6 +1245,9 @@ func (a runtimeRequestAdmittor) RequestAdmit(ctx context.Context, input plugin.R
 type runtimeL2Scorer struct{ *runtimeMount }
 
 func (s runtimeL2Scorer) Score(ctx context.Context, input plugin.L2DecisionInput) (plugin.ScoreResult, error) {
+	if s.engineStore != nil {
+		ctx = engineload.WithStore(ctx, s.engineStore)
+	}
 	return s.ref.Score(ctx, runtimeCall(ctx), input)
 }
 

@@ -166,3 +166,11 @@ func isFresh(sig plugin.Signal, now time.Time) bool {
 	// ExpiresAt is exclusive upper bound: equal means stale.
 	return sig.ExpiresAt.After(now)
 }
+
+// NewScope shares the clock but isolates samples and their lifetime.
+func (s *Store) NewScope() *Store {
+	if s == nil {
+		return NewStore(nil)
+	}
+	return NewStore(s.clock)
+}

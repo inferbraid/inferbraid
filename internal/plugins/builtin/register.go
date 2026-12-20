@@ -14,6 +14,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/l1/headermatch"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/l1/quota"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/l1/weighted"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/l2/engineload"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/l2/gpuusage"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/l2/healthy"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/l2/leastlatency"
@@ -93,7 +94,7 @@ func RegisterAllWithHost(r *registry.Registry, host HostInterfaces) error {
 		leastrequest.Factory{Signals: signalReader},
 		leastlatency.Factory{Signals: signalReader},
 		prefixcache.Factory{Signals: signalReader},
-		gpuusage.Factory{Signals: signalReader},
+		engineload.Factory{}, gpuusage.Factory{Signals: signalReader},
 		sessionsticky.Factory{},
 		pick.Factory{},
 		headerinject.Factory{},
