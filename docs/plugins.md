@@ -105,3 +105,15 @@ This is a fragment of the pool spec, not a complete pool declaration. Keep the e
 - Start with `GET /admin/v1/plugins` to check the advertised capability. Use preview output for missing or incompatible declarations, and release status and plugin logs for preparation failures.
 - Test failures as well as score changes: reject invalid config, return only known IDs, and check that output validation does not send requests to unauthorized backends.
 - Ship changed behavior as a new `name@version` on a new socket path. Keep the old implementation available while any active plan or in-flight request still references it.
+
+## 5. Run the Linux governance demo
+
+From the repository root, run the combined gateway with two mock OpenAI backends, separate v1 and v2 admission subprocesses and a test observer served over gRPC in the test process.
+
+```sh
+go test -v -count=1 ./tests/e2e/full -run '^TestExternalGovernanceThroughGateway$'
+```
+
+The test installs both sockets in the catalog and publishes v1. A capacity rejection returns 429. Four JSON responses exercise cumulative input/output/total counts (8/16/24), absent usage (no semantics), partial usage (4/absent/absent) and explicit zeros. Each successful request must produce a distinct completion with the expected usage within three seconds in this controlled run. Observer delivery remains best effort.
+
+Keep the log for all three revisions. While SSE lease `v1-6` stays open on pool A, v2 serves a new request on pool B (1/2/3). Look for a v1 renewal after upgrade, then a single release when the stream finishes. The test republishes the original selections as a new revision, verifies `v1-7`, then stops v1 and expects 503. The two rejections add no upstream calls. Expect six calls on A, one on B and seven successful completions. This fixture does not validate Redis, real engines, split deployment or production readiness.
