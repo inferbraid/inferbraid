@@ -66,3 +66,13 @@ the ModelRoute's `requestAdmitPipeline`, publish a release, and send traffic.
 With `maxConcurrent: 1`, hold one SSE stream open: a second concurrent request
 is rejected (429) and the upstream is not called; cancel the first stream and
 a following request succeeds.
+
+## Two-gateway integration test
+
+Run `./test-gateways.sh` with Go and Docker on an amd64 or arm64 host.
+It builds the test and plugin binaries for Linux, then runs two combined
+gateway instances in the test process with separate plugin processes, one
+local Redis server and a mock model in a network-isolated container.
+The first SSE request holds the permit beyond the initial lease. The other
+gateway returns 429, then succeeds after cancellation. Redis outage returns
+503. Only the stream and the post-cancellation request reach the model.

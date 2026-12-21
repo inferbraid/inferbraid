@@ -1,0 +1,145 @@
+package full_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/internal/app"
+	"github.com/inferbraid/inferbraid/internal/testutil/mockopenai"
+)
+
+func quotaProcess(t *testing.T, program string, args ...string) func() {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), program, args...) //nolint:gosec // isolated integration binaries
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := sync.OnceFunc(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	t.Cleanup(stop)
+	return stop
+}
+
+func quotaGateway(t *testing.T, client *http.Client, addr, upstream string) *fullProcess {
+	t.Helper()
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "quota.sock")
+	config := filepath.Join(dir, "config.json")
+	policy := fmt.Sprintf(`{"redis":%q,"namespace":"default","maxRpm":10,"maxConcurrent":1,"leaseTtlMs":2600}`, addr)
+	if err := os.WriteFile(config, []byte(policy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	quotaProcess(t, "/rrl", "--socket", socket, "--config", config, "--version", "rrl@v1")
+	awaitGovernance(t, func() bool { _, err := os.Stat(socket); return err == nil })
+	catalog := filepath.Join(dir, "catalog.json")
+	manifest := fmt.Sprintf(`[{"name":"rrl","version":"v1","implementationId":"example/rrl/v1","category":"l1","stages":["RequestAdmit"],"socket":%q}]`, socket)
+	if err := os.WriteFile(catalog, []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) { opt.PluginCatalogFile = catalog })
+	t.Cleanup(func() { p.stop(t) })
+	set := putFullDeclarations(t, client, p.admin, upstream, upstream, "self_hosted")
+	ns := p.admin + "/admin/v1/namespaces/default"
+	rev := putDeclaration(t, client, ns+"/plugins/rrl/versions/v1", "", adminv1.PluginVersionSpec{Category: "l1", Carrier: "grpc", ImplementationID: "example/rrl/v1", Stages: []string{"RequestAdmit"}})
+	set.route = putDeclaration(t, client, ns+"/entries/chat/routes/mock-gpt", set.route, adminv1.ModelRouteSpec{
+		Model: "mock-gpt", OperationID: "openai.chat", Targets: []adminv1.RouteTarget{{Pool: "pool-a", Weight: 100}}, RequestAdmitPipeline: []adminv1.PluginMount{{Active: "rrl@v1"}},
+	})
+	result := adminRequest(t, client, http.MethodPost, p.admin+"/admin/v1/releases", "", adminv1.ReleaseRequest{RequestID: "redis", ReleaseGroup: fullGroup, Selections: append(selections(set), adminv1.ResourceSelection{Kind: "PluginVersion", Namespace: "default", Name: "rrl@v1", Revision: rev})})
+	defer result.Body.Close()
+	var release adminv1.Release
+	if err := json.NewDecoder(result.Body).Decode(&release); err != nil || result.StatusCode != 202 {
+		t.Fatalf("release %d %+v err %v", result.StatusCode, release, err)
+	}
+	waitAdmitted(t, client, p.admin, release.CandidateRevision)
+	return p
+}
+
+// TestSharedRedisGateways is opt-in because the fixture builds a separate module.
+func TestSharedRedisGateways(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getenv("IB_REDIS_E2E") != "1" {
+		t.Skip("run the isolated Linux Redis fixture")
+	}
+	addr := reserveAddress(t)
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := quotaProcess(t, "redis-server", "--bind", "127.0.0.1", "--port", port, "--dir", t.TempDir(), "--appendonly", "no", "--save", "")
+	awaitGovernance(t, func() bool {
+		d := net.Dialer{Timeout: 50 * time.Millisecond}
+		conn, err := d.DialContext(t.Context(), "tcp", addr)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	})
+	barrier := mockopenai.NewBarrier()
+	defer barrier.Release()
+	upstream := mockopenai.New(mockopenai.WithFinalFrameBarrier(barrier))
+	url := startMock(t, upstream)
+	client := &http.Client{Timeout: 10 * time.Second}
+	a := quotaGateway(t, client, addr, url)
+	b := quotaGateway(t, client, addr, url)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.dataURL+"/v1/chat/completions", strings.NewReader(`{"model":"mock-gpt","stream":true,"messages":[{"role":"user","content":"hold"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = fullHost
+	req.Header.Set("Authorization", "Bearer "+fullAPIKey)
+	req.Header.Set("Content-Type", "application/json")
+	stream, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	if stream.StatusCode != 200 {
+		t.Fatalf("stream status %d", stream.StatusCode)
+	}
+	select {
+	case <-barrier.Reached():
+	case <-time.After(2 * time.Second):
+		t.Fatal("no stream")
+	}
+	// Exceed the initial lease and require renewals to preserve the shared limit.
+	time.Sleep(3 * time.Second)
+	send := func() int { resp := chat(t, client, b.dataURL); _ = resp.Body.Close(); return resp.StatusCode }
+	if got := send(); got != 429 || upstream.ChatRequests.Load() != 1 {
+		t.Fatalf("held status=%d calls=%d", got, upstream.ChatRequests.Load())
+	}
+	cancel()
+	select {
+	case <-upstream.Cancellations():
+	case <-time.After(time.Second):
+		t.Fatal("cancellation did not reach upstream")
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		got := send()
+		if got == 200 {
+			break
+		}
+		if got != 429 || time.Now().After(deadline) {
+			t.Fatalf("release status=%d", got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	if got := send(); got != 503 || upstream.ChatRequests.Load() != 2 {
+		t.Fatalf("outage status=%d calls=%d", got, upstream.ChatRequests.Load())
+	}
+}
