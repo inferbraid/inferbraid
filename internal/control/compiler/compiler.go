@@ -444,6 +444,11 @@ func (s *compileState) compileRoutes() {
 					s.addIssue(IssueUnpublishableCapability, resource, "spec.operationId", "openai-responses requires matching entry, route and pool")
 				}
 			}
+			if route.Spec.OperationID == "rerank.v1" || entry.Spec.Protocol.Active == "rerank@builtin" || pool.Spec.Protocol.Active == "rerank@builtin" {
+				if route.Spec.OperationID != "rerank.v1" || entry.Spec.Protocol.Active != "rerank@builtin" || pool.Spec.Protocol.Active != "rerank@builtin" || pool.Spec.Capabilities["operation"] != "rerank.v1" || pool.Spec.Capabilities["streaming"] == "true" || pool.Spec.Capabilities["pathRewrite"] != "" {
+					s.addIssue(IssueUnpublishableCapability, resource, "spec.operationId", "rerank requires matching entry, route and pool")
+				}
+			}
 			const messagesMount = "anthropic-messages@builtin"
 			if route.Spec.OperationID == "anthropic.messages" || entry.Spec.Protocol.Active == messagesMount || pool.Spec.Protocol.Active == messagesMount {
 				if route.Spec.OperationID != "anthropic.messages" || entry.Spec.Protocol.Active != messagesMount || pool.Spec.Protocol.Active != messagesMount || pool.Spec.Capabilities["operation"] != "anthropic.messages" || pool.Spec.Capabilities["pathRewrite"] != "" {
@@ -904,7 +909,7 @@ func (s *compileState) compileMount(
 		return planv1.Stage{}, false
 	}
 	config := cloneRaw(mount.Config)
-	if (mount.Active == "openai-responses@builtin" || mount.Active == "openai-embeddings@builtin" || mount.Active == "anthropic-messages@builtin") && len(config) > 0 {
+	if (mount.Active == "rerank@builtin" || mount.Active == "openai-responses@builtin" || mount.Active == "openai-embeddings@builtin" || mount.Active == "anthropic-messages@builtin") && len(config) > 0 {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(config, &fields) != nil || len(fields) != 0 {
 			s.addIssue(IssueUnpublishableCapability, where.resource, where.field+".config", "inline protocol requires default configuration")
@@ -1427,6 +1432,11 @@ var builtinPlugins = map[string]resolvedPlugin{
 		name: "openai-responses", version: "builtin-v1", category: "protocol", carrier: "builtin",
 		implementationID: "builtin/openai-responses/1", stages: []string{plugin.StageDecode, plugin.StageEncodeUpstream},
 		executionState: CapabilityExecutable, planCapability: capabilities.Responses,
+	},
+	"rerank": {
+		name: "rerank", version: "builtin-v1", category: "protocol", carrier: "builtin",
+		implementationID: "builtin/rerank/1", stages: []string{plugin.StageDecode, plugin.StageEncodeUpstream},
+		executionState: CapabilityExecutable, planCapability: capabilities.Rerank,
 	},
 	"anthropic-messages": {
 		name: "anthropic-messages", version: "builtin-v1", category: "protocol", carrier: "builtin",

@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	Rerank           = "rerank.v1"
 	Responses        = "responses.stateless.v1"
 	Messages         = "anthropic.messages.v1"
 	Embeddings       = "embeddings.v1"
@@ -42,6 +43,8 @@ func NewCore(wiredBuiltins []plugin.Manifest, dynamicDiscovery bool) Core {
 		switch {
 		case m.Category == plugin.CategoryProtocol && m.Name == "openai-responses" && slices.Contains(m.Capabilities, Responses) && slices.Contains(m.Stages, plugin.StageDecode) && slices.Contains(m.Stages, plugin.StageEncodeUpstream):
 			plan[Responses] = PlanVersion1
+		case m.Category == plugin.CategoryProtocol && m.Name == "rerank" && slices.Contains(m.Capabilities, Rerank) && slices.Contains(m.Stages, plugin.StageDecode) && slices.Contains(m.Stages, plugin.StageEncodeUpstream):
+			plan[Rerank] = PlanVersion1
 		case m.Category == plugin.CategoryProtocol && m.Name == "anthropic-messages" && slices.Contains(m.Capabilities, Messages) && slices.Contains(m.Stages, plugin.StageDecode) && slices.Contains(m.Stages, plugin.StageEncodeUpstream):
 			plan[Messages] = PlanVersion1
 		case m.Category == plugin.CategoryProtocol && m.Name == "openai-embeddings" && slices.Contains(m.Capabilities, Embeddings) && slices.Contains(m.Stages, plugin.StageDecode) && slices.Contains(m.Stages, plugin.StageEncodeUpstream):

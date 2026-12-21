@@ -14,6 +14,7 @@
 | 访问与凭证 | 已实现 | 设定调用方 API Key 的访问范围并轮换；独立管理上游凭证，无需重启网关即可撤销上游凭证或插件版本。 |
 | OpenAI Embeddings | 模拟验证 | POST `/v1/embeddings`，操作 `openai.embeddings`，入口与池均挂载 `openai-embeddings@builtin`。仅同协议，单条或批量文本、JSON 浮点向量，非流式，上游成功响应上限 4 MiB。恢复输入顺序及公开模型名。不支持 Token 数组和 base64。[网关测试](../tests/e2e/full/embeddings_test.go)。 |
 | Anthropic Messages | 模拟验证 | POST `/v1/messages`，操作 `anthropic.messages`，入口与池均挂载 `anthropic-messages@builtin`。仅同协议 JSON/SSE，保留上游响应模型 ID。使用网关 Bearer 认证和 `Anthropic-Version: 2023-06-01`。按需声明 `streaming`、`tools`、`tool_stream` 和 `structured_output`。不支持 beta 请求头、Chat 转换及多输出。[网关测试](../tests/e2e/full/messages_test.go)。 |
+| Rerank | 模拟验证 | POST `/v1/rerank`，操作 `rerank.v1`，两端挂载 `rerank@builtin`。仅文本和 JSON，返回 `top_n` 条结果（默认全部）。保留排名和原文档索引，提交响应前拒绝重复、缺分或越界结果。Token 用量不适用。[测试](../tests/e2e/full/rerank_test.go)。 |
 | 无状态 Responses | 模拟验证 | POST `/v1/responses`，操作 `openai.responses`，两端挂载 `openai-responses@builtin`。仅内联文本和显式 `store:false`，支持 JSON 和 SSE。拒绝历史引用、会话、后台执行和托管工具。函数工具和结构化输出须声明能力。[测试](../tests/e2e/full/responses_test.go)。 |
 | 外置准入与观察插件 | 已实现 | 通过本地 gRPC 挂载第三方 RequestAdmit（按调用方做 RPM / 并发限制，计数器放在插件自有的 Redis 等存储，Core 不依赖 Redis）与 Observer（异步、有界、尽力而为地投递版本化用量事件）。拒绝返回 429 且零上游调用，必需插件缺失时失败关闭返回 503。 |
 | 配置管理与运维 | 已实现 | 通过内置 Dashboard、CLI 或 Admin REST 管理配置、预览和发布版本、回滚并查看状态。合并模式支持路由解释（Explain）。 |

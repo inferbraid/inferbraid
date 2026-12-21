@@ -7,7 +7,7 @@ import (
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/auth/jwt"
-	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/rerank"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/jsonpassthrough"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -90,7 +90,7 @@ func TestCoreCapabilitiesComeFromWiredStagesNotPluginNames(t *testing.T) {
 func TestCoreCapabilityInventorySkipsRegisteredOnlyFactories(t *testing.T) {
 	reg := registry.New()
 	reg.MustRegister(jwt.Factory{})
-	reg.MustRegister(rerank.Factory{})
+	reg.MustRegister(jsonpassthrough.Factory{})
 	if got, want := capabilities.NewCore(builtin.CoreCapabilityManifests(reg.List()), false).Hello(),
 		[]string{"static-endpoints@1"}; !slices.Equal(got, want) {
 		t.Fatalf("factory-only registrations advertised capabilities: %v, want %v", got, want)
@@ -101,7 +101,7 @@ func TestCoreCapabilityInventorySkipsRegisteredOnlyFactories(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, want := capabilities.NewCore(builtin.CoreCapabilityManifests(all.List()), true).Hello(),
-		[]string{"anthropic.messages.v1@1", "chat.v1@1", "dynamic-discovery@1", "embeddings.v1@1", "plugin.auth@1", "responses.stateless.v1@1", "static-endpoints@1"}; !slices.Equal(got, want) {
+		[]string{"anthropic.messages.v1@1", "chat.v1@1", "dynamic-discovery@1", "embeddings.v1@1", "plugin.auth@1", "rerank.v1@1", "responses.stateless.v1@1", "static-endpoints@1"}; !slices.Equal(got, want) {
 		t.Fatalf("wired inventory = %v, want %v", got, want)
 	}
 }
