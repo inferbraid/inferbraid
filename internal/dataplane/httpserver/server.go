@@ -912,7 +912,7 @@ func sessionDigest(headers http.Header, credentials []string, namespace, subject
 		}
 	}
 	value := headers.Get(key)
-	if len(value) == 0 || len(value) > 128 {
+	if value == "" || len(value) > 128 {
 		return ""
 	}
 	for _, ch := range value {
