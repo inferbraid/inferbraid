@@ -119,9 +119,18 @@ func BuildMappedSignals(samples []Sample, opts NormalizeOptions, engine []Metric
 
 	out := make([]plugin.Signal, 0, len(lookup))
 	seen := map[string]struct{}{}
+	gpuSamples := 0
+	for _, sample := range samples {
+		if lookup[sample.Name].SignalName == SignalGPUUtilization {
+			gpuSamples++
+		}
+	}
 	for _, sample := range samples {
 		m, ok := lookup[sample.Name]
 		if !ok {
+			continue
+		}
+		if m.SignalName == SignalGPUUtilization && gpuSamples != 1 {
 			continue
 		}
 		if _, dup := seen[m.SignalName]; dup {

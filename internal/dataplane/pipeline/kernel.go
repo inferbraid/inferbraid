@@ -75,6 +75,7 @@ type DecisionRequest struct {
 	Subject   meta.Subject
 	Attrs     meta.Attrs
 	RequestID string
+	Affinity  string
 	// Mode defaults to live. Shadow/Explain skip lease stages and never dial.
 	Mode plugin.CallMode
 	// Coordinator carries the same logical request across failover attempts.
@@ -455,11 +456,15 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			if scorer == nil {
 				return Decision{}, unavailable("l2_unavailable", stage.MountID)
 			}
+			scoreMeta := in.Meta
+			if builtinStage(stage) && stage.PluginName == "session-sticky" {
+				scoreMeta.Extensions = map[string]any{"headers": map[string]string{"X-InferBraid-Session": in.Affinity}}
+			}
 			var result plugin.ScoreResult
 			degraded, err := invokeStage(stageContext(ctx, in, stage), stage, func(stageCtx context.Context) error {
 				var callErr error
 				result, callErr = scorer.Score(stageCtx, plugin.L2DecisionInput{
-					PoolID: pool.ID, Meta: in.Meta, Candidates: endpointCandidates,
+					PoolID: pool.ID, Meta: scoreMeta, Candidates: endpointCandidates,
 					AggregatedScores: aggregator.result(endpointCandidates),
 				})
 				return callErr

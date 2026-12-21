@@ -10,6 +10,7 @@ const (
 	SignalHealthPassiveBreak  = "inferbraid.health.passive_breaker" //nolint:gosec // G101 false positive on "Pass" in PassiveBreak
 	SignalLoadRunningRequests = "inferbraid.load.running_requests"
 	SignalLoadWaitingRequests = "inferbraid.load.waiting_requests"
+	SignalGPUUtilization      = "inferbraid.load.gpu_utilization_percent"
 	SignalLoadGPUCacheUsage   = "inferbraid.load.gpu_cache_usage"
 	SignalPrefixApproxHit     = "inferbraid.prefix.approx_hit_ratio"
 	SignalKVBlockHit          = "inferbraid.kv.block_hit"

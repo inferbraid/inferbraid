@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -465,6 +466,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			RequiredCaps: append([]string(nil), route.RequiredCapabilities...),
 		},
 		Subject: authResult.Subject, Attrs: authResult.Attrs, RequestID: requestID,
+		Affinity: sessionDigest(r.Header, authResult.CredentialHeaders, entry.Namespace, authResult.Subject.ID, routeKey),
 	})
 	if err != nil {
 		if writeRevokedResponse(r.Context(), w) {
@@ -896,6 +898,31 @@ func staticEndpointAuthorized(pool planv1.BackendPool, endpointID, generation, a
 		}
 	}
 	return false
+}
+
+// sessionDigest scopes an optional hint to the authenticated principal and route.
+func sessionDigest(headers http.Header, credentials []string, namespace, subject, route string) string {
+	const key = "X-InferBraid-Session"
+	if subject == "" || len(headers.Values(key)) != 1 {
+		return ""
+	}
+	for _, field := range credentials {
+		if strings.EqualFold(strings.TrimSpace(field), key) {
+			return ""
+		}
+	}
+	value := headers.Get(key)
+	if len(value) == 0 || len(value) > 128 {
+		return ""
+	}
+	for _, ch := range value {
+		if ch < 33 || ch > 126 {
+			return ""
+		}
+	}
+	raw, _ := json.Marshal([4]string{namespace, subject, route, value})
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
 }
 
 func identifyOperation(method, requestPath string) string {

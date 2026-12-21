@@ -19,6 +19,7 @@ func TestEngineScoreIsolation(t *testing.T) {
 		metric, name string
 		sample, want float64
 	}{
+		{"gpu_percent", common.SignalGPUUtilization, 25, .75},
 		{"queue", common.SignalLoadWaitingRequests, 3, .25},
 		{"kv_usage", common.SignalLoadGPUCacheUsage, .25, .75},
 		{"prefix_ratio", common.SignalPrefixApproxHit, .25, .25},

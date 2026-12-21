@@ -26,3 +26,14 @@ plain 2
 		t.Fatalf("value=%v", samples[1].Value)
 	}
 }
+
+func TestAmbiguousGPUSamplesAreSkipped(t *testing.T) {
+	samples := []common.Sample{{Name: "gpu", Value: 90}, {Name: "gpu", Value: 10}}
+	mapping := []common.MetricMapping{{PromName: "gpu", SignalName: common.SignalGPUUtilization}}
+	if got := common.BuildMappedSignals(samples, common.NormalizeOptions{}, mapping); len(got) != 0 {
+		t.Fatal(got)
+	}
+	if got := common.BuildMappedSignals(samples[:1], common.NormalizeOptions{}, mapping); len(got) != 1 || got[0].Value != 90 {
+		t.Fatal(got)
+	}
+}
