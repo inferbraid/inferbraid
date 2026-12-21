@@ -31,3 +31,9 @@ Start with the request log status and bounded failure kind. Compare the release 
 An unknown acknowledgement never triggers inference replay. These process-wide counters have no caller, request or payload labels. They cannot establish billing completeness or identify an individual mount.
 
 Run `go test ./internal/dataplane/httpserver ./internal/plugins/builtin/observer/prometheus -run TestObserver` and `cd dashboard && npm test -- TelemetryPages.test.tsx`. These tests inject failures and use dashboard fixtures. They do not qualify a production deployment, Operator, Gateway API or EPP.
+
+## Distributed quota experiment
+
+The [Redis plugin test](../examples/plugins/redis-rate-limit/process_test.go) ran on macOS against local Redis 8.4.0. Two independent plugin processes shared one permit over gRPC Unix sockets. A simulated retry after an unknown acknowledgement returned the same lease. Cancellation reclaimed the slot without refunding RPM. Further tests checked one winner out of 16 concurrent callers, renewal beyond the original deadline, expiry, stale release and store outage. Run `go test -race -count=1 -v ./...` in the example module with Redis installed.
+
+Use one process policy per namespace. The new atomic key format does not share counters with the old demo. Drain the old version and allow quota windows and leases to expire before switching. Two gateway instances, Redis failover and production traffic remain unverified.

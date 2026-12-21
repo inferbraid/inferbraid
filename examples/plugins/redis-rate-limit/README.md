@@ -8,17 +8,26 @@ lives in this plugin process.
 
 ## Contract decisions
 
-- **Keys** are `namespace/authDomain/subject`. The namespace comes from the
-  plugin's per-mount config (`namespace`), so one plugin version can serve
-  several isolated mounts; the subject comes from the host-trusted identity.
-- **RPM** uses a one-minute counter in Redis (or in-process memory when
-  `--redis` is empty, for tests/single-process demos).
-- **Concurrency** is a lease-scoped counter. `ReleaseLease` / `OnFinish`
-  always reclaim it; cancellation and stream abort end in `OnFinish`, while an
-  RPM quota is never refunded when a request ends.
-- **Idempotency**: the host's idempotency key is stable across failover
-  attempts. Re-admitting the same key reuses its lease without consuming
-  another slot, so an admitted request is never charged twice.
+- **Scope** uses a digest of the namespace, authentication domain and trusted
+  subject. The v1 AdmitRequest has no namespace field. Deploy one instance
+  per namespace and policy. Omit the mount config or match the process limits
+  and namespace exactly. Configure the Redis address only on the process.
+- **RPM** counts successful new admissions in a fixed one-minute window
+  beginning at the first admission. Rejection, renewal and active replay do
+  not increment the counter. Release does not refund it.
+- **Concurrency** uses an atomic Redis Lua transition, server time and one
+  expiry per lease. Renewal extends the active member and request mapping.
+  Release and finish compare lease identity, so an old cleanup cannot remove
+  a replacement. A retry with the same subject and request key returns the
+  same live lease. After expiry or release, the key can start a new admission.
+- **Availability** requires Redis EVAL access when Redis is configured.
+  A command uses a dedicated connection with a two-second upper bound.
+  A lost response is not replayed automatically. An unclaimed slot expires.
+  The memory mode is process-local, for small demos only.
+- **Upgrade** uses a new key format. Drain old clients and wait for their
+  quota windows and leases to expire before switching. Old and new counters
+  cannot enforce a joint limit. The example assumes a trusted local Redis
+  network and does not provide TLS, authentication or cluster failover.
 - **Read-only modes** (`shadow` / `explain`) do not consume quota.
 - **TPM** is intentionally not in v1: the admission view does not carry a
   reserved/estimated token contract, so charging by tokens is deferred until
@@ -31,8 +40,13 @@ lives in this plugin process.
 
 ```bash
 cd examples/plugins/redis-rate-limit
-go test ./...
+go test -race -count=1 -v ./...
 ```
+
+When `redis-server` is on PATH the tests start disposable loopback instances
+without persistence. Two plugin processes exercise replay, cancellation and
+capacity over independent UDS connections. Additional tests cover contention,
+expiry, stale release and store failure. Missing Redis skips those tests.
 
 ## Run with the gateway
 

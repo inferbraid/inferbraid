@@ -10,7 +10,7 @@ import (
 func testLimiter(maxRPM, maxConcurrent int) *limiter {
 	return &limiter{
 		cfg:   config{Namespace: "team-a", MaxRPM: maxRPM, MaxConcurrent: maxConcurrent, LeaseTTLMS: defaultTTL.Milliseconds()},
-		store: newMemoryBackend(), leases: map[string]string{},
+		store: newMemoryBackend(),
 	}
 }
 
@@ -30,6 +30,7 @@ func TestConfigValidation(t *testing.T) {
 		{name: "valid", raw: `{"namespace":"team-a","maxRpm":60,"maxConcurrent":1}`, valid: true},
 		{name: "missing limits", raw: `{"namespace":"team-a"}`},
 		{name: "unknown field", raw: `{"namespace":"team-a","maxRpm":1,"maxConcurrent":1,"bogus":2}`},
+		{name: "excessive TTL", raw: `{"maxRpm":1,"maxConcurrent":1,"leaseTtlMs":86400001}`},
 		{name: "empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,8 +75,9 @@ func TestConcurrentLimitAndReclaim(t *testing.T) {
 
 func TestRPMLimitAndIdempotency(t *testing.T) {
 	l := testLimiter(2, 10) // rpm = 2
-	if got, err := admit(l, "req-1", "bob"); err != nil || got.GetLease() == nil {
-		t.Fatalf("admit 1 = %v, %v", got, err)
+	first, err := admit(l, "req-1", "bob")
+	if err != nil || first.GetLease() == nil {
+		t.Fatalf("admit 1 = %v, %v", first, err)
 	}
 	if got, err := admit(l, "req-2", "bob"); err != nil || got.GetLease() == nil {
 		t.Fatalf("admit 2 = %v, %v", got, err)
@@ -93,11 +95,8 @@ func TestRPMLimitAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replay.GetLease() == nil || replay.GetLease().GetId() != "rrl-" {
-		// Just assert a lease is returned; id is time-based.
-		if replay.GetLease() == nil {
-			t.Fatalf("idempotent replay lost lease: %v", replay)
-		}
+	if replay.GetLease().GetId() != first.GetLease().GetId() {
+		t.Fatal("replay changed lease identity")
 	}
 }
 
@@ -109,7 +108,7 @@ func TestNamespaceIsolation(t *testing.T) {
 	// Another namespace (different limiter config) has its own counters.
 	other := &limiter{
 		cfg:   config{Namespace: "team-b", MaxRPM: 100, MaxConcurrent: 1, LeaseTTLMS: defaultTTL.Milliseconds()},
-		store: newMemoryBackend(), leases: map[string]string{},
+		store: newMemoryBackend(),
 	}
 	got, err := other.RequestAdmit(context.Background(), &pluginv1.AdmitRequest{
 		IdempotencyKey: "req-1", Subject: &pluginv1.Subject{Id: "alice"}, Call: &pluginv1.CallContext{Mode: "live"},
