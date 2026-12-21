@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
 	"github.com/inferbraid/inferbraid/internal/app"
 	"github.com/inferbraid/inferbraid/internal/testutil/mockopenai"
-	"google.golang.org/grpc"
 )
 
 type selectorServer struct {
