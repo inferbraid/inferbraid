@@ -249,6 +249,7 @@ describe('Request logs', () => {
     await user.click(screen.getByTestId('logs-next-page'))
     const failover = await screen.findByTestId('log-failover-102')
     expect(failover).toHaveTextContent('Failover x3')
+    expect(screen.getByTestId('log-row-102')).toHaveTextContent('upstream_unavailable')
     expect(screen.getByTestId('log-tokens-102')).toHaveAttribute('title', 'Upstream did not report usage; no token estimate is recorded.')
     expect(within(screen.getByTestId('log-tokens-102')).getAllByText('-')).toHaveLength(2)
     expect(logUrls(urls).some((url) => url.includes('cursor=104'))).toBe(true)

@@ -242,7 +242,10 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
                     {row.poolId || '—'}
                     <span className="muted block text-xs">{row.endpointId || '—'}</span>
                   </td>
-                  <td className="py-2 pr-3 tabular-nums">{row.statusCode || '—'}</td>
+                  <td className="py-2 pr-3 tabular-nums">
+                    {row.statusCode || '—'}
+                    {row.failureKind && <span className="block text-xs text-red-700">{row.failureKind}</span>}
+                  </td>
                   <td className="py-2 pr-3 tabular-nums">{row.ttftMs != null ? formatDuration(row.ttftMs) : '—'}</td>
                   <td className="py-2 pr-3 tabular-nums">{row.durationMs != null ? formatDuration(row.durationMs) : '—'}</td>
                   <TokenCell row={row} />

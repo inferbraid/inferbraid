@@ -3,6 +3,7 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +55,7 @@ type observerDelivery struct {
 	dropped       atomic.Uint64 // host-side, before the plugin is called
 	pluginDropped atomic.Uint64 // reported by a valid EventAck
 	invalidAcks   atomic.Uint64 // negative or non-matching ack counts
+	timeouts      atomic.Uint64
 	errors        atomic.Uint64 // plugin/transport failures
 }
 
@@ -112,6 +114,7 @@ type ObserverAckStats struct {
 	LocalDropped  uint64
 	PluginDropped uint64
 	InvalidAcks   uint64
+	Timeouts      uint64
 	Errors        uint64
 }
 
@@ -120,6 +123,7 @@ func (s *Server) ObserverAckStats() ObserverAckStats {
 		LocalDropped:  s.observerDelivery.dropped.Load(),
 		PluginDropped: s.observerDelivery.pluginDropped.Load(),
 		InvalidAcks:   s.observerDelivery.invalidAcks.Load(),
+		Timeouts:      s.observerDelivery.timeouts.Load(),
 		Errors:        s.observerDelivery.errors.Load(),
 	}
 }
@@ -166,18 +170,7 @@ func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []plugin.Obser
 			})
 			batch := plugin.EventBatch{Events: []plugin.Event{event.project(id)}}
 			ack, err := observer.ConsumeEvents(ctx, batch)
-			switch {
-			case err != nil:
-				// Delivery is best-effort. An unknown outcome is not replayed in
-				// the first release; the request path never waits for an ack.
-				s.observerDelivery.errors.Add(1)
-			case int64(ack.Accepted) < 0 || int64(ack.Dropped) < 0 ||
-				int64(ack.Accepted)+int64(ack.Dropped) != int64(len(batch.Events)):
-				s.observerDelivery.invalidAcks.Add(1)
-			default:
-				// Non-negative was checked above; the conversion is safe.
-				s.observerDelivery.pluginDropped.Add(uint64(ack.Dropped)) //nolint:gosec // checked non-negative above
-			}
+			s.observerDelivery.recordAck(ack, len(batch.Events), err)
 		}(id)
 	}
 }
@@ -380,5 +373,23 @@ func stateObserverFailureKind(reason string) string {
 		return reason
 	default:
 		return "state_ref_rejected"
+	}
+}
+
+// recordAck distinguishes a carrier-rejected acknowledgement from a transport
+// failure. Every attempted batch has one outcome, with no retry on uncertainty.
+func (d *observerDelivery) recordAck(ack plugin.EventAck, count int, err error) {
+	failure, _ := errors.AsType[*plugin.Error](err)
+	switch {
+	case failure != nil && failure.Kind == plugin.KindInvalidOutput && failure.Code == "invalid_event_ack":
+		d.invalidAcks.Add(1)
+	case errors.Is(err, context.DeadlineExceeded) || (failure != nil && failure.Kind == plugin.KindTimeout):
+		d.timeouts.Add(1)
+	case err != nil:
+		d.errors.Add(1)
+	case ack.Accepted < 0 || ack.Dropped < 0 || ack.Accepted > count || ack.Dropped != count-ack.Accepted:
+		d.invalidAcks.Add(1)
+	default:
+		d.pluginDropped.Add(uint64(ack.Dropped)) //nolint:gosec // checked non-negative above
 	}
 }

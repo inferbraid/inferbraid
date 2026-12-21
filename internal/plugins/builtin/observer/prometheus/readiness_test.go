@@ -80,3 +80,17 @@ func TestFactoryCanShareRegistryWithHost(t *testing.T) {
 		t.Fatal("factory did not use the host registry")
 	}
 }
+
+func TestObserverDeliveryOutcomes(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	handler := registry.HandlerWithDeliveryStats(func() prometheus.DeliveryStats {
+		return prometheus.DeliveryStats{LocalDropped: 1, PluginDropped: 2, InvalidAcks: 3, Timeouts: 4, Errors: 5}
+	})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	for _, suffix := range []string{"host_dropped_total 1", "plugin_dropped_total 2", "invalid_ack_total 3", "timeout_total 4", "delivery_error_total 5"} {
+		if !strings.Contains(rec.Body.String(), "inferbraid_observer_"+suffix+"\n") {
+			t.Fatal(suffix)
+		}
+	}
+}

@@ -816,6 +816,12 @@ func (r *Ref) invoke(
 		}
 		return value, err
 	})
+	// The asynchronous observer boundary records actual failures itself.
+	// A skipped error must not become a successful plugin-reported drop.
+	if stage == plugin.StageConsumeEvents && err != nil && r.mount.spec.Fallback == FallbackSkip {
+		r.mount.degraded.Add(1)
+		return nil, err
+	}
 	if err == nil || !newUse {
 		return value, err
 	}

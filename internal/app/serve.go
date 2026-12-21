@@ -349,7 +349,7 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	if strings.TrimSpace(opt.MetricsAddr) != "" {
 		go func() {
 			errCh <- serveMetrics(ctx, opt.MetricsAddr, opt.AdminToken,
-				metricsRegistry.HandlerWithHostDrops(dataSrv.DroppedObserverDeliveries))
+				metricsRegistry.HandlerWithDeliveryStats(func() observerprom.DeliveryStats { return observerprom.DeliveryStats(dataSrv.ObserverAckStats()) }))
 		}()
 	}
 

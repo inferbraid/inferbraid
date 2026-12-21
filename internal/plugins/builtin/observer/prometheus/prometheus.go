@@ -134,16 +134,45 @@ func (r *Registry) Handler() http.Handler {
 
 // HandlerWithHostDrops also exports drops before events reach a plugin queue.
 func (r *Registry) HandlerWithHostDrops(hostDrops func() uint64) http.Handler {
+	if hostDrops == nil {
+		return r.HandlerWithDeliveryStats(nil)
+	}
+	return r.HandlerWithDeliveryStats(func() DeliveryStats { return DeliveryStats{LocalDropped: hostDrops()} })
+}
+
+// DeliveryStats uses process-wide counters without high-cardinality labels.
+type DeliveryStats struct {
+	LocalDropped, PluginDropped, InvalidAcks, Timeouts, Errors uint64
+}
+
+// HandlerWithDeliveryStats exposes the host and plugin outcomes separately.
+func (r *Registry) HandlerWithDeliveryStats(snapshot func() DeliveryStats) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		var stats DeliveryStats
+		if snapshot != nil {
+			stats = snapshot()
+		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		var b strings.Builder
 		counter(&b, "inferbraid_observer_events_total", "Observer events accepted.", r.eventsTotal)
 		counter(&b, "inferbraid_observer_dropped_total", "Observation events dropped by bounded queues.", r.droppedTotal)
-		if hostDrops != nil {
+		if snapshot != nil {
 			b.WriteString("# HELP inferbraid_observer_host_dropped_total Observer deliveries dropped by the data plane before invoking a mount.\n")
 			b.WriteString("# TYPE inferbraid_observer_host_dropped_total counter\n")
-			fmt.Fprintf(&b, "inferbraid_observer_host_dropped_total %d\n", hostDrops())
+			fmt.Fprintf(&b, "inferbraid_observer_host_dropped_total %d\n", stats.LocalDropped)
+			for _, metric := range []struct {
+				name, help string
+				value      uint64
+			}{
+				{"plugin_dropped", "Event deliveries dropped by a plugin with a valid acknowledgement.", stats.PluginDropped},
+				{"invalid_ack", "Observer batches with invalid acknowledgement counts.", stats.InvalidAcks},
+				{"timeout", "Observer batches with an expired deadline.", stats.Timeouts},
+				{"delivery_error", "Other failed observer batches.", stats.Errors},
+			} {
+				name := "inferbraid_observer_" + metric.name + "_total"
+				fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s counter\n%s %d\n", name, metric.help, name, name, metric.value)
+			}
 		}
 		counter(&b, "inferbraid_requests_total", "Requests reaching the data plane.", r.requestsTotal)
 		counter(&b, "inferbraid_failed_requests_total", "Requests that did not complete successfully.", r.failedRequests)
