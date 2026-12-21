@@ -397,10 +397,6 @@ func (s *compileState) compileRoutes() {
 			s.addIssue(IssueInvalidDeclaration, resource, "meta", "route name and revision are required")
 			continue
 		}
-		if route.Spec.OperationID == "openai.responses" {
-			s.addIssue(IssueUnpublishableCapability, resource, "spec.operationId",
-				"OpenAI Responses requires shared state ownership and registration before downstream delivery")
-		}
 		routeKey := route.Spec.RouteKey
 		if routeKey == "" {
 			routeKey = route.Spec.Model
@@ -442,6 +438,11 @@ func (s *compileState) compileRoutes() {
 					fmt.Sprintf("pool %q is not selected", poolName),
 				)
 				continue
+			}
+			if route.Spec.OperationID == "openai.responses" || entry.Spec.Protocol.Active == "openai-responses@builtin" || pool.Spec.Protocol.Active == "openai-responses@builtin" {
+				if route.Spec.OperationID != "openai.responses" || entry.Spec.Protocol.Active != "openai-responses@builtin" || pool.Spec.Protocol.Active != "openai-responses@builtin" || pool.Spec.Capabilities["operation"] != "openai.responses" || pool.Spec.Capabilities["pathRewrite"] != "" {
+					s.addIssue(IssueUnpublishableCapability, resource, "spec.operationId", "openai-responses requires matching entry, route and pool")
+				}
 			}
 			const messagesMount = "anthropic-messages@builtin"
 			if route.Spec.OperationID == "anthropic.messages" || entry.Spec.Protocol.Active == messagesMount || pool.Spec.Protocol.Active == messagesMount {
@@ -903,7 +904,7 @@ func (s *compileState) compileMount(
 		return planv1.Stage{}, false
 	}
 	config := cloneRaw(mount.Config)
-	if (mount.Active == "openai-embeddings@builtin" || mount.Active == "anthropic-messages@builtin") && len(config) > 0 {
+	if (mount.Active == "openai-responses@builtin" || mount.Active == "openai-embeddings@builtin" || mount.Active == "anthropic-messages@builtin") && len(config) > 0 {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(config, &fields) != nil || len(fields) != 0 {
 			s.addIssue(IssueUnpublishableCapability, where.resource, where.field+".config", "inline protocol requires default configuration")
@@ -1422,6 +1423,11 @@ var builtinPlugins = map[string]resolvedPlugin{
 		executionState: CapabilityExecutable,
 		note:           "uses scores aggregated by the host from L2 Score stages",
 	},
+	"openai-responses": {
+		name: "openai-responses", version: "builtin-v1", category: "protocol", carrier: "builtin",
+		implementationID: "builtin/openai-responses/1", stages: []string{plugin.StageDecode, plugin.StageEncodeUpstream},
+		executionState: CapabilityExecutable, planCapability: capabilities.Responses,
+	},
 	"anthropic-messages": {
 		name: "anthropic-messages", version: "builtin-v1", category: "protocol", carrier: "builtin",
 		implementationID: "builtin/anthropic-messages/1", stages: []string{plugin.StageDecode, plugin.StageEncodeUpstream},
@@ -1480,8 +1486,6 @@ var catalogOnlyPlugins = []CapabilityEntry{
 	{Name: "session-sticky", Version: "builtin", Category: "l2", Carrier: "builtin", Stages: []string{"Score"}, State: CapabilityRegistered},
 	{Name: "header-match", Version: "builtin", Category: "l1", Carrier: "builtin", Stages: []string{"Match"}, State: CapabilityPreheatable},
 	{Name: "quota", Version: "builtin", Category: "l1", Carrier: "builtin", Stages: []string{"RequestAdmit"}, State: CapabilityPreheatable},
-	{Name: "openai-responses", Version: "builtin", Category: "protocol", Carrier: "builtin", Stages: []string{"Identify", "Decode", "Encode", "EncodeUpstream", "DecodeUpstream"}, State: CapabilityRegistered,
-		Note: "OpenAI Responses requires shared state ownership and registration before downstream delivery"},
 	{Name: "telemetry", Version: "builtin", Category: "observer", Carrier: "builtin", Stages: []string{"ConsumeEvents"}, State: CapabilityRegistered,
 		Note: "host-managed built-in request telemetry sink; enable with --enable-telemetry instead of Entry mounts"},
 }

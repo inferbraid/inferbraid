@@ -100,7 +100,6 @@ func RegisterAllWithHost(r *registry.Registry, host HostInterfaces) error {
 		bodypatch.Factory{},
 		passthrough.Factory{},
 		jsonpassthrough.Factory{},
-		openaireponses.Factory{},
 		rerank.Factory{},
 		httpexec.Factory{Transport: host.HTTPTransport},
 		pdexec.Factory{Transport: host.PDTransport, PlanRegistry: host.PlanRegistry},
@@ -126,7 +125,7 @@ func RegisterAllWithHost(r *registry.Registry, host HostInterfaces) error {
 // protocol and primary authentication paths. Other registered factories may
 // be useful to tools or tests without providing these capabilities in Core.
 func coreCapabilityFactories(callerKeys apikey.KeyStore) []plugin.Factory {
-	return []plugin.Factory{openaichat.Factory{}, anthropicmessages.Factory{}, openaiembeddings.Factory{}, apikey.Factory{Store: callerKeys}}
+	return []plugin.Factory{openaichat.Factory{}, openaireponses.Factory{}, anthropicmessages.Factory{}, openaiembeddings.Factory{}, apikey.Factory{Store: callerKeys}}
 }
 
 // CoreCapabilityManifests selects the installed manifests for the Core

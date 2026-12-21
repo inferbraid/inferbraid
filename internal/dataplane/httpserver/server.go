@@ -26,6 +26,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaiembeddings"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaireponses"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/upstream/plans"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
@@ -93,7 +94,7 @@ type Options struct {
 	// must enable this once the local revocation view is available.
 	UseGuardRequired bool
 	// StateStore is an ownership hook for Responses contract tests. Core
-	// deployments do not publish Responses routes or configure this store.
+	// deployments only publish stateless Responses routes without this store.
 	StateStore protocol.StateStore
 	// PlanRegistry validates L2 Pick plan types before dispatch (P-06 / I-03).
 	PlanRegistry *plans.Registry
@@ -479,6 +480,15 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		}
 	}
 
+	if operationID == "openai.responses" {
+		required, validationErr := openaireponses.StatelessCapabilities(body)
+		if validationErr != nil || r.URL.RawQuery != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "stateless_responses_only"})
+			emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
+			return
+		}
+		route.RequiredCapabilities = append(append([]string(nil), route.RequiredCapabilities...), required...)
+	}
 	decision, err := runtime.Runner.Decide(r.Context(), pipeline.DecisionRequest{
 		Plan: applied, Entry: entry, Route: route,
 		Meta: meta.RequestMeta{
