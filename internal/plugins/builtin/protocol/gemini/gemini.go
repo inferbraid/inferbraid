@@ -61,7 +61,7 @@ func (instance) Close(context.Context) error { return nil }
 func (instance) Decode(_ context.Context, body []byte) (meta.RequestMeta, error) {
 	return meta.RequestMeta{OperationID: Operation}, Validate(body)
 }
-func (instance) EncodeUpstream(_ context.Context, in plugin.ExecuteInput) ([]byte, map[string]string, error) {
+func (instance) EncodeUpstream(_ context.Context, in plugin.ExecuteInput) (body []byte, headers map[string]string, err error) {
 	if err := Validate(in.Body); err != nil {
 		return nil, nil, err
 	}
