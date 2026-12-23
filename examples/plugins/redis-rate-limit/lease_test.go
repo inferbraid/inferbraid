@@ -246,3 +246,41 @@ func TestConcurrentAdmissionContention(t *testing.T) {
 		}
 	})
 }
+
+// TestReplayAndRenewNeverShortenExpiry reproduces the cross-instance replay
+// case (3000ms -> 100ms, then 200ms later B must still be blocked), and checks
+// that renewing from a short-TTL instance never shortens the active lease.
+func TestReplayAndRenewNeverShortenExpiry(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, store backend) {
+		a, b := newLeasePair(t, store, 100, 1, 3000)
+		b.cfg.LeaseTTLMS = 100
+		first := admitMust(t, a, "A", "alice").GetLease()
+		replay := admitMust(t, b, "A", "alice").GetLease()
+		if replay.GetId() != first.GetId() {
+			t.Fatalf("replay changed lease identity: %v vs %v", first, replay)
+		}
+		if replay.GetExpiresUnixMs() < first.GetExpiresUnixMs() {
+			t.Fatalf("replay shortened expiry: %d -> %d", first.GetExpiresUnixMs(), replay.GetExpiresUnixMs())
+		}
+		time.Sleep(200 * time.Millisecond)
+		if got := admitMust(t, b, "B", "alice"); got.GetRejectCode() != "concurrent_exceeded" {
+			t.Fatalf("replay shortened A's promised lease: %v", got)
+		}
+		renewed := renew(t, b, replay)
+		if renewed.GetExpiresUnixMs() < first.GetExpiresUnixMs() {
+			t.Fatalf("renew shortened expiry: %d -> %d", first.GetExpiresUnixMs(), renewed.GetExpiresUnixMs())
+		}
+		time.Sleep(200 * time.Millisecond)
+		if got := admitMust(t, a, "B", "alice"); got.GetRejectCode() != "concurrent_exceeded" {
+			t.Fatalf("renew shortened A's promised lease: %v", got)
+		}
+		// After the original 3000ms expiry, the slot is reclaimed normally.
+		time.Sleep(2700 * time.Millisecond)
+		if _, err := a.RenewLease(context.Background(), &pluginv1.LeaseRequest{Lease: first}); status.Code(err) != codes.NotFound {
+			t.Fatalf("expired lease must not be renewable: %v", err)
+		}
+		if got := admitMust(t, b, "B", "alice"); got.GetLease() == nil {
+			t.Fatalf("expired lease was not reclaimed: %v", got)
+		}
+	})
+}
