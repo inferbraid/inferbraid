@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"google.golang.org/grpc/metadata"
+
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
 )
 
@@ -175,7 +177,8 @@ func TestMountPolicyMustMatchProcess(t *testing.T) {
 		{name: "unknown field", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":3000,"bogus":1}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := l.ValidateConfig(context.Background(), &pluginv1.ValidateConfigRequest{Config: []byte(tc.raw)})
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("inferbraid-mount-namespace", l.cfg.Namespace))
+			got, err := l.ValidateConfig(ctx, &pluginv1.ValidateConfigRequest{Config: []byte(tc.raw)})
 			if err != nil || got.GetOk() != tc.want {
 				t.Fatalf("ValidateConfig(%q) = %v, %v; want ok=%t", tc.raw, got, err, tc.want)
 			}

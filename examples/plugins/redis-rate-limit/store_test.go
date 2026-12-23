@@ -119,7 +119,8 @@ func TestMountNamespaceBinding(t *testing.T) {
 		got, err := l.ValidateConfig(ctx, &pluginv1.ValidateConfigRequest{Config: []byte(tc.raw)})
 		wrong := metadata.NewIncomingContext(ctx, metadata.Pairs("inferbraid-mount-namespace", "other"))
 		bad, _ := l.ValidateConfig(wrong, &pluginv1.ValidateConfigRequest{Config: []byte(tc.raw)})
-		if err != nil || got.GetOk() != tc.want || bad.GetOk() {
+		missing, _ := l.ValidateConfig(t.Context(), &pluginv1.ValidateConfigRequest{Config: []byte(tc.raw)})
+		if err != nil || got.GetOk() != tc.want || bad.GetOk() || missing.GetOk() {
 			t.Fatal(got, err)
 		}
 	}

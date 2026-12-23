@@ -105,11 +105,9 @@ func (l *limiter) Describe(context.Context, *pluginv1.DescribeRequest) (*pluginv
 func (l *limiter) ValidateConfig(ctx context.Context, req *pluginv1.ValidateConfigRequest) (*pluginv1.ValidateConfigResponse, error) {
 	// The v1 AdmitRequest has no mount configuration. A declared policy must
 	// match the process settings rather than silently applying a different quota.
-	if md, ok := metadata.FromIncomingContext(ctx); ok {
-		values := md.Get("inferbraid-mount-namespace")
-		if len(values) != 1 || values[0] != l.cfg.Namespace {
-			return &pluginv1.ValidateConfigResponse{Reason: "host namespace mismatch"}, nil
-		}
+	values := metadata.ValueFromIncomingContext(ctx, "inferbraid-mount-namespace")
+	if len(values) != 1 || values[0] != l.cfg.Namespace {
+		return &pluginv1.ValidateConfigResponse{Reason: "host namespace mismatch"}, nil
 	}
 	raw := bytes.TrimSpace(req.GetConfig())
 	if len(raw) == 0 || string(raw) == "{}" {
@@ -126,6 +124,7 @@ func (l *limiter) ValidateConfig(ctx context.Context, req *pluginv1.ValidateConf
 
 func (l *limiter) RequestAdmit(ctx context.Context, in *pluginv1.AdmitRequest) (*pluginv1.AdmitResponse, error) {
 	if in.GetCall().GetMode() != "" && in.GetCall().GetMode() != "live" {
+		// Read-only diagnostics must not consume quota.
 		return &pluginv1.AdmitResponse{}, nil
 	}
 	if in.GetIdempotencyKey() == "" || in.GetSubject().GetId() == "" {
