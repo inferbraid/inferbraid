@@ -331,12 +331,10 @@ export class AdminClient {
   async getTelemetryCallerKeyStats(query?: {
     namespace?: string
     window?: string
-    operationId?: string
   }): Promise<TelemetryCallerKeyStats> {
     const params = new URLSearchParams()
     if (query?.namespace) params.set('namespace', query.namespace)
     if (query?.window) params.set('window', query.window)
-    if (query?.operationId) params.set('operationId', query.operationId)
     const qs = params.toString()
     const res = await this.request<{ window?: string; items?: TelemetryCallerKeyStats['items'] }>(
       'GET',
@@ -438,7 +436,11 @@ function enc(value: string): string {
   return encodeURIComponent(value)
 }
 
-/** Admin telemetry logs use Go struct field names until JSON tags are added server-side. */
+/**
+ * Normalize telemetry log rows. The Admin contract uses camelCase JSON tags,
+ * but legacy adapters and demo fixtures may still use Go field names, so both
+ * spellings are read here.
+ */
 function coerceTelemetryLog(raw: Record<string, unknown>): import('./types').TelemetryRequestLog {
   const str = (camel: string, pascal: string) => {
     const value = raw[camel] ?? raw[pascal]
