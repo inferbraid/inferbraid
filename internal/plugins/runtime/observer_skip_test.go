@@ -3,8 +3,9 @@ package runtime
 import (
 	"context"
 	"errors"
-	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 	"testing"
+
+	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
 func TestObserverSkipPreservesFailure(t *testing.T) {
