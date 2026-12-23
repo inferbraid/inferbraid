@@ -421,7 +421,7 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 	}
 	advertised := capabilities.NormalizeHello(h.Capabilities)
 	var ack syncv1.HelloAck
-	err := c.mutate(ctx, func(state *groupState, _ store.Txn) error {
+	err := c.mutateGroup(ctx, true, func(state *groupState, _ store.Txn) error {
 		state.NextSessionGen++
 		session := strconv.FormatUint(state.NextSessionGen, 10)
 		member := state.Members[h.InstanceID]
@@ -465,7 +465,10 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 		}
 		return nil
 	})
-	return ack, nil, err
+	if err != nil {
+		return syncv1.HelloAck{}, nil, err
+	}
+	return ack, nil, nil
 }
 
 // CommandsForMember returns the candidate and committed commands applicable
@@ -915,6 +918,12 @@ func (c *Coordinator) PlanDrained(revision string) bool {
 }
 
 func (c *Coordinator) mutate(ctx context.Context, fn func(*groupState, store.Txn) error) error {
+	return c.mutateGroup(ctx, false, fn)
+}
+
+// Only Hello can replay its state-only registration after losing a group
+// insert. Other mutations may issue additional transactional writes.
+func (c *Coordinator) mutateGroup(ctx context.Context, retryFirstHello bool, fn func(*groupState, store.Txn) error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.loadErr != nil {
@@ -934,9 +943,11 @@ func (c *Coordinator) mutate(ctx context.Context, fn func(*groupState, store.Txn
 	}
 
 	var committed *groupState
-	err := c.Store.Txn(ctx, func(tx store.Txn) error {
+	var insertConflict error
+	write := func(tx store.Txn) error {
 		obj, err := tx.Get(ctx, groupStateKey(c.ReleaseGroup))
 		var current *groupState
+		missing := errors.Is(err, store.ErrNotFound)
 		expected := ""
 		switch {
 		case err == nil:
@@ -945,7 +956,11 @@ func (c *Coordinator) mutate(ctx context.Context, fn func(*groupState, store.Txn
 			if err != nil {
 				return err
 			}
-		case errors.Is(err, store.ErrNotFound):
+		case missing:
+			if insertConflict != nil {
+				// A retry can only join an existing winner, never create another group.
+				return insertConflict
+			}
 			current = newGroupState(c.ReleaseGroup)
 		default:
 			return err
@@ -964,11 +979,20 @@ func (c *Coordinator) mutate(ctx context.Context, fn func(*groupState, store.Txn
 			Revision: revision,
 			Payload:  payload,
 		}, expected); err != nil {
+			if missing && errors.Is(err, store.ErrConflict) {
+				insertConflict = err
+			}
 			return err
 		}
 		committed = current
 		return nil
-	})
+	}
+	err := c.Store.Txn(ctx, write)
+	// SELECT FOR UPDATE cannot lock a missing row. Start a fresh transaction
+	// after rollback so registration recalculates the generation from the winner.
+	if retryFirstHello && insertConflict != nil && errors.Is(err, store.ErrConflict) && ctx.Err() == nil {
+		err = c.Store.Txn(ctx, write)
+	}
 	if err != nil {
 		return err
 	}
