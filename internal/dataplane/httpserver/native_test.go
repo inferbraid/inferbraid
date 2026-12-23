@@ -194,6 +194,31 @@ data: {"type":"message_stop"}
 	}
 }
 
+func TestResponseWireConflicts(t *testing.T) {
+	const prefix = `{"model":"model-a","input":"hi","store":false`
+	c := nativeCase{"openai.responses", "/v1/responses", prefix + `,"bacKground":true,"background":false}`}
+	c.run(t, "", false, 400)
+	c.body = prefix + `,"bac\u212aground":false}`
+	c.run(t, "", false, 400)
+	c.body = prefix + "}"
+	const invalid = `{"object":"response","status":"completed","output":[],"usage":{"input_tokens":0,"total_tokens":-1}}`
+	c.run(t, invalid, false, 502)
+	c.body = prefix + `,"stream":true}`
+	const start = "data: " + `{"type":"response.created","response":{"status":"in_progress"}}` + "\n\n"
+	bad := "data: " + `{"type":"response.completed","response":` + invalid + "}\n\n"
+	c.run(t, bad, true, 502)
+	u := c.run(t, start+bad, true, 0)
+	if u.Availability != meta.UsageMissing || u.InputTokens != nil || u.TotalTokens != nil {
+		t.Fatal(u)
+	}
+	valid := strings.Replace(bad, "-1", "0", 1)
+	c.run(t, start+"event: response.failed\n"+valid, true, 0)
+	u = c.run(t, start+"event: response.completed\n"+valid, true, 200)
+	if u.Availability != meta.UsagePartial || u.TotalTokens == nil || *u.TotalTokens != 0 || u.OutputTokens != nil {
+		t.Fatal(u)
+	}
+}
+
 func TestNativeResponses(t *testing.T) {
 	const prefix = `{"model":"model-a","input":"hi","store":false`
 	c := nativeCase{"openai.responses", "/v1/responses", prefix + "}"}
