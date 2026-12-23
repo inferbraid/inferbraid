@@ -17,7 +17,7 @@ func Valid(raw []byte, fields string) bool {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	names := map[string]string{}
-	for _, key := range strings.Fields(fields) {
+	for key := range strings.FieldsSeq(fields) {
 		names[strings.ToUpper(key)] = key
 	}
 	return value(dec, names, 0)
