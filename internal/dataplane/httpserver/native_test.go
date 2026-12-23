@@ -201,6 +201,7 @@ func TestNativeRerank(t *testing.T) {
 func TestNativeGemini(t *testing.T) {
 	const base = "/v1beta/models/model-a:"
 	c := nativeCase{"gemini.generateContent", base + "generateContent", `{"contents":[{"parts":[{"text":"hi"}]}]}`}
+	c.httpErrors(t)
 	c.cancel(t)
 	const block = `{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":0}}`
 	u := c.run(t, block, false, 200)
@@ -220,7 +221,9 @@ data: {"promptTokenCount":0}}
 	c.run(t, start, true, 0)
 	c.run(t, start+"data: {\"error\":{}}\n\n", true, 0)
 	padding := strings.Repeat("data: "+`{"candidates":[{"content":{"parts":[{"text":"`+strings.Repeat("x", 128<<10)+`"}]}}]}`+"\n\n", 33)
-	u = c.run(t, start+padding+`data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":
+	u = c.run(t, start+padding+`data: {"candidates":[{"finishReason":"STOP"}]}
+
+data: {"usageMetadata":
 data: {"candidatesTokenCount":3,"totalTokenCount":3}}
 
 `, true, 200)

@@ -13,6 +13,8 @@ type Stream struct {
 	Parse   func(data []byte) (meta.Usage, bool)
 	Usage   meta.Usage
 	NoTotal bool
+	// Trailer permits a protocol-specific accounting event after completion.
+	Trailer func([]byte) bool
 	done    bool
 }
 
@@ -27,14 +29,14 @@ func (s *Stream) Frame(frame string) error {
 		}
 	}
 	for data := range meta.SSEData([]byte(frame)) {
-		if s.done {
+		if s.done && (s.Trailer == nil || !s.Trailer(data)) {
 			return errors.New("data after terminal event")
 		}
 		terminal, err := s.Check(data)
 		if err != nil {
 			return err
 		}
-		s.done = terminal
+		s.done = s.done || terminal
 		if u, ok := s.Parse(data); ok {
 			if u.InputTokens != nil {
 				s.Usage.InputTokens = u.InputTokens

@@ -203,7 +203,10 @@ func ValidateResponse(raw []byte) ([]byte, error) {
 
 // NewStream validates a single inline generation.
 func NewStream() *nativejson.Stream {
-	return &nativejson.Stream{Check: check, Parse: func(data []byte) (meta.Usage, bool) {
+	return &nativejson.Stream{Check: check, Trailer: func(data []byte) bool {
+		var fields map[string]json.RawMessage
+		return json.Unmarshal(data, &fields) == nil && fields["usageMetadata"] != nil && fields["candidates"] == nil && fields["promptFeedback"] == nil
+	}, Parse: func(data []byte) (meta.Usage, bool) {
 		u := Usage(data, false)
 		return u, u.Availability != meta.UsageMissing
 	}}
