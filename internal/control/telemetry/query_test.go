@@ -174,3 +174,18 @@ func insertOverviewRow(t *testing.T, store *telemetry.SQLiteStore, row telemetry
 		t.Fatal(err)
 	}
 }
+
+func TestCommittedFailureDoesNotCountAsSuccess(t *testing.T) {
+	store := openQueryStore(t)
+	now := time.Now().UTC().Truncate(time.Minute)
+	insertOverviewRow(t, store, telemetry.RequestLogRow{TSUnixMs: now.UnixMilli(), RequestID: "aborted", Namespace: "default", ReleaseGroup: "group-a", RouteKey: "model-a", PoolID: "pool-a", Subject: "caller-1", StatusCode: 200, Result: "stream_aborted", FailureKind: "stream_aborted"})
+	for _, span := range []time.Duration{time.Hour, 7 * 24 * time.Hour} {
+		got, err := store.QueryOverview(t.Context(), telemetry.OverviewQuery{From: now.Add(-span), To: now.Add(time.Minute), Namespace: "default", ReleaseGroup: "group-a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Summary.TotalRequests != 1 || got.Summary.SuccessRequests != 0 || got.Summary.Error5xx != 0 || len(got.Timeseries) != 1 || got.Timeseries[0].Errors != 1 || len(got.TopModels) != 1 || got.TopModels[0].Errors != 1 {
+			t.Fatalf("span=%v overview=%+v", span, got)
+		}
+	}
+}
