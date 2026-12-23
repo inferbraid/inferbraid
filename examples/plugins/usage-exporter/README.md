@@ -31,7 +31,7 @@ go test ./...
 ```bash
 # Terminal 1: the plugin process
 go build -o /tmp/usage-exporter .
-/tmp/usage-exporter --socket /tmp/usage-exporter.sock --sink /tmp/usage.jsonl
+/tmp/usage-exporter --socket /tmp/usage-exporter.sock --sink /tmp/usage.jsonl --max-batch 128
 
 # Terminal 2: register the trusted version via --plugin-catalog-file,
 # declare an observer@grpc PluginVersion, and mount it on an Entry's
@@ -48,11 +48,14 @@ The catalog entry looks like:
 ]
 ```
 
-Configuration is per mount (`ValidateConfig` enforces it):
+One process owns one sink and batch limit. `ConsumeEvents` has no per-mount
+configuration on the wire, so `ValidateConfig` requires a non-empty mount
+config matching the process flags exactly (otherwise it rejects the mount):
 
 ```json
 {"sink":"/tmp/usage.jsonl","maxBatch":128}
 ```
 
-`sink` is `stdout` or an absolute file path. Pricing and billing are left to
-downstream consumers of the exported records.
+`sink` is `stdout` or an absolute file path; `maxBatch` is 1..128 and bounds
+each `ConsumeEvents` batch. Pricing and billing are left to downstream
+consumers of the exported records.
