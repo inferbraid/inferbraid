@@ -183,3 +183,14 @@ data: {"input_tokens":1,"output_tokens":0,"total_tokens":1}}}
 		t.Fatal(u)
 	}
 }
+
+func TestNativeRerank(t *testing.T) {
+	c := nativeCase{"rerank.v1", "/v1/rerank", `{"model":"model-a","query":"q","documents":["a"]}`}
+	c.cancel(t)
+	u := c.run(t, `{"results":[{"index":0,"relevance_score":0}]}`, false, 200)
+	if u.Availability != meta.UsageNotApplicable || u.InputTokens != nil || u.OutputTokens != nil || u.TotalTokens != nil {
+		t.Fatal(u)
+	}
+	c.run(t, `{"results":[{"index":0,"Index":0,"relevance_score":1}]}`, false, 502)
+	c.run(t, strings.Repeat(" ", 4<<20)+`{"results":[{"index":0,"relevance_score":1}]}`, false, 502)
+}
