@@ -145,7 +145,7 @@ FROM ` + rollupTable + ` WHERE 1=1`
 	} else {
 		sqlText = `
 SELECT COUNT(*) AS total,
-  COALESCE(SUM(CASE WHEN status_code BETWEEN 200 AND 299 THEN 1 ELSE 0 END), 0),
+  COALESCE(SUM(CASE WHEN status_code BETWEEN 200 AND 299 AND failure_kind = '' AND result IN ('', 'completed') THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN status_code BETWEEN 400 AND 499 THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN status_code >= 500 THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(total_tokens), 0),
@@ -236,7 +236,7 @@ func queryTimeseries(
 	scope, args := windowFilter("ts_unix_ms", query.From, query.To, query.Namespace, query.ReleaseGroup)
 	sqlText := `
 SELECT ` + detailBucket + ` AS bucket,
-  COUNT(*), SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END),
+  COUNT(*), SUM(CASE WHEN status_code >= 400 OR failure_kind <> '' OR result NOT IN ('', 'completed') THEN 1 ELSE 0 END),
   COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
   CAST(COALESCE(AVG(duration_ms), 0) AS INTEGER), CAST(COALESCE(AVG(NULLIF(ttft_ms, 0)), 0) AS INTEGER)
 FROM ` + detailTable + ` WHERE 1=1` + scope + ` GROUP BY bucket ORDER BY bucket`
@@ -244,7 +244,7 @@ FROM ` + detailTable + ` WHERE 1=1` + scope + ` GROUP BY bucket ORDER BY bucket`
 		scope, args = windowFilter("bucket_unix_ms", query.From, query.To, query.Namespace, query.ReleaseGroup)
 		sqlText = `
 SELECT ` + rollupBucket + ` AS bucket,
-  SUM(requests_total), SUM(requests_4xx) + SUM(requests_5xx),
+  SUM(requests_total), SUM(requests_total) - SUM(requests_success),
   SUM(input_tokens_sum), SUM(output_tokens_sum),
   CASE WHEN SUM(requests_total) > 0 THEN SUM(duration_ms_sum) / SUM(requests_total) ELSE 0 END,
   CASE WHEN SUM(ttft_count) > 0 THEN SUM(ttft_ms_sum) / SUM(ttft_count) ELSE 0 END
@@ -279,14 +279,14 @@ func queryTop(
 	}
 	scope, args := windowFilter("ts_unix_ms", query.From, query.To, query.Namespace, query.ReleaseGroup)
 	sqlText := `
-SELECT ` + column + `, COUNT(*), SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END),
+SELECT ` + column + `, COUNT(*), SUM(CASE WHEN status_code >= 400 OR failure_kind <> '' OR result NOT IN ('', 'completed') THEN 1 ELSE 0 END),
   COALESCE(SUM(total_tokens), 0), CAST(COALESCE(AVG(duration_ms), 0) AS INTEGER)
 FROM ` + detailTable + ` WHERE 1=1` + scope + `
 GROUP BY ` + column + ` ORDER BY COUNT(*) DESC LIMIT ` + strconv.Itoa(overviewTopLimit)
 	if useRollup {
 		scope, args = windowFilter("bucket_unix_ms", query.From, query.To, query.Namespace, query.ReleaseGroup)
 		sqlText = `
-SELECT ` + column + `, SUM(requests_total), SUM(requests_4xx) + SUM(requests_5xx),
+SELECT ` + column + `, SUM(requests_total), SUM(requests_total) - SUM(requests_success),
   SUM(total_tokens_sum),
   CASE WHEN SUM(requests_total) > 0 THEN SUM(duration_ms_sum) / SUM(requests_total) ELSE 0 END
 FROM ` + rollupTable + ` WHERE 1=1` + scope + `
@@ -454,7 +454,7 @@ func queryCallerKeyStats(
 	from := to.Add(-span)
 	scope, args := windowFilter("ts_unix_ms", from, to, query.Namespace, query.ReleaseGroup)
 	rows, err := db.QueryContext(ctx, prepare(`
-SELECT subject, COUNT(*), SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END),
+SELECT subject, COUNT(*), SUM(CASE WHEN status_code >= 400 OR failure_kind <> '' OR result NOT IN ('', 'completed') THEN 1 ELSE 0 END),
   COALESCE(SUM(total_tokens), 0), MAX(ts_unix_ms)
 FROM `+detailTable+` WHERE 1=1`+scope+`
 GROUP BY subject ORDER BY COUNT(*) DESC`, bind), args...)

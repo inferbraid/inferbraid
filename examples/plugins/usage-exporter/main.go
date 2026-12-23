@@ -34,16 +34,16 @@ const (
 	maxEventJSON = 1 << 14
 )
 
-// config is per-mount and immutable once ValidateConfig passes.
+// config is fixed per process and immutable once ValidateConfig passes.
 type config struct {
 	Sink     string `json:"sink"` // "stdout" or an absolute file path
 	MaxBatch int    `json:"maxBatch,omitempty"`
 }
 
 func parseConfig(raw []byte) (config, error) {
-	cfg := config{Sink: "stdout", MaxBatch: maxBatchSize}
+	cfg := config{MaxBatch: maxBatchSize}
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return cfg, nil
+		return config{Sink: "stdout", MaxBatch: maxBatchSize}, nil
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -53,14 +53,11 @@ func parseConfig(raw []byte) (config, error) {
 	if dec.More() {
 		return config{}, errors.New("trailing config value")
 	}
-	if cfg.Sink == "" {
-		cfg.Sink = "stdout"
-	}
 	if cfg.Sink != "stdout" && !filepath.IsAbs(cfg.Sink) {
 		return config{}, errors.New("sink must be stdout or an absolute file path")
 	}
 	if cfg.MaxBatch <= 0 || cfg.MaxBatch > maxBatchSize {
-		cfg.MaxBatch = maxBatchSize
+		return config{}, fmt.Errorf("maxBatch must be between 1 and %d", maxBatchSize)
 	}
 	return cfg, nil
 }
@@ -84,9 +81,17 @@ func (e *exporter) Describe(context.Context, *pluginv1.DescribeRequest) (*plugin
 	}, nil
 }
 
+// One process owns one sink and batch limit. ConsumeEvents has no per-mount
+// config in the v1 wire contract, so ValidateConfig requires an exact match
+// with the process configuration to avoid writing to the wrong destination.
 func (e *exporter) ValidateConfig(_ context.Context, req *pluginv1.ValidateConfigRequest) (*pluginv1.ValidateConfigResponse, error) {
-	if _, err := parseConfig(req.GetConfig()); err != nil {
-		return &pluginv1.ValidateConfigResponse{Reason: err.Error()}, nil
+	raw := bytes.TrimSpace(req.GetConfig())
+	if len(raw) == 0 || string(raw) == "{}" {
+		return &pluginv1.ValidateConfigResponse{Reason: "mount config required"}, nil
+	}
+	cfg, err := parseConfig(raw)
+	if err != nil || cfg.Sink != e.cfg.Sink || cfg.MaxBatch != e.cfg.MaxBatch {
+		return &pluginv1.ValidateConfigResponse{Reason: "mount config must match the plugin process configuration"}, nil
 	}
 	return &pluginv1.ValidateConfigResponse{Ok: true}, nil
 }
@@ -122,7 +127,11 @@ func redactPayload(raw []byte) map[string]any {
 
 func (e *exporter) ConsumeEvents(_ context.Context, req *pluginv1.EventBatch) (*pluginv1.EventAck, error) {
 	events := req.GetEvents()
-	if len(events) > maxBatchSize {
+	limit := e.cfg.MaxBatch
+	if limit <= 0 {
+		limit = maxBatchSize
+	}
+	if len(events) > limit {
 		return nil, status.Error(codes.InvalidArgument, "batch exceeds maximum size")
 	}
 	accepted := 0
@@ -174,9 +183,10 @@ func main() {
 	sock := flag.String("socket", "/tmp/inferbraid-usage-exporter.sock", "UDS listen path")
 	version := flag.String("version", "usage-exporter@v1", "immutable plugin version id")
 	sink := flag.String("sink", "stdout", "stdout or an absolute file path")
+	maxBatch := flag.Int("max-batch", maxBatchSize, "maximum events per batch (1..128)")
 	flag.Parse()
 
-	cfg, err := parseConfig([]byte(fmt.Sprintf(`{"sink":%q}`, *sink)))
+	cfg, err := parseConfig([]byte(fmt.Sprintf(`{"sink":%q,"maxBatch":%d}`, *sink, *maxBatch)))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "config: %v\n", err)
 		os.Exit(1)

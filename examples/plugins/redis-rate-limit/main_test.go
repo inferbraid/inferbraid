@@ -10,7 +10,7 @@ import (
 func testLimiter(maxRPM, maxConcurrent int) *limiter {
 	return &limiter{
 		cfg:   config{Namespace: "team-a", MaxRPM: maxRPM, MaxConcurrent: maxConcurrent, LeaseTTLMS: defaultTTL.Milliseconds()},
-		store: newMemoryBackend(), leases: map[string]string{},
+		store: newMemoryBackend(),
 	}
 }
 
@@ -30,6 +30,8 @@ func TestConfigValidation(t *testing.T) {
 		{name: "valid", raw: `{"namespace":"team-a","maxRpm":60,"maxConcurrent":1}`, valid: true},
 		{name: "missing limits", raw: `{"namespace":"team-a"}`},
 		{name: "unknown field", raw: `{"namespace":"team-a","maxRpm":1,"maxConcurrent":1,"bogus":2}`},
+		{name: "zero TTL", raw: `{"maxRpm":1,"maxConcurrent":1,"leaseTtlMs":0}`},
+		{name: "oversized TTL", raw: `{"maxRpm":1,"maxConcurrent":1,"leaseTtlMs":86400001}`},
 		{name: "empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,8 +76,9 @@ func TestConcurrentLimitAndReclaim(t *testing.T) {
 
 func TestRPMLimitAndIdempotency(t *testing.T) {
 	l := testLimiter(2, 10) // rpm = 2
-	if got, err := admit(l, "req-1", "bob"); err != nil || got.GetLease() == nil {
-		t.Fatalf("admit 1 = %v, %v", got, err)
+	first, err := admit(l, "req-1", "bob")
+	if err != nil || first.GetLease() == nil {
+		t.Fatalf("admit 1 = %v, %v", first, err)
 	}
 	if got, err := admit(l, "req-2", "bob"); err != nil || got.GetLease() == nil {
 		t.Fatalf("admit 2 = %v, %v", got, err)
@@ -93,11 +96,8 @@ func TestRPMLimitAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replay.GetLease() == nil || replay.GetLease().GetId() != "rrl-" {
-		// Just assert a lease is returned; id is time-based.
-		if replay.GetLease() == nil {
-			t.Fatalf("idempotent replay lost lease: %v", replay)
-		}
+	if replay.GetLease() == nil || replay.GetLease().GetId() != first.GetLease().GetId() {
+		t.Fatalf("idempotent replay changed lease identity: %v", replay)
 	}
 }
 
@@ -109,7 +109,7 @@ func TestNamespaceIsolation(t *testing.T) {
 	// Another namespace (different limiter config) has its own counters.
 	other := &limiter{
 		cfg:   config{Namespace: "team-b", MaxRPM: 100, MaxConcurrent: 1, LeaseTTLMS: defaultTTL.Milliseconds()},
-		store: newMemoryBackend(), leases: map[string]string{},
+		store: newMemoryBackend(),
 	}
 	got, err := other.RequestAdmit(context.Background(), &pluginv1.AdmitRequest{
 		IdempotencyKey: "req-1", Subject: &pluginv1.Subject{Id: "alice"}, Call: &pluginv1.CallContext{Mode: "live"},
@@ -151,5 +151,34 @@ func TestDescribe(t *testing.T) {
 		got.GetContractVersion() != contract || got.GetImplementationId() != implID ||
 		len(got.GetStages()) != 4 {
 		t.Fatalf("describe = %v", got)
+	}
+}
+
+func TestMountPolicyMustMatchProcess(t *testing.T) {
+	l := testLimiter(4, 4)
+	l.cfg.Namespace = "team-a"
+	l.cfg.LeaseTTLMS = 3000
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "exact match", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":3000}`, want: true},
+		{name: "default ttl match", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":4}`, want: false},
+		{name: "empty config", raw: ``},
+		{name: "empty object", raw: `{}`},
+		{name: "namespace mismatch", raw: `{"namespace":"other","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":3000}`},
+		{name: "process 4 mount 1", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":1,"leaseTtlMs":3000}`},
+		{name: "rpm mismatch", raw: `{"namespace":"team-a","maxRpm":1,"maxConcurrent":4,"leaseTtlMs":3000}`},
+		{name: "ttl mismatch", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":100}`},
+		{name: "redis in mount", raw: `{"redis":"127.0.0.1:6379","namespace":"team-a","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":3000}`},
+		{name: "unknown field", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":3000,"bogus":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := l.ValidateConfig(context.Background(), &pluginv1.ValidateConfigRequest{Config: []byte(tc.raw)})
+			if err != nil || got.GetOk() != tc.want {
+				t.Fatalf("ValidateConfig(%q) = %v, %v; want ok=%t", tc.raw, got, err, tc.want)
+			}
+		})
 	}
 }
