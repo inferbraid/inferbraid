@@ -35,6 +35,13 @@ lives in this plugin process.
   charged twice and its release cannot decrement another request's slot.
   Replays and renewals never shorten an active lease's expiry, and the owner
   key's TTL is synchronized with that expiry across instances.
+  The host supplies the compiled namespace as
+  `inferbraid-mount-namespace` gRPC metadata on ValidateConfig. Upgrade hosts
+  before deploying this plugin. Missing or conflicting metadata fails warmup.
+- **Availability** requires Redis EVAL access when Redis is configured.
+  A command uses a dedicated connection with a two-second upper bound.
+  A lost response is not replayed automatically. An unclaimed slot expires.
+  The memory mode is process-local, for small demos only.
 - **Read-only modes** (`shadow` / `explain`) do not consume quota.
 - **TPM** is intentionally not in v1: the admission view does not carry a
   reserved/estimated token contract, so charging by tokens is deferred until
@@ -46,10 +53,11 @@ lives in this plugin process.
 ## Migration
 
 This version replaces the old `<namespace>/<authDomain>/<subject>/rpm` and
-`.../concurrent` counters with three keys per subject window:
+`.../concurrent` counters with four key types per subject window:
 
 - `inferbraid:quota:{<sha256(namespace,authDomain,subject)>}:active` — ZSET of
   active lease IDs scored by expiry in Unix milliseconds;
+- `...:policy` binds the shared limits;
 - `...:rpm` — one-minute counter;
 - `...:<sha256(idempotencyKey)>` — owner key holding the active lease ID with
   `PX` synchronized to that lease's effective expiry (bare hex hash suffix, no
@@ -62,6 +70,8 @@ release leases in separate keyspaces). Redis must allow `TIME` inside `EVAL`.
 Upgrade (old -> new) and rollback (new -> old) are symmetric:
 
 1. Stop traffic for the release group and drain all in-flight requests.
+   Keep outgoing processes renewing and cleaning up until verified drain.
+   A disconnect does not prove drain.
 2. Wait until every old/new lease has expired (longer of the configured lease
    TTLs, default 90s) and the previous RPM window has elapsed (60s from the
    last admission; releases do not refund RPM). Confirm the old keyspace is
@@ -72,16 +82,21 @@ Deleting or flushing keys is **not** a substitute for draining: it drops
 active-lease records while requests are still in flight and can re-grant RPM
 quota, so both directions can double-admit or double-charge across the switch.
 
+The policy key binds RPM and concurrency until both the active set and RPM
+window expire. Conflicting limits fail closed. Earlier binaries ignore it,
+so keep identical limits and TTL throughout a same-format rolling upgrade.
+
 ## Build and test
 
 ```bash
 cd examples/plugins/redis-rate-limit
-go test -race ./...
+go test -race -count=1 -v ./...
 ```
 
-Tests cover both the memory backend and an isolated local `redis-server`
-(skipped when `redis-server` is not on `PATH`); a two-process test exercises
-two real plugin binaries over one Redis instance.
+When `redis-server` is on PATH the tests start disposable loopback instances
+without persistence. Two plugin processes exercise replay, cancellation and
+capacity over independent UDS connections. Additional tests cover contention,
+expiry, stale release and store failure. Missing Redis skips those tests.
 
 ## Run with the gateway
 
@@ -119,3 +134,17 @@ absolute socket path to both the plugin and the gateway catalog. Binding
 fails if the path already exists, including a stale socket. The plugin never
 unlinks the path, even on graceful shutdown. The launcher should retire its
 private directory only after all users have stopped. Never reuse a live path.
+
+## Two-gateway integration test
+
+Run `./test-gateways.sh` with Go and Docker on an amd64 or arm64 host.
+It builds the test and plugin binaries for Linux, then runs two combined
+gateway instances in the test process with separate plugin processes, one
+local Redis server and a mock model in a network-isolated container.
+The first SSE request holds the permit beyond the initial lease. The other
+gateway returns 429, then succeeds after cancellation. Redis outage returns
+503. Only the stream and the post-cancellation request reach the model.
+
+The fixture registers v1 and v2 separately. By default both use the current
+build. Set `IB_PREVIOUS_RRL` to the absolute path of a compatible previous
+Linux binary for the first gateway to exercise a real rolling upgrade.

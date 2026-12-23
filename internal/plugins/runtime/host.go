@@ -42,6 +42,7 @@ type BreakerLimits struct {
 
 // MountSpec fixes one plugin instance to one stage.
 type MountSpec struct {
+	Namespace        string
 	ID               string
 	PluginKey        string
 	VersionID        string
@@ -301,7 +302,14 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	if err := warmCtx.Err(); err != nil {
 		return fmt.Errorf("plugin runtime: warm mount %s: %w", spec.ID, err)
 	}
-	instance, err := factory.Create(warmCtx, spec.Config)
+	var instance plugin.Instance
+	if scoped, ok := factory.(interface {
+		CreateInNamespace(context.Context, []byte, string) (plugin.Instance, error)
+	}); ok {
+		instance, err = scoped.CreateInNamespace(warmCtx, spec.Config, spec.Namespace)
+	} else {
+		instance, err = factory.Create(warmCtx, spec.Config)
+	}
 	if err != nil {
 		return fmt.Errorf("plugin runtime: warm mount %s: %w", spec.ID, err)
 	}

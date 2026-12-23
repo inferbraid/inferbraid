@@ -31,3 +31,9 @@
 确认不明不会触发推理重放。进程级计数器不含调用方、请求或正文标签，无法证明计费完整性或定位单个挂载。
 
 执行 `go test ./internal/dataplane/httpserver ./internal/plugins/builtin/observer/prometheus -run TestObserver` 和 `cd dashboard && npm test -- TelemetryPages.test.tsx`。这些测试注入模拟故障并使用控制台测试数据，不作为生产部署、Operator、Gateway API 或 EPP 验收。
+
+## 分布式配额实验
+
+在 macOS 上用本地 Redis 8.4.0 运行了 [Redis 插件测试](../examples/plugins/redis-rate-limit/lease_process_test.go)。两个独立插件进程通过 gRPC Unix socket 共享一个名额。TCP 代理在 Redis 执行成功后丢弃应答，显式重放恢复同一租约。取消会回收名额，不退回 RPM。另验证了 16 个并发请求仅一个成功、续租跨过原截止时间、到期回收、旧租约迟到释放和存储停机。安装 Redis 后在示例模块执行 `go test -race -count=1 -v ./...`。
+
+每个命名空间使用独立进程策略。新的原子操作与旧演示使用不同键格式，不共享计数。切换前须排空旧版本，等待配额窗口和租约到期。[Linux 集成测试](../examples/plugins/redis-rate-limit/test-gateways.sh)也已通过。一个测试进程启动两个合并模式网关实例，连接两个独立插件进程和 Redis。长流超过初始 2.6 秒租期后另一网关仍返回 429，取消后恢复 200，Redis 停机时返回 503。模拟上游仅收到两次请求。未验证跨主机网关、Redis 故障切换或生产流量。

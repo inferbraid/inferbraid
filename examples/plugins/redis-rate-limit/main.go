@@ -23,6 +23,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
@@ -102,10 +103,13 @@ func (l *limiter) Describe(context.Context, *pluginv1.DescribeRequest) (*pluginv
 	}, nil
 }
 
-// One process owns one policy. Admission RPCs do not carry the mount config,
-// so ValidateConfig requires an exact match with the process configuration;
-// otherwise a mount could silently apply a different quota than it validated.
-func (l *limiter) ValidateConfig(_ context.Context, req *pluginv1.ValidateConfigRequest) (*pluginv1.ValidateConfigResponse, error) {
+func (l *limiter) ValidateConfig(ctx context.Context, req *pluginv1.ValidateConfigRequest) (*pluginv1.ValidateConfigResponse, error) {
+	// The v1 AdmitRequest has no mount configuration. A declared policy must
+	// match the process settings rather than silently applying a different quota.
+	values := metadata.ValueFromIncomingContext(ctx, "inferbraid-mount-namespace")
+	if len(values) != 1 || values[0] != l.cfg.Namespace {
+		return &pluginv1.ValidateConfigResponse{Reason: "host namespace mismatch"}, nil
+	}
 	raw := bytes.TrimSpace(req.GetConfig())
 	if len(raw) == 0 || string(raw) == "{}" {
 		return &pluginv1.ValidateConfigResponse{Reason: "mount config required"}, nil
