@@ -53,3 +53,12 @@ func TestParseAnthropicMessagesUsagePreservesZeroAndNull(t *testing.T) {
 		t.Fatalf("streamed = %#v, seen = %v", streamed, seen)
 	}
 }
+
+func TestNegativeUsageNeverReachesObservers(t *testing.T) {
+	for _, parse := range []func([]byte, bool) (meta.Usage, bool){meta.ParseOpenAIChatUsage, meta.ParseAnthropicMessagesUsage, meta.ParseOpenAIResponsesUsage} {
+		u, ok := parse([]byte(`{"usage":{"prompt_tokens":0,"input_tokens":0,"output_tokens":-1,"completion_tokens":-1,"total_tokens":-1}}`), false)
+		if !ok || u.Availability != meta.UsagePartial || u.InputTokens == nil || *u.InputTokens != 0 || u.OutputTokens != nil || u.TotalTokens != nil {
+			t.Fatalf("usage=%+v", u)
+		}
+	}
+}
