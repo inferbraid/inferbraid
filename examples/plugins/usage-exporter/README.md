@@ -30,8 +30,9 @@ go test ./...
 
 ```bash
 # Terminal 1: the plugin process
-go build -o /tmp/usage-exporter .
-/tmp/usage-exporter --socket /tmp/usage-exporter.sock --sink /tmp/usage.jsonl --max-batch 128
+runtime="$(mktemp -d /tmp/ib-plugin.XXXXXX)"
+go build -o "${runtime}/usage-exporter" .
+"${runtime}/usage-exporter" --socket "${runtime}/plugin.sock" --sink "${runtime}/usage.jsonl" --max-batch 128
 
 # Terminal 2: register the trusted version via --plugin-catalog-file,
 # declare an observer@grpc PluginVersion, and mount it on an Entry's
@@ -39,12 +40,12 @@ go build -o /tmp/usage-exporter .
 # The host dials the Unix socket with SO_PEERCRED verification (Linux).
 ```
 
-The catalog entry looks like:
+Replace `/path/to/private/runtime` with the actual value of `$runtime` in the catalog and mount configuration:
 
 ```json
 [
   {"name":"usage-exporter","version":"v1","implementationId":"example/usage-exporter/1",
-   "category":"observer","stages":["ConsumeEvents"],"socket":"/tmp/usage-exporter.sock"}
+   "category":"observer","stages":["ConsumeEvents"],"socket":"/path/to/private/runtime/plugin.sock"}
 ]
 ```
 
@@ -53,9 +54,15 @@ configuration on the wire, so `ValidateConfig` requires a non-empty mount
 config matching the process flags exactly (otherwise it rejects the mount):
 
 ```json
-{"sink":"/tmp/usage.jsonl","maxBatch":128}
+{"sink":"/path/to/private/runtime/usage.jsonl","maxBatch":128}
 ```
 
 `sink` is `stdout` or an absolute file path; `maxBatch` is 1..128 and bounds
 each `ConsumeEvents` batch. Pricing and billing are left to downstream
 consumers of the exported records.
+
+Use a fresh, owner-only runtime directory for each process. Supply its
+absolute socket path to both the plugin and the gateway catalog. Binding
+fails if the path already exists, including a stale socket. The plugin never
+unlinks the path, even on graceful shutdown. The launcher should retire its
+private directory only after all users have stopped. Never reuse a live path.

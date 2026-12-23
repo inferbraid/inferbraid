@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 
@@ -179,8 +178,31 @@ func openSink(cfg config) (io.Writer, *os.File, error) {
 	return f, f, nil
 }
 
+// Bind exclusively. Even a successful bind does not give us ownership of
+// the pathname at shutdown: another process may have replaced it meanwhile.
+// The launcher owns the private runtime directory and its cleanup.
+func listenPrivate(path string) (*net.UnixListener, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errors.New("socket requires a clean absolute path")
+	}
+	dir, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("inspect socket directory: %w", err)
+	}
+	stat, ok := dir.Sys().(*syscall.Stat_t)
+	if !dir.IsDir() || dir.Mode().Perm()&0o077 != 0 || !ok || int(stat.Uid) != os.Geteuid() {
+		return nil, errors.New("socket directory must be private and owned by this user")
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, fmt.Errorf("bind socket: %w", err)
+	}
+	ln.SetUnlinkOnClose(false)
+	return ln, nil
+}
+
 func main() {
-	sock := flag.String("socket", "/tmp/inferbraid-usage-exporter.sock", "UDS listen path")
+	sock := flag.String("socket", "", "absolute UDS path in a private directory (required)")
 	version := flag.String("version", "usage-exporter@v1", "immutable plugin version id")
 	sink := flag.String("sink", "stdout", "stdout or an absolute file path")
 	maxBatch := flag.Int("max-batch", maxBatchSize, "maximum events per batch (1..128)")
@@ -199,30 +221,25 @@ func main() {
 	if file != nil {
 		defer file.Close()
 	}
-	if err := os.Remove(*sock); err != nil && !os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "remove socket: %v\n", err)
-		os.Exit(1)
-	}
 	srv := grpc.NewServer()
 	impl := &exporter{cfg: cfg, out: writer}
 	pluginv1.RegisterPluginInfoServer(srv, impl)
 	pluginv1.RegisterObserverServer(srv, impl)
-	ln, err := net.Listen("unix", *sock)
+	ln, err := listenPrivate(*sock)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "listen: %v\n", err)
 		os.Exit(1)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		}
 	}()
-	fmt.Printf("usage-exporter listening on unix://%s version=%s sink=%s\n", *sock, *version, cfg.Sink)
+	fmt.Fprintf(os.Stderr, "usage-exporter listening on unix://%s version=%s sink=%s\n", *sock, *version, cfg.Sink)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	<-ctx.Done()
 	srv.GracefulStop()
 	_ = ln.Close()
-	_ = os.Remove(strings.TrimPrefix(*sock, "unix://"))
 }

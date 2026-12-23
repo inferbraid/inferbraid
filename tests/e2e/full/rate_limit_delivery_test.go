@@ -24,6 +24,9 @@ func TestRateLimitDelivery(t *testing.T) {
 		t.Skip("run the redis-rate-limit delivery demo with its built plugin")
 	}
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	socket := filepath.Join(dir, "admit.sock")
 	plugins := make([]map[string]any, 0, 2)
 	for i, limit := range []string{"1", "4"} {
