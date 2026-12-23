@@ -38,6 +38,8 @@ func TestGatewayObserverSaturationDoesNotDelayInference(t *testing.T) {
 		<-unblock // Deliberately ignore cancellation; no extra worker should start.
 	})
 	server := readinessServer(t, readinessOptions{upstream: upstream.URL, observer: observer})
+	var fast atomic.Int64
+	server.HostObservers = []plugin.Observer{observerFunc(func(context.Context, plugin.Event) { fast.Add(1) })}
 	t.Cleanup(func() {
 		release()
 		waitForObserverDeliveries(t, server)
@@ -67,21 +69,24 @@ func TestGatewayObserverSaturationDoesNotDelayInference(t *testing.T) {
 
 	release()
 	waitForObserverDeliveries(t, server)
-	if got := observerCalls.Load(); got != 64 {
-		t.Fatalf("observer calls = %d, want 64 of %d deliveries", got, requests*2)
+	if fast.Load() != requests {
+		t.Fatalf("fast observer received %d", fast.Load())
 	}
-	if got := server.DroppedObserverDeliveries(); got != requests*2-64 {
-		t.Errorf("host drops = %d, want %d", got, requests*2-64)
+	if got := observerCalls.Load(); got != 32 {
+		t.Fatalf("observer calls = %d, want 32 of %d deliveries", got, requests*2)
+	}
+	if got := server.DroppedObserverDeliveries(); got != requests*2-32 {
+		t.Errorf("host drops = %d, want %d", got, requests*2-32)
 	}
 	rec := httptest.NewRecorder()
 	server.Handler().ServeHTTP(rec, chatRequest())
 	waitForObserverDeliveries(t, server)
-	if rec.Code != http.StatusOK || observerCalls.Load() != 66 || upstreamCalls.Load() != requests+1 {
+	if rec.Code != http.StatusOK || observerCalls.Load() != 34 || upstreamCalls.Load() != requests+1 {
 		t.Fatalf("delivery did not recover: status = %d, observer calls = %d, upstream calls = %d",
 			rec.Code, observerCalls.Load(), upstreamCalls.Load())
 	}
-	if got := server.DroppedObserverDeliveries(); got != requests*2-64 {
-		t.Errorf("host drops after recovery = %d, want %d", got, requests*2-64)
+	if got := server.DroppedObserverDeliveries(); got != requests*2-32 {
+		t.Errorf("host drops after recovery = %d, want %d", got, requests*2-32)
 	}
 }
 

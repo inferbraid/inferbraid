@@ -777,7 +777,7 @@ func (r *Ref) invoke(
 	newUse := !leaseLifecycleStage(stage)
 	if newUse || r.mount.spec.Revoked {
 		if err := r.checkUse(ctx); err != nil {
-			return r.callFailure(err)
+			return r.callFailure(stage, err)
 		}
 	}
 	call.MountID = r.mount.spec.ID
@@ -816,21 +816,19 @@ func (r *Ref) invoke(
 		}
 		return value, err
 	})
-	// The asynchronous observer boundary records actual failures itself.
-	// A skipped error must not become a successful plugin-reported drop.
-	if stage == plugin.StageConsumeEvents && err != nil && r.mount.spec.Fallback == FallbackSkip {
-		r.mount.degraded.Add(1)
-		return nil, err
-	}
 	if err == nil || !newUse {
 		return value, err
 	}
-	return r.callFailure(err)
+	return r.callFailure(stage, err)
 }
 
-func (r *Ref) callFailure(err error) (any, error) {
+func (r *Ref) callFailure(stage string, err error) (any, error) {
 	if r.mount.spec.Fallback == FallbackSkip {
 		r.mount.degraded.Add(1)
+		// Only the observer can report dropped events via a successful ACK.
+		if stage == plugin.StageConsumeEvents {
+			return nil, err
+		}
 		return nil, nil
 	}
 	return nil, err

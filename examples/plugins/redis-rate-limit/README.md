@@ -10,7 +10,7 @@ lives in this plugin process.
 
 - **Scope** uses a digest of the namespace, authentication domain and trusted
   subject. The v1 AdmitRequest has no namespace field. Deploy one instance
-  per namespace and policy. Omit the mount config or match the process limits
+  per namespace and policy. The mount config must match the process limits
   and namespace exactly. Configure the Redis address only on the process.
 - **RPM** counts successful new admissions in a fixed one-minute window
   beginning at the first admission. Rejection, renewal and active replay do
@@ -35,6 +35,15 @@ lives in this plugin process.
 - Rejection returns `NoCapacity`, which the gateway maps to HTTP 429 with zero
   upstream calls. A required plugin that is missing or fails preparation is
   fail-closed (503).
+
+## Migration
+
+This version replaces the old `*/rpm` and `*/concurrent` Redis counters with
+`inferbraid:quota:{<sha256(namespace, authDomain, subject)>}:{active,rpm,owner:*}`.
+For upgrade and rollback, stop new admissions, keep outgoing processes
+renewing and cleaning up until verified drain, then wait for all residual leases
+and the last RPM window to expire before switching and reopening admission.
+A disconnect does not prove drain. Never flush counters or mix formats.
 
 ## Build and test
 

@@ -110,7 +110,9 @@ func mapRPCError(err error) error {
 	switch st.Code() {
 	case codes.OK:
 		return nil
-	case codes.DeadlineExceeded, codes.Canceled:
+	case codes.Canceled:
+		return plugin.WrapError(plugin.KindUnavailable, "plugin_canceled", st.Message(), fmt.Errorf("%w: %w", context.Canceled, err))
+	case codes.DeadlineExceeded:
 		return plugin.WrapError(plugin.KindTimeout, "plugin_timeout", st.Message(), err)
 	case codes.Unavailable, codes.ResourceExhausted:
 		return plugin.WrapError(plugin.KindUnavailable, "plugin_unavailable", st.Message(), err)

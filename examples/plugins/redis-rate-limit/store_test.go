@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"net"
-	"os/exec"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,48 +13,8 @@ import (
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
 )
 
-func isolatedRedis(t *testing.T) (redisBackend, func()) {
-	t.Helper()
-	path, err := exec.LookPath("redis-server")
-	if err != nil {
-		t.Skip("redis-server not installed")
-	}
-	var lc net.ListenConfig
-	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), path, "--bind", "127.0.0.1", "--port", port, "--dir", t.TempDir(), "--save", "", "--appendonly", "no")
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	stop := sync.OnceFunc(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	t.Cleanup(stop)
-	deadline := time.Now().Add(4 * time.Second)
-	for {
-		conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return redisBackend{addr}, stop
-}
-
 func TestSharedRedisLease(t *testing.T) {
-	store, stop := isolatedRedis(t)
+	store, stop := startIsolatedRedis(t)
 	a, b := testLimiter(2, 1), testLimiter(2, 1)
 	a.store, b.store = store, store
 	a.cfg.LeaseTTLMS = 700
@@ -101,7 +59,7 @@ func TestSharedRedisLease(t *testing.T) {
 }
 
 func TestRedisContentionAndExpiry(t *testing.T) {
-	store, _ := isolatedRedis(t)
+	store, _ := startIsolatedRedis(t)
 	a, b := testLimiter(100, 1), testLimiter(100, 1)
 	a.store, b.store = store, store
 	var winners atomic.Int32

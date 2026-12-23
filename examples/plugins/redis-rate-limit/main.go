@@ -105,7 +105,7 @@ func (l *limiter) ValidateConfig(_ context.Context, req *pluginv1.ValidateConfig
 	// The v1 AdmitRequest has no mount configuration. A declared policy must
 	// match the process settings rather than silently applying a different quota.
 	raw := bytes.TrimSpace(req.GetConfig())
-	if len(raw) > 0 && string(raw) != "{}" {
+	{
 		cfg, err := parseConfig(raw)
 		if err != nil || cfg.Redis != "" || cfg.Namespace != l.cfg.Namespace || cfg.MaxRPM != l.cfg.MaxRPM || cfg.MaxConcurrent != l.cfg.MaxConcurrent || cfg.LeaseTTLMS != l.cfg.LeaseTTLMS {
 			return &pluginv1.ValidateConfigResponse{Reason: "policy must match the plugin process configuration"}, nil
@@ -139,7 +139,10 @@ func (l *limiter) apply(ctx context.Context, action string, lease *pluginv1.Leas
 	if lease.GetId() == "" || lease.GetIdempotencyKey() == "" || lease.GetResourceId() == "" {
 		return "", status.Error(codes.InvalidArgument, "missing lease identity")
 	}
-	op := operation{action: action, resource: lease.GetResourceId(), id: lease.GetId(), key: fmt.Sprintf("%x", sha256.Sum256([]byte(lease.GetIdempotencyKey()))), cfg: l.cfg}
+	op := operation{
+		action: action, resource: lease.GetResourceId(), id: lease.GetId(),
+		key: fmt.Sprintf("%x", sha256.Sum256([]byte(lease.GetIdempotencyKey()))), cfg: l.cfg,
+	}
 	expires := time.Now().UnixMilli() + op.cfg.LeaseTTLMS
 	id, err := l.store.apply(ctx, op)
 	if err != nil {
@@ -160,18 +163,19 @@ func (l *limiter) ReleaseLease(ctx context.Context, in *pluginv1.LeaseRequest) (
 	}
 	return &pluginv1.LeaseResponse{Lease: in.GetLease()}, nil
 }
+
 func (l *limiter) OnFinish(ctx context.Context, in *pluginv1.FinishRequest) (*pluginv1.FinishResponse, error) {
 	if _, err := l.apply(ctx, "release", in.GetLease()); err != nil {
 		return nil, err
 	}
 	return &pluginv1.FinishResponse{}, nil
 }
+
 func (l *limiter) RenewLease(ctx context.Context, in *pluginv1.LeaseRequest) (*pluginv1.LeaseResponse, error) {
-	lease := in.GetLease()
-	if _, err := l.apply(ctx, "renew", lease); err != nil {
+	if _, err := l.apply(ctx, "renew", in.GetLease()); err != nil {
 		return nil, err
 	}
-	return &pluginv1.LeaseResponse{Lease: lease}, nil
+	return &pluginv1.LeaseResponse{Lease: in.GetLease()}, nil
 }
 
 func main() {

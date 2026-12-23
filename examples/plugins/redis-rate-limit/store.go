@@ -17,18 +17,25 @@ type operation struct {
 	action, resource, id, key string
 	cfg                       config
 }
+
+// backend atomically coordinates admission, renewal and release for one
+// (resource, idempotency key) pair. It returns the active lease ID, or one of
+// "expired", "released", "rpm_exceeded", "concurrent_exceeded".
 type backend interface {
 	apply(context.Context, operation) (string, error)
 }
+
 type activeLease struct {
 	id      string
 	expires int64
 }
+
 type window struct {
 	start  int64
 	rpm    int
 	active map[string]activeLease
 }
+
 type memoryBackend struct {
 	mu      sync.Mutex
 	windows map[string]*window

@@ -14,13 +14,15 @@ import (
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
 )
 
-// TestPluginProcessesShareQuota runs two real example binaries with independent
-// sockets. Discarding the first response simulates a caller with an unknown ack.
-func TestPluginProcessesShareQuota(t *testing.T) {
+// TestPluginProcessesShareQuotaLeaseFix runs two real example binaries with independent
+// sockets against one isolated Redis. Discarding the first response simulates
+// a caller with an unknown ack, and renewal/release must be visible across
+// processes.
+func TestPluginProcessesShareQuotaLeaseFix(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires local Redis and Go build")
 	}
-	redis, _ := isolatedRedis(t)
+	redis, _ := startIsolatedRedis(t)
 	dir, err := os.MkdirTemp("/tmp", "ib-rrl-")
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +35,7 @@ func TestPluginProcessesShareQuota(t *testing.T) {
 	start := func(name string) pluginv1.L1Client {
 		t.Helper()
 		sock := filepath.Join(dir, name+".sock")
-		cmd := exec.CommandContext(t.Context(), binary, "--socket", sock, "--redis", redis.addr, "--max-rpm", "2", "--max-concurrent", "1")
+		cmd := exec.CommandContext(t.Context(), binary, "--socket", sock, "--redis", redis.addr, "--max-rpm", "3", "--max-concurrent", "1")
 		cmd.Stderr = os.Stderr
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -51,7 +53,10 @@ func TestPluginProcessesShareQuota(t *testing.T) {
 	defer cancel()
 	request := func(client pluginv1.L1Client, key string) *pluginv1.AdmitResponse {
 		t.Helper()
-		got, err := client.RequestAdmit(ctx, &pluginv1.AdmitRequest{IdempotencyKey: key, Subject: &pluginv1.Subject{Id: "alice", AuthDomain: "issuer"}, Call: &pluginv1.CallContext{Mode: "live"}}, grpc.WaitForReady(true))
+		got, err := client.RequestAdmit(ctx, &pluginv1.AdmitRequest{
+			IdempotencyKey: key, Subject: &pluginv1.Subject{Id: "alice", AuthDomain: "issuer"},
+			Call: &pluginv1.CallContext{Mode: "live"},
+		}, grpc.WaitForReady(true))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,13 +70,30 @@ func TestPluginProcessesShareQuota(t *testing.T) {
 	if got := request(b, "two"); got.GetRejectCode() != "concurrent_exceeded" {
 		t.Fatal(got)
 	}
+	if _, err := b.RenewLease(ctx, &pluginv1.LeaseRequest{Lease: replay.GetLease()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ReleaseLease(ctx, &pluginv1.LeaseRequest{Lease: original.GetLease()}); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate release from the other process must not decrement the next lease.
 	if _, err := b.OnFinish(ctx, &pluginv1.FinishRequest{Lease: replay.GetLease(), Reason: "canceled"}); err != nil {
 		t.Fatal(err)
 	}
-	if request(a, "two").GetLease() == nil {
+	second := request(a, "two")
+	if second.GetLease() == nil {
 		t.Fatal("release not visible across processes")
 	}
-	if got := request(b, "three"); got.GetRejectCode() != "rpm_exceeded" {
-		t.Fatal(got)
+	if got := request(b, "three"); got.GetRejectCode() != "concurrent_exceeded" {
+		t.Fatalf("duplicate release stole the next slot: %v", got)
+	}
+	if _, err := b.OnFinish(ctx, &pluginv1.FinishRequest{Lease: second.GetLease(), Reason: "canceled"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := request(b, "three"); got.GetLease() == nil {
+		t.Fatal("second release not visible across processes")
+	}
+	if got := request(a, "four"); got.GetRejectCode() != "rpm_exceeded" {
+		t.Fatalf("RPM quota not enforced across processes: %v", got)
 	}
 }

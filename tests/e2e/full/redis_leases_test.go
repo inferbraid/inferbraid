@@ -54,7 +54,7 @@ func quotaGateway(t *testing.T, client *http.Client, addr, upstream string) *ful
 	ns := p.admin + "/admin/v1/namespaces/default"
 	rev := putDeclaration(t, client, ns+"/plugins/rrl/versions/v1", "", adminv1.PluginVersionSpec{Category: "l1", Carrier: "grpc", ImplementationID: "example/rrl/v1", Stages: []string{"RequestAdmit"}})
 	set.route = putDeclaration(t, client, ns+"/entries/chat/routes/mock-gpt", set.route, adminv1.ModelRouteSpec{
-		Model: "mock-gpt", OperationID: "openai.chat", Targets: []adminv1.RouteTarget{{Pool: "pool-a", Weight: 100}}, RequestAdmitPipeline: []adminv1.PluginMount{{Active: "rrl@v1"}},
+		Model: "mock-gpt", OperationID: "openai.chat", Targets: []adminv1.RouteTarget{{Pool: "pool-a", Weight: 100}}, RequestAdmitPipeline: []adminv1.PluginMount{{Active: "rrl@v1", Config: json.RawMessage(`{"namespace":"default","maxRpm":10,"maxConcurrent":1,"leaseTtlMs":2600}`)}},
 	})
 	result := adminRequest(t, client, http.MethodPost, p.admin+"/admin/v1/releases", "", adminv1.ReleaseRequest{RequestID: "redis", ReleaseGroup: fullGroup, Selections: append(selections(set), adminv1.ResourceSelection{Kind: "PluginVersion", Namespace: "default", Name: "rrl@v1", Revision: rev})})
 	defer result.Body.Close()

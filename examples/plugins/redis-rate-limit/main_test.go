@@ -95,8 +95,8 @@ func TestRPMLimitAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replay.GetLease().GetId() != first.GetLease().GetId() {
-		t.Fatal("replay changed lease identity")
+	if replay.GetLease() == nil || replay.GetLease().GetId() != first.GetLease().GetId() {
+		t.Fatalf("idempotent replay changed lease identity: %v", replay)
 	}
 }
 
