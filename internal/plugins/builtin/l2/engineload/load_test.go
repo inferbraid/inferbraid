@@ -39,7 +39,7 @@ func TestEngineScoreIsolation(t *testing.T) {
 					t.Fatalf("scores %+v err %v", result, err)
 				}
 			}
-			sample := plugin.Signal{EndpointID: "a", Generation: "1", Name: test.name, Value: test.sample, SampledAt: c.now, ExpiresAt: c.now.Add(time.Second), Source: "engine"}
+			sample := plugin.Signal{EndpointID: "a", Generation: "1", Name: test.name, Value: test.sample, SampledAt: c.now, ExpiresAt: c.now.Add(time.Second), Source: common.SourceVLLMProm}
 			store.Upsert([]plugin.Signal{sample}, false)
 			score(store, 0)
 			sample.EndpointID = "b"

@@ -148,3 +148,31 @@ func TestUnavailableScrapeDoesNotFailBatch(t *testing.T) {
 		t.Fatalf("expected health-only signals, got %#v", batch.Signals)
 	}
 }
+
+type stalledFetcher struct{}
+
+func (stalledFetcher) Fetch(ctx context.Context, url string) ([]byte, error) {
+	if url == "slow/metrics" {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return []byte("vllm:num_requests_waiting 3"), nil
+}
+func TestSlowFirstEndpoint(t *testing.T) {
+	inst, err := (vllm.Factory{Fetch: stalledFetcher{}}).Create(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	in := plugin.CollectSignalsInput{Endpoints: []plugin.Candidate{{ID: "slow", Attrs: map[string]string{common.AttrMetricsURL: "slow"}}, {ID: "fast", Attrs: map[string]string{common.AttrMetricsURL: "fast"}}}}
+	collector := inst.(plugin.MetricsCollector)
+	batch, err := collector.CollectSignals(ctx, in)
+	if err != nil || len(batch.Signals) == 0 || batch.Signals[0].EndpointID != "fast" || batch.Signals[0].Value != 3 {
+		t.Fatalf("batch %+v err %v", batch, err)
+	}
+	cancel()
+	if _, err := collector.CollectSignals(ctx, in); err == nil {
+		t.Fatal("ignored cancellation")
+	}
+}

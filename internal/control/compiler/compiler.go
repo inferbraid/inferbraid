@@ -643,6 +643,9 @@ func (s *compileState) compilePools() {
 		}
 		for i, mount := range pool.Spec.MetricsCollectors {
 			if mount.Active == "vllm@builtin" || mount.Active == "sglang@builtin" {
+				if len(pool.Spec.StaticEndpoints) > backendpool.MaxEngineEndpoints {
+					s.addIssue(IssueUnpublishableCapability, resource, "spec.metricsCollectors", fmt.Sprintf("engine collection supports at most %d static endpoints", backendpool.MaxEngineEndpoints))
+				}
 				var config map[string]json.RawMessage
 				if pool.Spec.Kind != "self_hosted" || len(pool.Spec.StaticEndpoints) == 0 || (len(mount.Config) > 0 && (json.Unmarshal(mount.Config, &config) != nil || len(config) > 0)) {
 					s.addIssue(IssueUnpublishableCapability, resource, "spec.metricsCollectors", "engine collection requires static self-hosted endpoints and default settings")

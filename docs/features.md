@@ -26,6 +26,8 @@ means some pieces exist but aren't supported in the Core release path.
 | Interactive debugging | Implemented | Inspect redacted request logs and routing/usage details in a drawer, try streaming or non-streaming requests from the Playground, and copy model-specific connection snippets from Models Hub. |
 | Deployment | Implemented | Start from a Linux binary or OCI image with SQLite, or run separate control and data planes with PostgreSQL and mTLS. See the [quickstart](quickstart.md). |
 
+Engine collection supports up to 512 static endpoints per pool in one page, with eight workers, a 1 s endpoint timeout and a 4 s I/O budget. A successful scrape withdraws missing or duplicate normalized series (including aliases) immediately. Scrape failures retain samples only until their original expiry.
+
 ## Roadmap
 
 The [iteration plan](iterations.md) lists dependencies and acceptance cases. The table above defines current support.

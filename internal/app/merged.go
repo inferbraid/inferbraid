@@ -938,8 +938,16 @@ func newPlanSignalSchedulers(
 		if !found {
 			return nil, fmt.Errorf("signal collector mount %q references unknown pool %q", stage.MountID, poolID)
 		}
+		limit := 0
+		if stage.PluginName == "vllm" || stage.PluginName == "sglang" {
+			limit = backendpool.MaxEngineEndpoints
+			if len(endpoints) > limit {
+				return nil, fmt.Errorf("engine collector exceeds %d endpoints", limit)
+			}
+		}
 		endpointSnapshot := append([]plugin.Candidate(nil), endpoints...)
 		scheduler, err := dpsignals.NewScheduler(stores[stage.Scope], collector, dpsignals.SchedulerConfig{
+			Limit:   limit,
 			MountID: stage.MountID,
 			PoolID:  poolID,
 			Endpoints: func() []plugin.Candidate {
