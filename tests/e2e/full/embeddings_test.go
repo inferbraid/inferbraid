@@ -18,6 +18,10 @@ func protocolRequest(t *testing.T, client *http.Client, url, body string) *http.
 		t.Fatal(err)
 	}
 	req.Host = fullHost
+	if req.URL.Path == "/v1/messages" {
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+		req.Header.Set("X-Api-Key", "fake-caller")
+	}
 	req.Header.Set("Authorization", "Bearer "+fullAPIKey)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)

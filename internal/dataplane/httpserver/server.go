@@ -13,8 +13,11 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/nativejson"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/dataplane/attempt"
@@ -24,6 +27,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/dataplane/revocations"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaiembeddings"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/upstream/plans"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
@@ -439,7 +443,22 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	trace.routeKey = route.RouteKey
 	trace.operationID = operationID
 
+	var newStream func() *nativejson.Stream
 	var transformJSON func([]byte) ([]byte, error)
+	if operationID == "anthropic.messages" {
+		required, validationErr := anthropicmessages.NativeCapabilities(body, r.Header)
+		if validationErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_messages"})
+			emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
+			return
+		}
+		route.RequiredCapabilities = append(append([]string(nil), route.RequiredCapabilities...), required...)
+		if slices.Contains(required, "streaming") {
+			newStream = anthropicmessages.NewStream
+		} else {
+			transformJSON = anthropicmessages.ValidateResponse
+		}
+	}
 	if operationID == "openai.embeddings" {
 		count, validationErr := openaiembeddings.BatchSize(body)
 		if validationErr != nil {
@@ -609,6 +628,16 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			attemptCtx, releaseAttempt = tracker.TrackUse(leaseCtx, check)
 		}
 		outbound := r.Clone(attemptCtx)
+		if operationID != "anthropic.messages" {
+			outbound.Header.Del("Anthropic-Version")
+		}
+		var validation *nativejson.Stream
+		var validateFrame func(string) error
+		if newStream != nil {
+			validation = newStream()
+			validation.Usage.Availability = meta.UsageMissing
+			validateFrame = validation.Frame
+		}
 		outbound.Body = io.NopCloser(bytes.NewReader(decisionBody))
 		outbound.ContentLength = int64(len(decisionBody))
 		outbound.GetBody = nil
@@ -633,6 +662,9 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				usage, _ = meta.ParseOpenAIResponsesUsage(usagePayload, usageStream)
 			case "anthropic.messages":
 				usage, _ = meta.ParseAnthropicMessagesUsage(usagePayload, usageStream)
+			}
+			if validation != nil && usageStream {
+				usage = validation.Usage
 			}
 			trace.captureUsage(usage)
 			emitUsage(emit, requestID, attemptID, entry, route, decision.Pool.ID, resultLabel, usage)
@@ -684,7 +716,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				Credential: credential, FirstContentTimeout: s.FirstContentTimeout,
 				CallerAuthFields: authResult.CredentialHeaders, HostRequestID: requestID,
 				StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
-				TotalTimeout: s.RequestTimeout, UsageSink: usageSink, TransformJSON: transformJSON,
+				TotalTimeout: s.RequestTimeout, UsageSink: usageSink, TransformJSON: transformJSON, ValidateFrame: validateFrame,
 			})
 		}
 		revoked := errors.Is(context.Cause(attemptCtx), revocations.ErrRevoked)
@@ -735,6 +767,9 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				emit(attemptEvent(streamAborted, requestID, attemptID, entry, route, decision.Pool.ID))
 			}
 			emitCapturedUsage()
+			if validation != nil && proxyResult.StreamAborted {
+				panic(http.ErrAbortHandler)
+			}
 			return
 		}
 		kind := classifyFailure(proxyResult, proxyErr)

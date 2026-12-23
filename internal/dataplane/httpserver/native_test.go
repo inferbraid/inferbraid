@@ -2,6 +2,7 @@ package httpserver_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,11 +32,30 @@ func (c nativeCase) run(t *testing.T, payload string, stream bool, status int) m
 	defer up.Close()
 	obs := &recordingObserver{events: make(chan plugin.Event, 32)}
 	s := readinessServer(t, readinessOptions{operation: c.operation, upstream: up.URL, observer: obs, caps: map[string]string{"streaming": "true"}})
+	// Exercise full streams under race instrumentation using the normal transport budget.
+	if len(payload) > 4<<20 {
+		s.RequestTimeout = 30 * time.Second
+	}
 	req := httptest.NewRequestWithContext(t.Context(), "POST", "http://chat.example.test/gateway"+c.path, strings.NewReader(c.body))
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != status || calls.Load() != 1 {
+	aborted := false
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				if err, ok := p.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+					panic(p)
+				}
+				aborted = true
+			}
+		}()
+		s.Handler().ServeHTTP(rec, req)
+	}()
+	wantCalls := int32(1)
+	if status == 400 || status == 503 {
+		wantCalls = 0
+	}
+	if aborted != (status == 0) || (status != 0 && rec.Code != status) || calls.Load() != wantCalls {
 		t.Fatalf("%s status=%d calls=%d body=%.150s", c.operation, rec.Code, calls.Load(), rec.Body.String())
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -45,7 +65,7 @@ func (c nativeCase) run(t *testing.T, payload string, stream bool, status int) m
 	}
 	var usage meta.Usage
 	var terminal string
-	for (status == 200 && usage.Availability == "") || terminal == "" {
+	for ((status == 200 || status == 0) && usage.Availability == "") || terminal == "" {
 		select {
 		case event := <-obs.events:
 			switch event.Type {
@@ -53,6 +73,9 @@ func (c nativeCase) run(t *testing.T, payload string, stream bool, status int) m
 				usage, _ = event.Payload["usage"].(meta.Usage)
 			case "request.completed", "request.failed":
 				terminal = event.Type
+				if status == 0 && event.Payload["failureKind"] != "stream_aborted" && event.Payload["failureKind"] != "upstream_incomplete" {
+					t.Fatalf("unexpected stream failure %v", event.Payload)
+				}
 			}
 		case <-ctx.Done():
 			t.Fatalf("terminal=%s usage=%+v", terminal, usage)
@@ -116,5 +139,57 @@ func (c nativeCase) cancel(t *testing.T) {
 	<-done
 	if len(started) != 0 {
 		t.Fatal("canceled request replayed")
+	}
+}
+
+func TestMessageEventConsistency(t *testing.T) {
+	c := nativeCase{"anthropic.messages", "/v1/messages", `{"model":"model-a","messages":[{"role":"user","content":"hi"}],"max_tokens":0,"max_toKens":1}`}
+	c.run(t, "", false, 400)
+	c.body = `{"model":"model-a","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`
+	c.run(t, `{"type":"message","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":-1}}`, false, 502)
+	c.body = strings.TrimSuffix(c.body, "}") + `,"stream":true}`
+	const start = "event: message_start\r\ndata: " + `{"type":"message_start","message":{"usage":{"input_tokens":0}}}` + "\r\n\r\n"
+	c.run(t, strings.Replace(start, "input_tokens\":0", "input_tokens\":-1", 1), true, 502)
+	c.run(t, strings.Replace(start, "event: message_start", "event: message_delta", 1), true, 502)
+	for _, bad := range []string{
+		"event: message_delta\ndata: {\"type\":\"message_stop\"}\n\n",
+		"event: message_delta\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+		"data: " + `{"type":"message_delta","delta":{},"usage":{"output_tokens":-1}}` + "\n\n",
+	} {
+		u := c.run(t, start+bad, true, 0)
+		if u.InputTokens == nil || *u.InputTokens != 0 || u.OutputTokens != nil || u.Availability != meta.UsagePartial {
+			t.Fatal(u)
+		}
+	}
+}
+
+func TestNativeMessages(t *testing.T) {
+	const start = "data: " + `{"type":"message_start","message":{"usage":{"input_tokens":0}}}` + "\n\n"
+	c := nativeCase{"anthropic.messages", "/v1/messages", ""}
+	for _, content := range []string{`[42]`, `[]`, `[{"type":"text","Text":"x"}]`, `[{"type":"text","type":"text","text":"x"}]`} {
+		c.body = `{"model":"model-a","max_tokens":5,"messages":[{"role":"user","content":` + content + `}]}`
+		c.run(t, "", false, 400)
+	}
+	c.body = `{"model":"model-a","max_tokens":5,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"b","input":{}}]}]}`
+	c.run(t, "", false, 503)
+	const prefix = `{"model":"model-a","max_tokens":5,"messages":[{"role":"user","content":"hello"}]`
+	c.body = prefix + "}"
+	c.httpErrors(t)
+	for _, bad := range []string{"oops", `{"type":"error"}`, `{"type":"message","content":[42]}`} {
+		c.run(t, bad, false, 502)
+	}
+	c.body = prefix + `,"stream":true}`
+	c.run(t, start, true, 0)
+	c.run(t, "data: {\"type\":\"error\"}\n\n", true, 502)
+	c.run(t, start+"event: error\ndata: {}\n\n", true, 0)
+	padding := strings.Repeat("data: "+`{"type":"ping","padding":"`+strings.Repeat("x", 128<<10)+`"}`+"\n\n", 33)
+	u := c.run(t, start+padding+`data: {"type":"message_delta","delta":{},"usage":
+data: {"output_tokens":7}}
+
+data: {"type":"message_stop"}
+
+`, true, 200)
+	if u.Availability != meta.UsageReported || u.InputTokens == nil || *u.InputTokens != 0 || u.OutputTokens == nil || *u.OutputTokens != 7 || u.TotalTokens != nil {
+		t.Fatal(u)
 	}
 }

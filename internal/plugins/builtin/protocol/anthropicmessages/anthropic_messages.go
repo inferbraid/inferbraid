@@ -27,7 +27,7 @@ func (Factory) Manifest() plugin.Manifest {
 			plugin.StageIdentify, plugin.StageDecode, plugin.StageEncode,
 			plugin.StageEncodeUpstream, plugin.StageDecodeUpstream,
 		},
-		Capabilities: []string{"chat.v1", "http.json", "http.sse"},
+		Capabilities: []string{"anthropic.messages.v1", "chat.v1", "http.json", "http.sse"},
 		ConfigSchema: `{"type":"object","properties":{"maxJSONBytes":{"type":"integer","minimum":1},"maxOutputs":{"type":"integer","minimum":1}},"additionalProperties":false}`,
 	}
 }
