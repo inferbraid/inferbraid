@@ -32,6 +32,10 @@ func (c nativeCase) run(t *testing.T, payload string, stream bool, status int) m
 	defer up.Close()
 	obs := &recordingObserver{events: make(chan plugin.Event, 32)}
 	s := readinessServer(t, readinessOptions{operation: c.operation, upstream: up.URL, observer: obs, caps: map[string]string{"streaming": "true"}})
+	// Exercise full streams under race instrumentation using the normal transport budget.
+	if len(payload) > 4<<20 {
+		s.RequestTimeout = 30 * time.Second
+	}
 	req := httptest.NewRequestWithContext(t.Context(), "POST", "http://chat.example.test/gateway"+c.path, strings.NewReader(c.body))
 	req.Header.Set("Anthropic-Version", "2023-06-01")
 	rec := httptest.NewRecorder()
