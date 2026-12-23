@@ -503,10 +503,11 @@ func (s *compileState) compileRoutes() {
 				} else {
 					selectMount = explicit[0]
 					selectField = "spec.l1Pipeline.select[0]"
-					if selectMount.Active != "weighted@builtin" {
+					resolved, selected := s.resolvePlugin(ns, selectMount.Active)
+					if selectMount.Active != "weighted@builtin" && (!selected || resolved.carrier != "grpc") {
 						s.addIssue(IssueUnpublishableCapability, resource, selectField,
-							"only weighted@builtin is publishable for explicit L1 Select")
-					} else if !sameWeights(selectMount.Config, weights) {
+							"explicit L1 Select requires weighted@builtin or a registered gRPC selector")
+					} else if selectMount.Active == "weighted@builtin" && !sameWeights(selectMount.Config, weights) {
 						s.addIssue(IssueStageConflict, resource, selectField+".config.weights",
 							"explicit Select weights must match the authorized pool targets")
 					}

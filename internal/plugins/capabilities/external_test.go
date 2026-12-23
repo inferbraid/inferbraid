@@ -25,7 +25,7 @@ func TestExternalStageDocumentsLiveProjection(t *testing.T) {
 		{plugin.CategoryL2, plugin.StagePick, true},
 		{plugin.CategoryObserver, plugin.StageConsumeEvents, true},
 		// Still reserved in the live external carrier.
-		{plugin.CategoryL1, plugin.StageSelect, false},
+		{plugin.CategoryL1, plugin.StageSelect, true},
 		{plugin.CategoryL1, plugin.StageAdmit, false},
 		{plugin.CategoryL1, plugin.StageFailover, false},
 		{plugin.CategoryAuth, plugin.StageAuthenticate, false},

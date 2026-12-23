@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -207,6 +208,32 @@ func (i *protobufL1) Match(ctx context.Context, in plugin.L1DecisionInput) (plug
 func (i *protobufL1) Filter(ctx context.Context, in plugin.L1DecisionInput) (plugin.FilterResult, error) {
 	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in), i.l1.Filter)
 	return plugin.FilterResult{CandidateIDs: out.GetCandidateIds()}, err
+}
+
+// Select exposes only canonical unsigned policy hints for already eligible pools.
+func (i *protobufL1) Select(ctx context.Context, in plugin.L1DecisionInput) (plugin.SelectResult, error) {
+	req := i.input(ctx, in)
+	for _, candidate := range req.GetCandidates() {
+		attrs := map[string]string{}
+		for _, key := range []string{"cost_units", "latency_ms", "capacity"} {
+			if value, err := strconv.ParseUint(candidate.GetAttrs()[key], 10, 32); err == nil {
+				attrs[key] = strconv.FormatUint(value, 10)
+			}
+		}
+		candidate.Attrs = attrs
+	}
+	out, err := invokeProto(ctx, i.protobufInstance, req, i.l1.Select)
+	if err != nil {
+		return plugin.SelectResult{}, err
+	}
+	id := out.GetCandidateId()
+	if id == "" {
+		return plugin.SelectResult{}, plugin.NewError(plugin.KindInvalidOutput, "missing_candidate", "select returned empty candidate_id")
+	}
+	if err := validateSelect(in.Candidates, id); err != nil {
+		return plugin.SelectResult{}, err
+	}
+	return plugin.SelectResult{CandidateID: id}, nil
 }
 
 // RequestAdmit is once-per-logical-request admission. The idempotency key is

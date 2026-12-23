@@ -8,11 +8,12 @@
 | --- | --- | --- |
 | `L1.Match` | `ModelRoute.l1Pipeline.match` | 在现有服务池中表达偏好 |
 | `L1.Filter` | `ModelRoute.l1Pipeline.filter` | 返回允许继续参与选池的候选 ID |
+| `L1.Select` | `ModelRoute.l1Pipeline.select` | 仅可选择一个已授权池，只投影无符号 32 位 cost_units、latency_ms、capacity 提示，缺失则省略。空 ID 或未知 ID 均拒绝请求。 |
 | `L2.Filter` | `BackendPool.l2Pipeline.filter` | 在 `self_hosted` 池内筛选候选副本 |
 | `L2.Score` | `BackendPool.l2Pipeline.score` | 给候选副本返回 `[0, 1]` 的有限数值评分，由宿主合成并通过 `aggregated_scores` 传给 `L2.Pick` |
 | `L2.Pick` | `BackendPool.l2Pipeline.pick` | 选定一个已授权副本 ID，并可返回已注册的执行计划（`plan_type`、`plan_version`、`execution_plan`） |
 
-认证、租约、变换和观测等外置阶段，以及 TCP、WASM、CEL，未接入这条正式发布路径。`L2.Pick` 始终采用 fail-closed 策略（不支持 `failurePolicy: skip`），其 `execution_plan` 载荷有字节上限，并会由宿主按当前池的授权端点和代际复核；非默认执行计划（例如后续接入的 PD 分离引擎协议）需在宿主注册对应的 `PlanExecutor`，未配置时将 fail-closed 拒绝而不发送上游流量。[Go SPI 阶段目录](../sdk/go/plugin/stages.go)定义阶段可用于哪些类别和载体，不等同于 Core 已接入该实现。Protobuf 文件里存在某个 RPC，不表示 Core 可以发布它；`Explain` 和 Shadow 不调用本指南中的外置服务。
+外置 RequestAdmit 和 ConsumeEvents 已接入。外置认证、变换以及 TCP、WASM、CEL 暂未开放。`L2.Pick` 始终采用 fail-closed 策略（不支持 `failurePolicy: skip`），其 `execution_plan` 载荷有字节上限，并会由宿主按当前池的授权端点和代际复核；非默认执行计划（例如后续接入的 PD 分离引擎协议）需在宿主注册对应的 `PlanExecutor`，未配置时将 fail-closed 拒绝而不发送上游流量。[Go SPI 阶段目录](../sdk/go/plugin/stages.go)定义阶段可用于哪些类别和载体，不等同于 Core 已接入该实现。Protobuf 文件里存在某个 RPC，不表示 Core 可以发布它；`Explain` 和 Shadow 不调用本指南中的外置服务。
 
 ## 1. 运行第一个插件
 
@@ -108,3 +109,7 @@ go test -v -count=1 ./tests/e2e/full -run '^TestExternalGovernanceThroughGateway
 响应提交后若传输失败，网关保留实际 HTTP 状态码。取消、超时、传输中断或上游 HTTP 错误均产生 `request.failed`。usage 事件保留已捕获的上游计数并标记 `clientVisible=false`。中断的 200 响应不计入成功请求，也不计入 HTTP 5xx。
 
 运行 `bash examples/plugins/redis-rate-limit/run.sh`，用两个真实示例插件进程、匹配的挂载配置、内存限额和模拟推理验证取消、429 零新增上游、升级和回滚。Linux 可直接运行，其他系统需安装 Docker。
+
+## 6. 对比选池策略
+
+Linux 下执行 `go test -v ./tests/e2e/full -run 'TestPolicyBaseline|TestRestrictedSelect'`。后者用本地 gRPC 测试插件，让两个网关并发使用不同配置过滤两个正权池。缺少成本提示时，测试选择器回退到唯一剩余候选。零权重池、已过滤池、未知或空 ID、超时及 Select 中途断连均验证零上游调用。提示字段收窄仅适用于 Select，不能推广到 Match 或 Filter。前者离线模拟 3,000 个等权请求，每十次用一次加权结果模拟提示缺失。平均值按成本单位、延迟提示毫秒数、容量单位排列。加权为（2.01，49.80，46.57），最低成本为（1.10，77.00，22.88），最低延迟为（2.90，23.00，31.88），最大容量为（2.00，50.00，85.88）。这些值来自池声明，不代表实测性能或账单。提示缺失时由选择插件决定回退策略，宿主拒绝非法结果。
