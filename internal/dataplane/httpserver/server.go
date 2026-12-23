@@ -458,6 +458,13 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	}
 	var newStream func() *nativejson.Stream
 	var transformJSON func([]byte) ([]byte, error)
+	if operationID == gemini.Operation {
+		if generationStream {
+			newStream = gemini.NewStream
+		} else {
+			transformJSON = gemini.ValidateResponse
+		}
+	}
 	if operationID == "anthropic.messages" {
 		required, validationErr := anthropicmessages.NativeCapabilities(body, r.Header)
 		if validationErr != nil {

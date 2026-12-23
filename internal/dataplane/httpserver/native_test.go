@@ -194,3 +194,34 @@ func TestNativeRerank(t *testing.T) {
 	c.run(t, `{"results":[{"index":0,"Index":0,"relevance_score":1}]}`, false, 502)
 	c.run(t, strings.Repeat(" ", 4<<20)+`{"results":[{"index":0,"relevance_score":1}]}`, false, 502)
 }
+
+func TestNativeGemini(t *testing.T) {
+	const base = "/v1beta/models/model-a:"
+	c := nativeCase{"gemini.generateContent", base + "generateContent", `{"contents":[{"parts":[{"text":"hi"}]}]}`}
+	c.cancel(t)
+	const block = `{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":0}}`
+	u := c.run(t, block, false, 200)
+	if u.Availability != meta.UsagePartial || u.InputTokens == nil || *u.InputTokens != 0 {
+		t.Fatal(u)
+	}
+	for _, bad := range []string{"oops", `{"error":{"code":403}}`, `{"candidates":[]}`, `{"candidates":[{"finishReason":"invalid"}]}`} {
+		c.run(t, bad, false, 502)
+	}
+	c.path = base + "streamGenerateContent?alt=sse"
+	c.run(t, "data: "+block+"\n\n", true, 200)
+	c.run(t, "data: {\"candidates\":[]}\n\n", true, 502)
+	start := `data: {"usageMetadata":
+data: {"promptTokenCount":0}}
+
+`
+	c.run(t, start, true, 0)
+	c.run(t, start+"data: {\"error\":{}}\n\n", true, 0)
+	padding := strings.Repeat("data: "+`{"candidates":[{"content":{"parts":[{"text":"`+strings.Repeat("x", 128<<10)+`"}]}}]}`+"\n\n", 33)
+	u = c.run(t, start+padding+`data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":
+data: {"candidatesTokenCount":3,"totalTokenCount":3}}
+
+`, true, 200)
+	if u.Availability != meta.UsageReported || u.InputTokens == nil || *u.InputTokens != 0 || u.OutputTokens == nil || *u.OutputTokens != 3 {
+		t.Fatal(u)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/nativejson"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -81,7 +82,7 @@ func Validate(body []byte) error {
 	invalid := errors.New("expected inline Gemini text")
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	if !json.Valid(body) || dec.Decode(&request) != nil || len(request.Contents) == 0 {
+	if !nativejson.Valid(body, "contents role parts text") || dec.Decode(&request) != nil || len(request.Contents) == 0 {
 		return invalid
 	}
 	for _, message := range request.Contents {
@@ -123,10 +124,8 @@ func Usage(body []byte, stream bool) meta.Usage {
 		}
 	}
 	if stream {
-		for line := range bytes.SplitSeq(body, []byte{'\n'}) {
-			if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-				fold(data)
-			}
+		for data := range meta.SSEData(body) {
+			fold(data)
 		}
 	} else {
 		fold(body)
@@ -139,4 +138,73 @@ func Usage(body []byte, stream bool) meta.Usage {
 		u.Availability = meta.UsageReported
 	}
 	return u
+}
+
+var errInvalidResponse = errors.New("invalid Gemini generation response")
+
+// check accepts a blocked prompt without candidates and usage-only stream events.
+func check(raw []byte) (bool, error) {
+	var r struct {
+		Error    any `json:"error"`
+		Feedback struct {
+			Reason string `json:"blockReason"`
+		} `json:"promptFeedback"`
+		Metadata   map[string]any `json:"usageMetadata"`
+		Candidates []struct {
+			Finish  string `json:"finishReason"`
+			Content struct {
+				Parts []struct {
+					Text *string `json:"text"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if !nativejson.Valid(raw, "error promptFeedback blockReason candidates finishReason content parts text usageMetadata promptTokenCount candidatesTokenCount totalTokenCount") || json.Unmarshal(raw, &r) != nil || r.Error != nil {
+		return false, errInvalidResponse
+	}
+	if len(r.Candidates) == 0 {
+		switch r.Feedback.Reason {
+		case "SAFETY", "OTHER", "BLOCKLIST", "PROHIBITED_CONTENT", "IMAGE_SAFETY", "MODEL_ARMOR":
+			return true, nil
+		case "":
+			if len(r.Metadata) > 0 {
+				return false, nil
+			}
+		}
+		return false, errInvalidResponse
+	}
+	if len(r.Candidates) != 1 || r.Feedback.Reason != "" {
+		return false, errInvalidResponse
+	}
+	candidate := r.Candidates[0]
+	for _, p := range candidate.Content.Parts {
+		if p.Text == nil {
+			return false, errInvalidResponse
+		}
+	}
+	switch candidate.Finish {
+	case "STOP", "MAX_TOKENS", "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "LANGUAGE", "IMAGE_SAFETY", "MODEL_ARMOR":
+		return true, nil
+	case "", "FINISH_REASON_UNSPECIFIED":
+		if len(candidate.Content.Parts) > 0 {
+			return false, nil
+		}
+	}
+	return false, errInvalidResponse
+}
+
+// ValidateResponse rejects nonterminal JSON before commitment.
+func ValidateResponse(raw []byte) ([]byte, error) {
+	if terminal, err := check(raw); err != nil || !terminal {
+		return nil, errInvalidResponse
+	}
+	return raw, nil
+}
+
+// NewStream validates a single inline generation.
+func NewStream() *nativejson.Stream {
+	return &nativejson.Stream{Check: check, Parse: func(data []byte) (meta.Usage, bool) {
+		u := Usage(data, false)
+		return u, u.Availability != meta.UsageMissing
+	}}
 }

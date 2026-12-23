@@ -26,7 +26,8 @@ func TestGeminiGateway(t *testing.T) {
 			_, _ = io.WriteString(w, `{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":0}}`)
 		case "/v1beta/models/mock-a:streamGenerateContent?alt=sse":
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, `data: {"usageMetadata":{"promptTokenCount":3}}
+			_, _ = io.WriteString(w, `data: {"usageMetadata":
+data: {"promptTokenCount":3}}
 
 data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":2,"totalTokenCount":5}}
 
@@ -35,6 +36,8 @@ data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenC
 			t.Error("unexpected generation path")
 		}
 	})
+	send(path+"generateContent", `{"contents":[{"parts":[{"text":"a","Text":"b"}]}]}`, 400)
+	send(path+"generateContent", `{"contents":[],"contents":[{"parts":[{"text":"b"}]}]}`, 400)
 	send(path+"generateContent?key=fake", body, 400)
 	send(path+"streamGenerateContent", body, 400)
 	send(path+"generateContent", `{"contents":[{"parts":[{"fileData":{"fileUri":"test"}}]}]}`, 400)
