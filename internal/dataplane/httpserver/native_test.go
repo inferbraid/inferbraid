@@ -20,7 +20,7 @@ type nativeCase struct{ operation, path, body string }
 func (c nativeCase) run(t *testing.T, payload string, stream bool, status int) meta.Usage {
 	t.Helper()
 	var calls atomic.Int32
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		if stream {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -93,7 +93,7 @@ func TestNativeEmbeddings(t *testing.T) {
 func (c nativeCase) cancel(t *testing.T) {
 	t.Helper()
 	started, stopped := make(chan struct{}, 2), make(chan struct{}, 2)
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		started <- struct{}{}
 		select {
