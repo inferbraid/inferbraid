@@ -36,7 +36,7 @@ const (
 
 type config struct {
 	Redis         string `json:"redis,omitempty"` // host:port; empty = in-process memory
-	Namespace     string `json:"namespace"`       // namespace this mount governs
+	Namespace     string `json:"namespace"`       // namespace this process governs
 	MaxRPM        int    `json:"maxRpm"`
 	MaxConcurrent int    `json:"maxConcurrent"`
 	LeaseTTLMS    int64  `json:"leaseTtlMs,omitempty"`
@@ -61,8 +61,11 @@ func parseConfig(raw []byte) (config, error) {
 	if cfg.MaxRPM <= 0 || cfg.MaxConcurrent <= 0 {
 		return config{}, errors.New("maxRpm and maxConcurrent must be positive")
 	}
+	if cfg.LeaseTTLMS > int64((24*time.Hour)/time.Millisecond) {
+		return config{}, errors.New("lease TTL exceeds one day")
+	}
 	if cfg.LeaseTTLMS <= 0 {
-		cfg.LeaseTTLMS = defaultTTL.Milliseconds()
+		return config{}, errors.New("lease TTL must be positive")
 	}
 	return cfg, nil
 }
@@ -98,9 +101,19 @@ func (l *limiter) Describe(context.Context, *pluginv1.DescribeRequest) (*pluginv
 	}, nil
 }
 
+// One process owns one policy. Admission RPCs do not carry the mount config,
+// so ValidateConfig requires an exact match with the process configuration;
+// otherwise a mount could silently apply a different quota than it validated.
 func (l *limiter) ValidateConfig(_ context.Context, req *pluginv1.ValidateConfigRequest) (*pluginv1.ValidateConfigResponse, error) {
-	if _, err := parseConfig(req.GetConfig()); err != nil {
-		return &pluginv1.ValidateConfigResponse{Reason: err.Error()}, nil
+	raw := bytes.TrimSpace(req.GetConfig())
+	if len(raw) == 0 || string(raw) == "{}" {
+		return &pluginv1.ValidateConfigResponse{Reason: "mount config required"}, nil
+	}
+	cfg, err := parseConfig(raw)
+	if err != nil || cfg.Redis != "" || cfg.Namespace != l.cfg.Namespace ||
+		cfg.MaxRPM != l.cfg.MaxRPM || cfg.MaxConcurrent != l.cfg.MaxConcurrent ||
+		cfg.LeaseTTLMS != l.cfg.LeaseTTLMS {
+		return &pluginv1.ValidateConfigResponse{Reason: "mount config must match the plugin process configuration"}, nil
 	}
 	return &pluginv1.ValidateConfigResponse{Ok: true}, nil
 }
@@ -135,8 +148,7 @@ func (l *limiter) apply(ctx context.Context, action string, lease *pluginv1.Leas
 		action: action, resource: lease.GetResourceId(), id: lease.GetId(),
 		key: fmt.Sprintf("%x", sha256.Sum256([]byte(lease.GetIdempotencyKey()))), cfg: l.cfg,
 	}
-	expires := time.Now().UnixMilli() + op.cfg.LeaseTTLMS
-	id, err := l.store.apply(ctx, op)
+	id, expires, err := l.store.apply(ctx, op)
 	if err != nil {
 		return "", status.Error(codes.Unavailable, "quota store unavailable")
 	}

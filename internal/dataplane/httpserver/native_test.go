@@ -138,6 +138,7 @@ func TestNativeMessages(t *testing.T) {
 	c.run(t, "", false, 503)
 	const prefix = `{"model":"model-a","max_tokens":5,"messages":[{"role":"user","content":"hello"}]`
 	c.body = prefix + "}"
+	c.httpErrors(t)
 	for _, bad := range []string{"oops", `{"type":"error"}`, `{"type":"message","content":[42]}`} {
 		c.run(t, bad, false, 502)
 	}
