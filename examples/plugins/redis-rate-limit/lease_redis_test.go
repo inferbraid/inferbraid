@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net"
 	"os/exec"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,4 +109,42 @@ func TestRedisContextCancellation(t *testing.T) {
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("canceled admission must not succeed: %v", err)
 	}
+}
+
+// TestRedisOwnerTTLTracksEffectiveLease verifies that a short-TTL instance
+// replaying a longer lease synchronizes the owner key's TTL atomically.
+func TestRedisOwnerTTLTracksEffectiveLease(t *testing.T) {
+	store, _ := startIsolatedRedis(t)
+	a, b := newLeasePair(t, store, 100, 1, 3000)
+	b.cfg.LeaseTTLMS = 100
+	first := admitMust(t, a, "A", "alice").GetLease()
+	replay := admitMust(t, b, "A", "alice").GetLease()
+	if replay.GetId() != first.GetId() {
+		t.Fatal("replay changed lease identity")
+	}
+	op := operation{resource: first.GetResourceId(), key: fmt.Sprintf("%x", sha256.Sum256([]byte(first.GetIdempotencyKey())))}
+	ownerKey := "inferbraid:quota:{" + op.resource + "}:" + op.key
+	ttl := redisPTTL(t, store.addr, ownerKey)
+	if ttl < 2400 || ttl > 3000 {
+		t.Fatalf("owner TTL=%dms, want ~3000ms", ttl)
+	}
+}
+
+func redisPTTL(t *testing.T, addr, key string) int64 {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "*2\r\n$4\r\nPTTL\r\n$%d\r\n%s\r\n", len(key), key)
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, ":")), 10, 64)
+	if err != nil {
+		t.Fatalf("PTTL reply %q: %v", line, err)
+	}
+	return value
 }
