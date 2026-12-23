@@ -67,6 +67,14 @@ func (c nativeCase) run(t *testing.T, payload string, stream bool, status int) m
 func TestNativeEmbeddings(t *testing.T) {
 	c := nativeCase{"openai.embeddings", "/v1/embeddings", `{"model":"model-a","input":"hi"}`}
 	c.cancel(t)
+	c.run(t, "data: {}\n\n", true, 502)
+	for _, bad := range []string{"-1", "1.5", "9223372036854775808"} {
+		c.run(t, `{"data":[{"index":0,"embedding":[1]}],"usage":{"prompt_tokens":0,"total_tokens":`+bad+`}}`, false, 502)
+	}
+	partial := c.run(t, `{"data":[{"index":0,"embedding":[1]}],"usage":{"prompt_tokens":0}}`, false, 200)
+	if partial.Availability != meta.UsagePartial || partial.InputTokens == nil || *partial.InputTokens != 0 || partial.TotalTokens != nil {
+		t.Fatal(partial)
+	}
 	u := c.run(t, `{"data":[{"index":0,"embedding":[1]}],"usage":{"prompt_tokens":0,"total_tokens":0}}`, false, 200)
 	if u.Availability != meta.UsageReported || u.InputTokens == nil || *u.InputTokens != 0 || u.OutputTokens != nil {
 		t.Fatal(u)
