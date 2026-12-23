@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -182,8 +183,31 @@ func (l *limiter) RenewLease(ctx context.Context, in *pluginv1.LeaseRequest) (*p
 	return &pluginv1.LeaseResponse{Lease: in.GetLease()}, nil
 }
 
+// Bind exclusively. Even a successful bind does not give us ownership of
+// the pathname at shutdown: another process may have replaced it meanwhile.
+// The launcher owns the private runtime directory and its cleanup.
+func listenPrivate(path string) (*net.UnixListener, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errors.New("socket requires a clean absolute path")
+	}
+	dir, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("inspect socket directory: %w", err)
+	}
+	stat, ok := dir.Sys().(*syscall.Stat_t)
+	if !dir.IsDir() || dir.Mode().Perm()&0o077 != 0 || !ok || int(stat.Uid) != os.Geteuid() {
+		return nil, errors.New("socket directory must be private and owned by this user")
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, fmt.Errorf("bind socket: %w", err)
+	}
+	ln.SetUnlinkOnClose(false)
+	return ln, nil
+}
+
 func main() {
-	sock := flag.String("socket", "/tmp/inferbraid-redis-rate-limit.sock", "UDS listen path")
+	sock := flag.String("socket", "", "absolute UDS path in a private directory (required)")
 	version := flag.String("version", "redis-rate-limit@v1", "immutable plugin version id (name@version)")
 	configPath := flag.String("config", "", "path to JSON config (or use --max-rpm/--max-concurrent)")
 	maxRPM := flag.Int("max-rpm", 100, "requests per minute per subject")
@@ -215,10 +239,6 @@ func main() {
 		store = redisBackend{addr: cfg.Redis}
 	}
 
-	if err := os.Remove(*sock); err != nil && !os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "remove socket: %v\n", err)
-		os.Exit(1)
-	}
 	srv := grpc.NewServer()
 	pluginName, pluginVersion := "redis-rate-limit", "v1"
 	if parts := strings.SplitN(*version, "@", 2); len(parts) == 2 && parts[0] != "" && parts[1] != "" {
@@ -231,23 +251,22 @@ func main() {
 	}
 	pluginv1.RegisterPluginInfoServer(srv, impl)
 	pluginv1.RegisterL1Server(srv, impl)
-	ln, err := net.Listen("unix", *sock)
+	ln, err := listenPrivate(*sock)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "listen: %v\n", err)
 		os.Exit(1)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		}
 	}()
-	fmt.Printf("redis-rate-limit listening on unix://%s version=%s namespace=%s redisEnabled=%t\n",
+	fmt.Fprintf(os.Stderr, "redis-rate-limit listening on unix://%s version=%s namespace=%s redisEnabled=%t\n",
 		*sock, *version, cfg.Namespace, cfg.Redis != "")
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	<-ctx.Done()
 	srv.GracefulStop()
 	_ = ln.Close()
-	_ = os.Remove(*sock)
 }
