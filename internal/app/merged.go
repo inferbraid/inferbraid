@@ -750,10 +750,15 @@ func (d *dataPlaneRuntime) prepareRuntime(
 	if err := backendpool.ValidateExternalPlan(plan); err != nil {
 		return nil, err
 	}
-	// No Core mode wires shared Responses ownership or registers state before
-	// delivering it. Also reject plans compiled before this was enforced.
+	// Legacy Responses plans did not require stateless validation.
+	stateless := false
+	for _, required := range plan.RequiredCapabilities {
+		if required.Name == capabilities.Responses && required.Version == capabilities.PlanVersion1 {
+			stateless = true
+		}
+	}
 	for _, route := range plan.AuthorizedRoutes {
-		if route.OperationID == "openai.responses" {
+		if route.OperationID == "openai.responses" && !stateless {
 			return nil, fmt.Errorf("OpenAI Responses route %q has no state ownership runtime", route.RouteKey)
 		}
 	}
@@ -776,7 +781,7 @@ func (d *dataPlaneRuntime) prepareRuntime(
 		implementations[[3]string{ns, pin.Name, pin.Version}] = pin.ImplementationID
 	}
 	for _, stage := range plan.Stages {
-		if stage.Category == string(plugin.CategoryProtocol) && stage.PluginName == "openai-responses" {
+		if stage.Category == string(plugin.CategoryProtocol) && stage.PluginName == "openai-responses" && !stateless {
 			return nil, fmt.Errorf("OpenAI Responses mount %q has no state ownership runtime", stage.MountID)
 		}
 		spec := runtimeMountSpec(stage)

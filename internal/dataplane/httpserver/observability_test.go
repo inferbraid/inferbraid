@@ -287,6 +287,10 @@ func TestGatewayObserverPreservesMissingAndNotApplicableUsage(t *testing.T) {
 	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/responses" {
+			_, _ = io.WriteString(w, `{"object":"response","status":"completed","output":[]}`)
+			return
+		}
 		if r.URL.Path == "/v1/messages" {
 			_, _ = io.WriteString(w, `{"type":"message","content":[{"type":"text","text":"ok"}]}`)
 			return
@@ -309,8 +313,11 @@ func TestGatewayObserverPreservesMissingAndNotApplicableUsage(t *testing.T) {
 			applied, _ := server.Plan.Load()
 			applied.AuthorizedRoutes[0].OperationID = tt.operationID
 			server.Plan.Store(applied)
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://chat.example.test/gateway"+tt.path,
-				strings.NewReader(`{"model":"model-a","messages":[{"role":"user","content":"ok"}],"max_tokens":1}`))
+			body := `{"model":"model-a","messages":[{"role":"user","content":"ok"}],"max_tokens":1}`
+			if tt.operationID == "openai.responses" {
+				body = `{"model":"model-a","input":"ok","store":false}`
+			}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://chat.example.test/gateway"+tt.path, strings.NewReader(body))
 			req.Header.Set("Anthropic-Version", "2023-06-01")
 			rec := httptest.NewRecorder()
 			server.Handler().ServeHTTP(rec, req)

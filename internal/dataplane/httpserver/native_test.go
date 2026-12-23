@@ -193,3 +193,56 @@ data: {"type":"message_stop"}
 		t.Fatal(u)
 	}
 }
+
+func TestResponseWireConflicts(t *testing.T) {
+	const prefix = `{"model":"model-a","input":"hi","store":false`
+	c := nativeCase{"openai.responses", "/v1/responses", prefix + `,"bacKground":true,"background":false}`}
+	c.run(t, "", false, 400)
+	c.body = prefix + `,"bac\u212aground":false}`
+	c.run(t, "", false, 400)
+	c.body = prefix + "}"
+	const invalid = `{"object":"response","status":"completed","output":[],"usage":{"input_tokens":0,"total_tokens":-1}}`
+	c.run(t, invalid, false, 502)
+	c.body = prefix + `,"stream":true}`
+	const start = "data: " + `{"type":"response.created","response":{"status":"in_progress"}}` + "\n\n"
+	bad := "data: " + `{"type":"response.completed","response":` + invalid + "}\n\n"
+	c.run(t, bad, true, 502)
+	u := c.run(t, start+bad, true, 0)
+	if u.Availability != meta.UsageMissing || u.InputTokens != nil || u.TotalTokens != nil {
+		t.Fatal(u)
+	}
+	valid := strings.Replace(bad, "-1", "0", 1)
+	c.run(t, start+"event: response.failed\n"+valid, true, 0)
+	u = c.run(t, start+"event: response.completed\n"+valid, true, 200)
+	if u.Availability != meta.UsagePartial || u.TotalTokens == nil || *u.TotalTokens != 0 || u.OutputTokens != nil {
+		t.Fatal(u)
+	}
+}
+
+func TestNativeResponses(t *testing.T) {
+	const prefix = `{"model":"model-a","input":"hi","store":false`
+	c := nativeCase{"openai.responses", "/v1/responses", prefix + "}"}
+	c.httpErrors(t)
+	c.cancel(t)
+	for _, bad := range []string{"oops", `{"object":"response","output":[],"status":"failed"}`, `{"object":"response","status":"incomplete","output":[]}`, `{"object":"response","status":"completed","output":[42]}`} {
+		c.run(t, bad, false, 502)
+	}
+	c.body = prefix + `,"stream":true}`
+	start := `data: {"type":"response.created","response":{"status":"in_progress"}}
+
+`
+	c.run(t, start, true, 0)
+	for _, kind := range []string{"response.failed", "response.incomplete", "error"} {
+		frame := "data: " + `{"type":"` + kind + `"}` + "\n\n"
+		c.run(t, frame, true, 502)
+		c.run(t, start+frame, true, 0)
+	}
+	padding := strings.Repeat("data: "+`{"type":"response.output_text.delta","delta":"`+strings.Repeat("x", 128<<10)+`"}`+"\n\n", 33)
+	u := c.run(t, start+padding+`data: {"type":"response.completed","response":{"object":"response","status":"completed","output":[],"usage":
+data: {"input_tokens":1,"output_tokens":0,"total_tokens":1}}}
+
+`, true, 200)
+	if u.Availability != meta.UsageReported || u.OutputTokens == nil || *u.OutputTokens != 0 {
+		t.Fatal(u)
+	}
+}

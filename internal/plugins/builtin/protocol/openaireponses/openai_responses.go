@@ -32,7 +32,7 @@ func (Factory) Manifest() plugin.Manifest {
 			plugin.StageEncodeUpstream,
 			plugin.StageDecodeUpstream,
 		},
-		Capabilities: []string{"responses.v1", "http.json", "http.sse"},
+		Capabilities: []string{"responses.stateless.v1", "responses.v1", "http.json", "http.sse"},
 		ConfigSchema: `{
 			"type":"object",
 			"properties":{
