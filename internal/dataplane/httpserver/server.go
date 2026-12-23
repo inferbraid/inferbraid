@@ -491,6 +491,11 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 
 	if operationID == "openai.responses" {
 		required, validationErr := openaireponses.StatelessCapabilities(body)
+		if slices.Contains(required, "streaming") {
+			newStream = openaireponses.NewStream
+		} else {
+			transformJSON = openaireponses.ValidateResponse
+		}
 		if validationErr != nil || r.URL.RawQuery != "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "stateless_responses_only"})
 			emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
@@ -753,7 +758,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			return
 		}
 		if proxyResult.Committed && validation != nil && proxyResult.StreamAborted {
-			resultLabel, failureKind = "stream_aborted", "invalid_stream"
+			resultLabel, failureKind = "stream_aborted", classifyFailure(proxyResult, proxyErr)
 			emit(attemptEvent(streamAborted, requestID, attemptID, entry, route, decision.Pool.ID))
 			emitCapturedUsage()
 			panic(http.ErrAbortHandler)
@@ -851,6 +856,9 @@ func credentialFor(pool planv1.BackendPool, credentials map[string]transport.Cre
 }
 
 func classifyFailure(result proxy.Result, err error) string {
+	if errors.Is(err, openaireponses.ErrIncomplete) {
+		return "upstream_incomplete"
+	}
 	if result.BusinessRejected {
 		return "business_rejected"
 	}

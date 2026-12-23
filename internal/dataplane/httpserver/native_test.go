@@ -156,3 +156,30 @@ data: {"type":"message_stop"}
 		t.Fatal(u)
 	}
 }
+
+func TestNativeResponses(t *testing.T) {
+	const prefix = `{"model":"model-a","input":"hi","store":false`
+	c := nativeCase{"openai.responses", "/v1/responses", prefix + "}"}
+	c.cancel(t)
+	for _, bad := range []string{"oops", `{"object":"response","output":[],"status":"failed"}`, `{"object":"response","status":"incomplete","output":[]}`, `{"object":"response","status":"completed","output":[42]}`} {
+		c.run(t, bad, false, 502)
+	}
+	c.body = prefix + `,"stream":true}`
+	start := `data: {"type":"response.created","response":{"status":"in_progress"}}
+
+`
+	c.run(t, start, true, 0)
+	for _, kind := range []string{"response.failed", "response.incomplete", "error"} {
+		frame := "data: " + `{"type":"` + kind + `"}` + "\n\n"
+		c.run(t, frame, true, 502)
+		c.run(t, start+frame, true, 0)
+	}
+	padding := strings.Repeat("data: "+`{"type":"response.output_text.delta","delta":"`+strings.Repeat("x", 128<<10)+`"}`+"\n\n", 33)
+	u := c.run(t, start+padding+`data: {"type":"response.completed","response":{"object":"response","status":"completed","output":[],"usage":
+data: {"input_tokens":1,"output_tokens":0,"total_tokens":1}}}
+
+`, true, 200)
+	if u.Availability != meta.UsageReported || u.OutputTokens == nil || *u.OutputTokens != 0 {
+		t.Fatal(u)
+	}
+}

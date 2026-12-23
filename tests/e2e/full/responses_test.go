@@ -52,16 +52,16 @@ func TestStatelessResponsesGateway(t *testing.T) {
 		if req.Stream {
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, `event: response.completed
-data: {"type":"response.completed","response":{"usage":{"input_tokens":2,"output_tokens":0,"total_tokens":2}}}
+data: {"type":"response.completed","response":{"object":"response","status":"completed","output":[],"usage":{"input_tokens":2,"output_tokens":0,"total_tokens":2}}}
 
 `)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"object":"response","output":[],"usage":{"input_tokens":2,"output_tokens":0,"total_tokens":2}}`)
+		_, _ = io.WriteString(w, `{"object":"response","status":"completed","output":[],"usage":{"input_tokens":2,"output_tokens":0,"total_tokens":2}}`)
 	})
 	const prefix = `{"model":"mock-gpt","input":"hello"`
-	for _, suffix := range []string{`}`, `,"store":true}`, `,"store":false,"previous_response_id":"other"}`, `,"store":false,"background":true}`, `,"store":false,"conversation":"other"}`, `,"store":false,"tools":[{"type":"file_search"}]}`} {
+	for _, suffix := range []string{`,"store":true,"store":false}`, `,"store":false,"Stream":true}`, `,"store":false,"text":{"format":{"type":"other"}}}`, `,"store":false,"text":{"format":{"type":"json_schema","name":"x"}}}`, `,"store":false,"tools":[{"type":"function"}]}`, `}`, `,"store":true}`, `,"store":false,"previous_response_id":"other"}`, `,"store":false,"background":true}`, `,"store":false,"conversation":"other"}`, `,"store":false,"tools":[{"type":"file_search"}]}`} {
 		send(path, prefix+suffix, 400)
 	}
 	if calls.Load() != 0 {
@@ -78,7 +78,8 @@ data: {"type":"response.completed","response":{"usage":{"input_tokens":2,"output
 			t.Fatal(body)
 		}
 	}
-	if calls.Load() != 2 {
+	send(path, prefix+`,"store":false,"tools":[{"type":"function","name":"f","parameters":{"type":"object"}}],"text":{"format":{"type":"json_schema","name":"out","schema":{"type":"object"}}}}`, 200)
+	if calls.Load() != 3 {
 		t.Fatalf("calls %d", calls.Load())
 	}
 }
