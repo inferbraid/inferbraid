@@ -11,7 +11,10 @@ lives in this plugin process.
 - **Scope** uses a digest of the namespace, authentication domain and trusted
   subject. The v1 AdmitRequest has no namespace field. Deploy one instance
   per namespace and policy. The mount config must match the process limits
-  and namespace exactly. Configure the Redis address only on the process.
+  and namespace exactly. The host supplies the compiled namespace as
+  `inferbraid-mount-namespace` gRPC metadata on ValidateConfig. Upgrade hosts
+  before deploying this plugin. Missing or conflicting metadata fails warmup.
+  The maximum lease TTL is one day. Configure the Redis address only on the process.
 - **RPM** counts successful new admissions in a fixed one-minute window
   beginning at the first admission. Rejection, renewal and active replay do
   not increment the counter. Release does not refund it.
@@ -39,11 +42,14 @@ lives in this plugin process.
 ## Migration
 
 This version replaces the old `*/rpm` and `*/concurrent` Redis counters with
-`inferbraid:quota:{<sha256(namespace, authDomain, subject)>}:{active,rpm,owner:*}`.
+`inferbraid:quota:{<sha256(namespace, authDomain, subject)>}:{active,rpm,policy,<sha256(idempotencyKey)>}`.
 For upgrade and rollback, stop new admissions, keep outgoing processes
 renewing and cleaning up until verified drain, then wait for all residual leases
 and the last RPM window to expire before switching and reopening admission.
 A disconnect does not prove drain. Never flush counters or mix formats.
+The policy key binds RPM and concurrency until both the active set and RPM
+window expire. Conflicting limits fail closed. Earlier binaries ignore it,
+so keep identical limits and TTL throughout a same-format rolling upgrade.
 
 ## Build and test
 
@@ -71,7 +77,9 @@ go build -o /tmp/redis-rate-limit .
 ```
 
 Declare an `l1@grpc` PluginVersion with stages `["RequestAdmit"]`, mount it on
-the ModelRoute's `requestAdmitPipeline`, publish a release, and send traffic.
+the ModelRoute's `requestAdmitPipeline` with matching config (for example
+`{"namespace":"default","maxRpm":60,"maxConcurrent":1}` for the Redis command),
+publish a release, and send traffic.
 With `maxConcurrent: 1`, hold one SSE stream open: a second concurrent request
 is rejected (429) and the upstream is not called; cancel the first stream and
 a following request succeeds.
@@ -85,3 +93,7 @@ local Redis server and a mock model in a network-isolated container.
 The first SSE request holds the permit beyond the initial lease. The other
 gateway returns 429, then succeeds after cancellation. Redis outage returns
 503. Only the stream and the post-cancellation request reach the model.
+
+The fixture registers v1 and v2 separately. By default both use the current
+build. Set `IB_PREVIOUS_RRL` to the absolute path of a compatible previous
+Linux binary for the first gateway to exercise a real rolling upgrade.

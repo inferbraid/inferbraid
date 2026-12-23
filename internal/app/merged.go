@@ -857,7 +857,7 @@ func runtimeMountSpec(stage planv1.Stage) pluginruntime.MountSpec {
 		key = stage.PluginName + "@builtin"
 	}
 	spec := pluginruntime.MountSpec{
-		ID: stage.MountID, PluginKey: key, Category: plugin.Category(stage.Category),
+		Namespace: stage.StageNamespace(), ID: stage.MountID, PluginKey: key, Category: plugin.Category(stage.Category),
 		VersionID: revocationref.VersionID(stage.Namespace, stage.PluginName, stage.PluginVersion),
 		Carrier:   plugin.Runtime(stage.Carrier),
 		Stage:     stage.Stage, Config: append([]byte(nil), stage.Config...),

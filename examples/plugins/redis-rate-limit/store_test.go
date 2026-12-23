@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
@@ -105,7 +106,7 @@ func TestRedisContentionAndExpiry(t *testing.T) {
 	}
 }
 
-func TestMountPolicyMustMatchProcess(t *testing.T) {
+func TestMountNamespaceBinding(t *testing.T) {
 	l := testLimiter(2, 1)
 	for _, tc := range []struct {
 		raw  string
@@ -114,9 +115,31 @@ func TestMountPolicyMustMatchProcess(t *testing.T) {
 		{`{"namespace":"team-a","maxRpm":2,"maxConcurrent":1}`, true},
 		{`{"namespace":"other","maxRpm":2,"maxConcurrent":1}`, false},
 	} {
-		got, err := l.ValidateConfig(context.Background(), &pluginv1.ValidateConfigRequest{Config: []byte(tc.raw)})
-		if err != nil || got.GetOk() != tc.want {
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("inferbraid-mount-namespace", "team-a"))
+		got, err := l.ValidateConfig(ctx, &pluginv1.ValidateConfigRequest{Config: []byte(tc.raw)})
+		wrong := metadata.NewIncomingContext(ctx, metadata.Pairs("inferbraid-mount-namespace", "other"))
+		bad, _ := l.ValidateConfig(wrong, &pluginv1.ValidateConfigRequest{Config: []byte(tc.raw)})
+		if err != nil || got.GetOk() != tc.want || bad.GetOk() {
 			t.Fatal(got, err)
 		}
+	}
+}
+
+func TestRedisRejectsPolicyDrift(t *testing.T) {
+	store, _ := startIsolatedRedis(t)
+	a, b := newLeasePair(t, store, 2, 1, 5000)
+	first := admitMust(t, a, "one", "alice").GetLease()
+	b.cfg.MaxConcurrent = 2
+	if _, err := admit(b, "two", "alice"); status.Code(err) != codes.Unavailable {
+		t.Fatal(err)
+	}
+	release(t, a, first)
+	b.cfg.MaxConcurrent = 1
+	b.cfg.MaxRPM = 3
+	if _, err := admit(b, "two", "alice"); status.Code(err) != codes.Unavailable {
+		t.Fatal(err)
+	}
+	if got := admitMust(t, a, "two", "alice"); got.GetLease() == nil {
+		t.Fatal(got)
 	}
 }

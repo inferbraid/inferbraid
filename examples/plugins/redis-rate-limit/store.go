@@ -104,6 +104,9 @@ if ARGV[1]=='release' then
   return redis.status_reply('released')
 end
 if ARGV[1]=='renew' and id~=ARGV[2] then return redis.status_reply('expired') end
+local policy=ARGV[4]..':'..ARGV[5]
+local existing=redis.call('GET',KEYS[4])
+if existing and existing~=policy then return redis.error_reply('inconsistent quota policy') end
 if not id then
   if tonumber(redis.call('GET',rpm) or '0')>=tonumber(ARGV[4]) then return redis.status_reply('rpm_exceeded') end
   if redis.call('ZCARD',active)>=tonumber(ARGV[5]) then return redis.status_reply('concurrent_exceeded') end
@@ -113,6 +116,7 @@ end
 redis.call('ZADD',active,now+ttl,id)
 if redis.call('PTTL',active)<ttl then redis.call('PEXPIRE',active,ttl) end
 redis.call('SET',owner,id,'PX',ttl)
+redis.call('SET',KEYS[4],policy,'PX',math.max(redis.call('PTTL',active),redis.call('PTTL',rpm),1))
 return redis.status_reply(id)
 `
 
@@ -130,7 +134,7 @@ func (r redisBackend) apply(ctx context.Context, op operation) (string, error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	prefix := "inferbraid:quota:{" + op.resource + "}:"
-	args := []string{"EVAL", transition, "3", prefix + "active", prefix + "rpm", prefix + op.key, op.action, op.id, strconv.FormatInt(op.cfg.LeaseTTLMS, 10), strconv.Itoa(op.cfg.MaxRPM), strconv.Itoa(op.cfg.MaxConcurrent)}
+	args := []string{"EVAL", transition, "4", prefix + "active", prefix + "rpm", prefix + op.key, prefix + "policy", op.action, op.id, strconv.FormatInt(op.cfg.LeaseTTLMS, 10), strconv.Itoa(op.cfg.MaxRPM), strconv.Itoa(op.cfg.MaxConcurrent)}
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "*%d\r\n", len(args))
 	for _, arg := range args {

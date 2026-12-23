@@ -7,7 +7,8 @@ trap 'rm -rf "$work"' EXIT
 export GOOS=linux GOARCH="$(go env GOHOSTARCH)" CGO_ENABLED=0
 (cd examples/plugins/redis-rate-limit && go build -o "$work/rrl" .)
 go test -c -o "$work/full.test" ./tests/e2e/full
+previous="${IB_PREVIOUS_RRL:-$work/rrl}"
 docker run --rm --network none -e IB_REDIS_E2E=1 \
-  -v "$work/rrl:/rrl:ro" -v "$work/full.test:/full:ro" \
+  -v "$previous:/previous:ro" -v "$work/rrl:/rrl:ro" -v "$work/full.test:/full:ro" \
   --entrypoint /full redis:8.4-alpine \
   -test.run '^TestSharedRedisGateways$' -test.v -test.timeout 45s

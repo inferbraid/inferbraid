@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
@@ -54,6 +55,12 @@ func (f *ProtobufFactory) Manifest() plugin.Manifest {
 }
 
 func (f *ProtobufFactory) Create(ctx context.Context, config []byte) (plugin.Instance, error) {
+	return f.CreateInNamespace(ctx, config, "")
+}
+
+// CreateInNamespace binds validation to the compiled stage, independently of
+// plugin-controlled configuration. The metadata is scoped to ValidateConfig.
+func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, namespace string) (plugin.Instance, error) {
 	conn, _, err := dial(ctx, f.endpoint, TLSConfig{}, f.limits)
 	if err != nil {
 		return nil, err
@@ -86,7 +93,11 @@ func (f *ProtobufFactory) Create(ctx context.Context, config []byte) (plugin.Ins
 			return nil, fmt.Errorf("external plugin does not describe registered stage %s", stage)
 		}
 	}
-	result, err := info.ValidateConfig(ctx, &pluginv1.ValidateConfigRequest{Config: config})
+	validationCtx := ctx
+	if namespace != "" {
+		validationCtx = metadata.AppendToOutgoingContext(ctx, "inferbraid-mount-namespace", namespace)
+	}
+	result, err := info.ValidateConfig(validationCtx, &pluginv1.ValidateConfigRequest{Config: config})
 	if err != nil {
 		return nil, fmt.Errorf("validate external plugin config: %w", err)
 	}

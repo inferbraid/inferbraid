@@ -32,7 +32,7 @@ func quotaProcess(t *testing.T, program string, args ...string) func() {
 	return stop
 }
 
-func quotaGateway(t *testing.T, client *http.Client, addr, upstream string) *fullProcess {
+func quotaGateway(t *testing.T, client *http.Client, addr, upstream, version, binary string) *fullProcess {
 	t.Helper()
 	dir := t.TempDir()
 	socket := filepath.Join(dir, "quota.sock")
@@ -41,10 +41,12 @@ func quotaGateway(t *testing.T, client *http.Client, addr, upstream string) *ful
 	if err := os.WriteFile(config, []byte(policy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	quotaProcess(t, "/rrl", "--socket", socket, "--config", config, "--version", "rrl@v1")
+	id := "rrl@" + version
+	impl := "example/rrl/" + version
+	quotaProcess(t, binary, "--socket", socket, "--config", config, "--version", id)
 	awaitGovernance(t, func() bool { _, err := os.Stat(socket); return err == nil })
 	catalog := filepath.Join(dir, "catalog.json")
-	manifest := fmt.Sprintf(`[{"name":"rrl","version":"v1","implementationId":"example/rrl/v1","category":"l1","stages":["RequestAdmit"],"socket":%q}]`, socket)
+	manifest := fmt.Sprintf(`[{"name":"rrl","version":%q,"implementationId":%q,"category":"l1","stages":["RequestAdmit"],"socket":%q}]`, version, impl, socket)
 	if err := os.WriteFile(catalog, []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +54,11 @@ func quotaGateway(t *testing.T, client *http.Client, addr, upstream string) *ful
 	t.Cleanup(func() { p.stop(t) })
 	set := putFullDeclarations(t, client, p.admin, upstream, upstream, "self_hosted")
 	ns := p.admin + "/admin/v1/namespaces/default"
-	rev := putDeclaration(t, client, ns+"/plugins/rrl/versions/v1", "", adminv1.PluginVersionSpec{Category: "l1", Carrier: "grpc", ImplementationID: "example/rrl/v1", Stages: []string{"RequestAdmit"}})
+	rev := putDeclaration(t, client, ns+"/plugins/rrl/versions/"+version, "", adminv1.PluginVersionSpec{Category: "l1", Carrier: "grpc", ImplementationID: impl, Stages: []string{"RequestAdmit"}})
 	set.route = putDeclaration(t, client, ns+"/entries/chat/routes/mock-gpt", set.route, adminv1.ModelRouteSpec{
-		Model: "mock-gpt", OperationID: "openai.chat", Targets: []adminv1.RouteTarget{{Pool: "pool-a", Weight: 100}}, RequestAdmitPipeline: []adminv1.PluginMount{{Active: "rrl@v1", Config: json.RawMessage(`{"namespace":"default","maxRpm":10,"maxConcurrent":1,"leaseTtlMs":2600}`)}},
+		Model: "mock-gpt", OperationID: "openai.chat", Targets: []adminv1.RouteTarget{{Pool: "pool-a", Weight: 100}}, RequestAdmitPipeline: []adminv1.PluginMount{{Active: id, Config: json.RawMessage(`{"namespace":"default","maxRpm":10,"maxConcurrent":1,"leaseTtlMs":2600}`)}},
 	})
-	result := adminRequest(t, client, http.MethodPost, p.admin+"/admin/v1/releases", "", adminv1.ReleaseRequest{RequestID: "redis", ReleaseGroup: fullGroup, Selections: append(selections(set), adminv1.ResourceSelection{Kind: "PluginVersion", Namespace: "default", Name: "rrl@v1", Revision: rev})})
+	result := adminRequest(t, client, http.MethodPost, p.admin+"/admin/v1/releases", "", adminv1.ReleaseRequest{RequestID: "redis", ReleaseGroup: fullGroup, Selections: append(selections(set), adminv1.ResourceSelection{Kind: "PluginVersion", Namespace: "default", Name: id, Revision: rev})})
 	defer result.Body.Close()
 	var release adminv1.Release
 	if err := json.NewDecoder(result.Body).Decode(&release); err != nil || result.StatusCode != 202 {
@@ -91,8 +93,8 @@ func TestSharedRedisGateways(t *testing.T) {
 	upstream := mockopenai.New(mockopenai.WithFinalFrameBarrier(barrier))
 	url := startMock(t, upstream)
 	client := &http.Client{Timeout: 10 * time.Second}
-	a := quotaGateway(t, client, addr, url)
-	b := quotaGateway(t, client, addr, url)
+	a := quotaGateway(t, client, addr, url, "v1", "/previous")
+	b := quotaGateway(t, client, addr, url, "v2", "/rrl")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.dataURL+"/v1/chat/completions", strings.NewReader(`{"model":"mock-gpt","stream":true,"messages":[{"role":"user","content":"hold"}]}`))
