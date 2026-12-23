@@ -3,13 +3,15 @@
 package grpccarrier
 
 import (
-	"fmt"
+	"errors"
 	"net"
 )
+
+var errPeerIdentityUnsupported = errors.New("grpccarrier: unix socket peer identity verification is not supported on this platform (linux required)")
 
 // verifyUDSPeer is unavailable outside Linux: SO_PEERCRED has no portable
 // equivalent. Returning an error makes gRPC dialing fail, so a mount that
 // requires peer identity is rejected instead of running unauthenticated.
 func verifyUDSPeer(_ net.Conn, _ Endpoint) (PeerIdentity, error) {
-	return PeerIdentity{}, fmt.Errorf("grpccarrier: unix socket peer identity verification is not supported on this platform (linux required)")
+	return PeerIdentity{}, errPeerIdentityUnsupported
 }

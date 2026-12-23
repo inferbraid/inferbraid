@@ -84,16 +84,19 @@ func (p *testGovernancePlugin) ReleaseLease(_ context.Context, in *pluginv1.Leas
 	fmt.Println("release", in.GetLease().GetId())
 	return &pluginv1.LeaseResponse{Lease: in.GetLease()}, nil
 }
-func (p *testGovernancePlugin) OnFinish(context.Context, *pluginv1.FinishRequest) (*pluginv1.FinishResponse, error) {
+func (p *testGovernancePlugin) OnFinish(_ context.Context, in *pluginv1.FinishRequest) (*pluginv1.FinishResponse, error) {
+	fmt.Println("finish", in.GetLease().GetId(), in.GetReason())
 	return &pluginv1.FinishResponse{}, nil
 }
 
 func (p *testGovernancePlugin) ConsumeEvents(_ context.Context, in *pluginv1.EventBatch) (*pluginv1.EventAck, error) {
+	var accepted int32
 	for _, event := range in.GetEvents() {
+		accepted++
 		p.events <- event
 	}
 	return &pluginv1.EventAck{
-		Accepted: int32(len(in.GetEvents())), //nolint:gosec // bounded by host
+		Accepted: accepted,
 	}, nil
 }
 
@@ -304,7 +307,7 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 		t.Fatal("upstream called on rejection")
 	}
 	seen := map[string]bool{}
-	terminal := func(want *pluginv1.Usage) {
+	terminal := func(want *pluginv1.Usage, attempts int) {
 		t.Helper()
 		var requestID string
 		matched := map[string]bool{}
@@ -320,6 +323,15 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 				}
 				if requestID == "" || requestID != e.GetRequestId() || matched[e.GetType()] || seen[e.GetRequestId()] || !proto.Equal(e.GetUsage(), want) {
 					t.Fatalf("terminal %v want %v", e, want)
+				}
+				if e.GetType() == "request.completed" {
+					var summary struct {
+						Attempts int    `json:"attempts"`
+						Result   string `json:"result"`
+					}
+					if err := json.Unmarshal(e.GetPayloadJson(), &summary); err != nil || summary.Attempts != attempts || summary.Result != "completed" {
+						t.Fatalf("unexpected terminal summary: %s", e.GetPayloadJson())
+					}
 				}
 				matched[e.GetType()] = true
 				if len(matched) < 2 {
@@ -337,7 +349,7 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	}
 	full := reported(8, 16, 24)
 	send(200)
-	terminal(full)
+	terminal(full, 1)
 	for _, tc := range []struct {
 		extra string
 		want  *pluginv1.Usage
@@ -348,7 +360,7 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	} {
 		suffix.Store(tc.extra)
 		send(200)
-		terminal(tc.want)
+		terminal(tc.want, 1)
 	}
 	suffix.Store("mock")
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, process.dataURL+"/v1/chat/completions", bytes.NewBufferString(`{"model":"mock-gpt","stream":true,"messages":[{"role":"user","content":"hello"}]}`))
@@ -371,13 +383,31 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	original := governanceSelections[3]
 	v2Rev := putDeclaration(t, client, process.admin+ns+"/plugins/admit/versions/v2", "", adminv1.PluginVersionSpec{Category: "l1", Carrier: "grpc", ImplementationID: "example/admit/2", Stages: []string{"RequestAdmit"}})
 	route.RequestAdmitPipeline[0].Active = "admit@v2"
-	route.Targets[0].Pool = "pool-b"
+	// The first target refuses the connection before send. A safe failover
+	// must retain the v2 request lease and settle only pool B's usage.
+	var lc net.ListenConfig
+	closed, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := "https://" + closed.Addr().String()
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	originalPool := governanceSelections[4]
+	governanceSelections[4].Revision = putDeclaration(t, client, process.admin+ns+"/pools/pool-a", set.poolA, adminv1.BackendPoolSpec{
+		Kind: "external", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"}, UpstreamModel: "mock-a", UpstreamAuth: "none",
+		Capabilities:    map[string]string{"operation": "openai.chat", "streaming": "true"},
+		StaticEndpoints: []adminv1.Endpoint{{ID: "unreachable", Generation: "2", Address: address, Selectable: true}},
+	})
+	route.Targets = append(route.Targets, adminv1.RouteTarget{Pool: "pool-b", Weight: 0})
+	route.L1Pipeline = adminv1.StagePipeline{Failover: []adminv1.PluginMount{{Active: "failover@builtin", Config: json.RawMessage(`{"order":["pool-a","pool-b"],"maxAttempts":2,"retryOn":["*"]}`)}}}
 	governanceSelections[3].Revision = putDeclaration(t, client, routeURL, set.route, route)
 	governanceSelections[0].Name = "admit@v2"
 	governanceSelections[0].Revision = v2Rev
 	v2 := publish("upgrade", v1)
 	send(200)
-	terminal(reported(1, 2, 3))
+	terminal(reported(1, 2, 3), 2)
 	read := func(socket string) string {
 		data, err := os.ReadFile(socket + ".log")
 		if err != nil {
@@ -395,8 +425,9 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	if err != nil || stream.StatusCode != 200 || !bytes.Contains(body, []byte("[DONE]")) {
 		t.Fatalf("stream %s %v", body, err)
 	}
-	terminal(full)
+	terminal(full, 1)
 	awaitGovernance(t, func() bool { return strings.Contains(read(admitSocket), "release v1-6\n") })
+	governanceSelections[4] = originalPool
 	governanceSelections[3] = original
 	governanceSelections[0].Name = "admit@v1"
 	governanceSelections[0].Revision = admitRev
@@ -405,10 +436,11 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 		t.Fatal("rollback reused revision")
 	}
 	send(200)
-	terminal(full)
+	terminal(full, 1)
+	awaitGovernance(t, func() bool { return strings.Contains(read(admitSocket), "finish v1-7 completed\n") })
 	old, newLog := read(admitSocket), read(admitSocket+"2")
 	t.Logf("revisions %s -> %s -> %s, completed=%d, v1:\n%sv2:\n%s", v1, v2, rollback, len(seen), old, newLog)
-	if strings.Count(old, "admit ") != 7 || strings.Count(old, "release ") != 6 || strings.Count(old, "release v1-6\n") != 1 || !strings.Contains(old, "release v1-7\n") || newLog != "admit v2-1\nrelease v2-1\n" || calls.Load() != 6 || second.ChatRequests.Load() != 1 {
+	if strings.Count(old, "admit ") != 7 || strings.Count(old, "release ") != 6 || strings.Count(old, "release v1-6\n") != 1 || !strings.Contains(old, "release v1-7\n") || strings.Count(old, "finish ") != 6 || newLog != "admit v2-1\nrelease v2-1\nfinish v2-1 completed\n" || calls.Load() != 6 || second.ChatRequests.Load() != 1 {
 		t.Fatalf("unexpected lifecycle, upstream=%d", calls.Load())
 	}
 	stop()

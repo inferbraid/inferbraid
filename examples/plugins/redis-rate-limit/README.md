@@ -8,9 +8,18 @@ lives in this plugin process.
 
 ## Contract decisions
 
-- **Keys** are `namespace/authDomain/subject`. The namespace comes from the
-  plugin's per-mount config (`namespace`), so one plugin version can serve
-  several isolated mounts; the subject comes from the host-trusted identity.
+- **One process policy**: `namespace`, `maxRpm`, `maxConcurrent`, and
+  `leaseTtlMs` are fixed at process start (`--redis` is process-only). Each
+  mount's `config` must be non-empty and match those values exactly;
+  `ValidateConfig` rejects empty or mismatched mounts (for example a process
+  with `maxConcurrent: 4` and a mount with `maxConcurrent: 1`) so admission can
+  never apply a different quota than the one validated. The default quota
+  namespace is `default`; it is configured explicitly for other namespaces.
+  Use a separate process/socket per policy and namespace. Keep all replicas
+  on the same limits. The default TTL is 90000 ms (range 1–86400000 ms).
+  Gateways and Redis need synchronized clocks for absolute expiration times.
+- **Keys** hash `(namespace, authDomain, subject)` into one isolated subject
+  window; the subject comes from the host-trusted identity.
 - **RPM** uses a one-minute counter in Redis (or in-process memory when
   `--redis` is empty, for tests/single-process demos).
 - **Concurrency** is tracked by active lease identity in one atomic store
@@ -24,6 +33,8 @@ lives in this plugin process.
   attempts. Re-admitting the same key recovers the active lease ID from the
   shared store without consuming another slot, so an admitted request is never
   charged twice and its release cannot decrement another request's slot.
+  Replays and renewals never shorten an active lease's expiry, and the owner
+  key's TTL is synchronized with that expiry across instances.
 - **Read-only modes** (`shadow` / `explain`) do not consume quota.
 - **TPM** is intentionally not in v1: the admission view does not carry a
   reserved/estimated token contract, so charging by tokens is deferred until
@@ -34,12 +45,32 @@ lives in this plugin process.
 
 ## Migration
 
-This version replaces the old `*/rpm` and `*/concurrent` Redis counters with
-`inferbraid:quota:{<sha256(namespace, authDomain, subject)>}:{active,rpm,owner:*}`.
-The formats are not interoperable: roll out all plugin processes together
-after draining in-flight requests (or flush the old keys), and run against a
-Redis that allows `TIME` inside `EVAL`. Mixed old/new processes would count
-quota twice.
+This version replaces the old `<namespace>/<authDomain>/<subject>/rpm` and
+`.../concurrent` counters with three keys per subject window:
+
+- `inferbraid:quota:{<sha256(namespace,authDomain,subject)>}:active` — ZSET of
+  active lease IDs scored by expiry in Unix milliseconds;
+- `...:rpm` — one-minute counter;
+- `...:<sha256(idempotencyKey)>` — owner key holding the active lease ID with
+  `PX` synchronized to that lease's effective expiry (bare hex hash suffix, no
+  `owner:` prefix).
+
+The two formats are not interoperable and **old and new processes must never
+run against the same Redis at the same time** (they would count quota and
+release leases in separate keyspaces). Redis must allow `TIME` inside `EVAL`.
+
+Upgrade (old -> new) and rollback (new -> old) are symmetric:
+
+1. Stop traffic for the release group and drain all in-flight requests.
+2. Wait until every old/new lease has expired (longer of the configured lease
+   TTLs, default 90s) and the previous RPM window has elapsed (60s from the
+   last admission; releases do not refund RPM). Confirm the old keyspace is
+   empty before switching.
+3. Switch **all** plugin processes to the target version together.
+
+Deleting or flushing keys is **not** a substitute for draining: it drops
+active-lease records while requests are still in flight and can re-grant RPM
+quota, so both directions can double-admit or double-charge across the switch.
 
 ## Build and test
 
@@ -54,6 +85,15 @@ two real plugin binaries over one Redis instance.
 
 ## Run with the gateway
 
+From the repository root, run `bash examples/plugins/redis-rate-limit/run.sh`.
+This builds the combined gateway test binary once and exercises the real
+plugin processes with in-memory stores. It uses Linux directly or a
+network-isolated Linux container on other hosts. The mock upstream blocks
+the final SSE frame until cancellation; assertions cover 429 with no added
+inference, upgrade, and rollback as a new revision.
+
+For a standalone plugin process, run the following in this module:
+
 ```bash
 # With a real Redis (counter store shared across plugin instances):
 go build -o /tmp/redis-rate-limit .
@@ -66,7 +106,9 @@ go build -o /tmp/redis-rate-limit .
 ```
 
 Declare an `l1@grpc` PluginVersion with stages `["RequestAdmit"]`, mount it on
-the ModelRoute's `requestAdmitPipeline`, publish a release, and send traffic.
+the ModelRoute's `requestAdmitPipeline` with a matching `config` (for the
+example above, `{"namespace":"default","maxRpm":60,"maxConcurrent":1}`),
+publish a release, and send traffic.
 With `maxConcurrent: 1`, hold one SSE stream open: a second concurrent request
 is rejected (429) and the upstream is not called; cancel the first stream and
 a following request succeeds.
