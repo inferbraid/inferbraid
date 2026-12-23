@@ -43,6 +43,10 @@ func TestEmbeddingsGateway(t *testing.T) {
 			t.Error("unexpected embedding request")
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if n == 3 {
+			_, _ = io.WriteString(w, strings.Repeat(" ", 4<<20)+`{}`)
+			return
+		}
 		if n == 2 {
 			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[3]}]}`)
 			return
@@ -66,7 +70,7 @@ func TestEmbeddingsGateway(t *testing.T) {
 		}
 		return string(raw)
 	}
-	for _, input := range []string{`[]`, `[1,2]`, `"x","stream":true`, `"x","encoding_format":"base64"`} {
+	for _, input := range []string{`"x","encoding_format":"base64","Encoding_Format":"float"`, `"x","input":"y"`, `"x","Stream":false`, `[]`, `[1,2]`, `"x","stream":true`, `"x","encoding_format":"base64"`} {
 		send(input, 400)
 	}
 	if calls.Load() != 0 {
@@ -78,7 +82,8 @@ func TestEmbeddingsGateway(t *testing.T) {
 		t.Fatal(got)
 	}
 	send(batch, 502)
-	if calls.Load() != 2 {
+	send(batch, 502)
+	if calls.Load() != 3 {
 		t.Fatalf("calls %d", calls.Load())
 	}
 }

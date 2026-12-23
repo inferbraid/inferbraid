@@ -280,8 +280,16 @@ func TestGatewayObserverIsolatesPayloadAndUsage(t *testing.T) {
 
 func TestGatewayObserverPreservesMissingAndNotApplicableUsage(t *testing.T) {
 	t.Parallel()
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/responses" {
+			_, _ = io.WriteString(w, `{"object":"response","status":"completed","output":[]}`)
+			return
+		}
+		if r.URL.Path == "/v1/messages" {
+			_, _ = io.WriteString(w, `{"type":"message","content":[{"type":"text","text":"ok"}]}`)
+			return
+		}
 		_, _ = io.WriteString(w, `{"choices":[]}`)
 	}))
 	t.Cleanup(upstream.Close)

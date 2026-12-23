@@ -31,7 +31,7 @@ func TestRerankGateway(t *testing.T) {
 		}
 	})
 	const prefix = `{"model":"mock-gpt","query":"q","documents":`
-	for _, suffix := range []string{`[]}`, `["a"],"stream":true}`, `["a"],"top_n":2}`} {
+	for _, suffix := range []string{`["a"],"stream":true,"Stream":false}`, `["a"],"stream":true,"stream":false}`, `["a"],"Query":"b"}`, `[]}`, `["a"],"stream":true}`, `["a"],"top_n":2}`} {
 		send(path, prefix+suffix, 400)
 	}
 	if calls.Load() != 0 {

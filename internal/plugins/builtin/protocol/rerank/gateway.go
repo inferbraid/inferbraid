@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/nativejson"
 )
 
 // ResponseValidator captures request-local cardinality without retaining document text.
@@ -15,7 +17,7 @@ func ResponseValidator(body []byte) (func([]byte) ([]byte, error), error) {
 		Stream    bool     `json:"stream"`
 	}
 	invalid := errors.New("invalid text rerank request")
-	if json.Unmarshal(body, &req) != nil || req.Stream || len(req.Documents) == 0 || strings.TrimSpace(req.Query) == "" {
+	if !nativejson.Valid(body, "model query documents top_n stream") || json.Unmarshal(body, &req) != nil || req.Stream || len(req.Documents) == 0 || strings.TrimSpace(req.Query) == "" {
 		return nil, invalid
 	}
 	for _, doc := range req.Documents {
@@ -33,12 +35,13 @@ func ResponseValidator(body []byte) (func([]byte) ([]byte, error), error) {
 	}
 	return func(raw []byte) ([]byte, error) {
 		var result struct {
+			Error   any `json:"error"`
 			Results []struct {
 				Index *int     `json:"index"`
 				Score *float64 `json:"relevance_score"`
 			} `json:"results"`
 		}
-		if json.Unmarshal(raw, &result) != nil || len(result.Results) != limit {
+		if !nativejson.Valid(raw, "results index relevance_score error") || json.Unmarshal(raw, &result) != nil || result.Error != nil || len(result.Results) != limit {
 			return nil, errors.New("invalid rerank result count")
 		}
 		seen := make(map[int]bool, limit)
