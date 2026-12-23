@@ -456,15 +456,11 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			if scorer == nil {
 				return Decision{}, unavailable("l2_unavailable", stage.MountID)
 			}
-			scoreMeta := in.Meta
-			if builtinStage(stage) && stage.PluginName == "session-sticky" {
-				scoreMeta.Extensions = map[string]any{"headers": map[string]string{"X-InferBraid-Session": in.Affinity}}
-			}
 			var result plugin.ScoreResult
 			degraded, err := invokeStage(stageContext(ctx, in, stage), stage, func(stageCtx context.Context) error {
 				var callErr error
 				result, callErr = scorer.Score(stageCtx, plugin.L2DecisionInput{
-					PoolID: pool.ID, Meta: scoreMeta, Candidates: endpointCandidates,
+					PoolID: pool.ID, Meta: scoreMetadata(in, stage), Candidates: endpointCandidates,
 					AggregatedScores: aggregator.result(endpointCandidates),
 				})
 				return callErr
@@ -1086,4 +1082,13 @@ func illegalCandidate(id string) error {
 
 func unavailable(class, mountID string) error {
 	return &Fault{Class: class, Status: http.StatusServiceUnavailable, Cause: fmt.Errorf("mount %q is unavailable", mountID)}
+}
+
+// scoreMetadata projects only the host-scoped digest into the sticky scorer.
+func scoreMetadata(in DecisionRequest, stage planv1.Stage) meta.RequestMeta {
+	scoreMeta := in.Meta
+	if builtinStage(stage) && stage.PluginName == "session-sticky" {
+		scoreMeta.Extensions = map[string]any{"headers": map[string]string{"X-InferBraid-Session": in.Affinity}}
+	}
+	return scoreMeta
 }

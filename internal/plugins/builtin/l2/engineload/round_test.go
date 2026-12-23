@@ -124,3 +124,11 @@ func BenchmarkEngineScore(b *testing.B) {
 		})
 	}
 }
+
+func TestGPUWithdrawal(t *testing.T) {
+	const a = `DCGM_FI_DEV_GPU_UTIL{gpu="0"} 99`
+	const b = `DCGM_FI_DEV_GPU_UTIL{gpu="1"} 98`
+	for _, bad := range []string{a + "\n" + b, b + "\n" + a, "# missing"} {
+		checkWithdrawal(t, "gpu_percent", "DCGM_FI_DEV_GPU_UTIL 1", bad, "DCGM_FI_DEV_GPU_UTIL 75", .25)
+	}
+}
