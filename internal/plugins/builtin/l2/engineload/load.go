@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"math"
 
+	"github.com/inferbraid/inferbraid/internal/backendpool"
+
 	"github.com/inferbraid/inferbraid/internal/dataplane/signals"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/metrics/common"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -42,11 +44,17 @@ func (i *instance) Score(ctx context.Context, in plugin.L2DecisionInput) (plugin
 	if store == nil {
 		return plugin.ScoreResult{}, nil
 	}
+	if len(in.Candidates) > backendpool.MaxEngineEndpoints {
+		return plugin.ScoreResult{}, nil
+	}
+	values, err := store.EngineValues(ctx, in.Candidates, i.metric)
+	if err != nil || values == nil {
+		return plugin.ScoreResult{}, err
+	}
 	scores := make([]plugin.CandidateScore, 0, len(in.Candidates))
-	for _, c := range in.Candidates {
-		sig, ok := store.LookupAnySource(c.ID, c.Generation, i.metric)
-		v := sig.Value
-		if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || (i.metric != common.SignalLoadWaitingRequests && v > 1) {
+	for index, c := range in.Candidates {
+		v := values[index]
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || (i.metric != common.SignalLoadWaitingRequests && v > 1) {
 			return plugin.ScoreResult{}, nil
 		}
 		switch i.metric {

@@ -3,6 +3,7 @@
 package signals
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -74,6 +75,15 @@ func (s *Store) Upsert(signals []plugin.Signal, keepLate bool) {
 			Generation: sig.Generation,
 			Name:       sig.Name,
 			Source:     sig.Source,
+		}
+		if old, ok := s.byKey[key]; ok && old.Signal.SampledAt.After(sig.SampledAt) {
+			continue
+		}
+		// A zero-duration engine sample withdraws the previous value and
+		// keeps its timestamp as a barrier against out-of-order batches.
+		if (sig.Source == SourceVLLMProm || sig.Source == SourceSGLangProm) && !sig.SampledAt.IsZero() && sig.SampledAt.Equal(sig.ExpiresAt) {
+			s.byKey[key] = Record{Signal: sig, ArrivedAt: now}
+			continue
 		}
 		late := !sig.ExpiresAt.IsZero() && !sig.ExpiresAt.After(now)
 		if late {
@@ -160,7 +170,7 @@ func (s *Store) Stats() (arrived, rejectedLate int64) {
 }
 
 func isFresh(sig plugin.Signal, now time.Time) bool {
-	if sig.ExpiresAt.IsZero() {
+	if sig.ExpiresAt.IsZero() || sig.ExpiresAt.Equal(sig.SampledAt) {
 		return false
 	}
 	// ExpiresAt is exclusive upper bound: equal means stale.
@@ -173,4 +183,39 @@ func (s *Store) NewScope() *Store {
 		return NewStore(nil)
 	}
 	return NewStore(s.clock)
+}
+
+// EngineValues reads one pool's complete metric at one instant. The compiler
+// permits a single engine source. Mixed sources are not comparable.
+func (s *Store) EngineValues(ctx context.Context, candidates []plugin.Candidate, name string) ([]float64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	values := make([]float64, len(candidates))
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := s.clock.Now()
+	source := ""
+	for i, c := range candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		found := false
+		for _, src := range []string{SourceVLLMProm, SourceSGLangProm} {
+			r, ok := s.byKey[Key{EndpointID: c.ID, Generation: c.Generation, Name: name, Source: src}]
+			if !ok || !isFresh(r.Signal, now) {
+				continue
+			}
+			if found || (source != "" && source != src) {
+				return nil, nil
+			}
+			found = true
+			source = src
+			values[i] = r.Signal.Value
+		}
+		if !found {
+			return nil, nil
+		}
+	}
+	return values, nil
 }

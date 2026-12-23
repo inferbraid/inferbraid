@@ -69,31 +69,7 @@ func (i *instance) Close(context.Context) error { return nil }
 
 // CollectSignals scrapes SGLang metrics and emits normalized scheduling signals.
 func (i *instance) CollectSignals(ctx context.Context, in plugin.CollectSignalsInput) (plugin.SignalBatch, error) {
-	page, next, err := common.PageEndpoints(in.Endpoints, in.Cursor, in.Limit)
-	if err != nil {
-		return plugin.SignalBatch{}, plugin.WrapError(plugin.KindInvalidOutput, "bad_cursor", "invalid collect cursor", err)
-	}
-	ttl := time.Duration(i.cfg.TTLSeconds) * time.Second
-	now := i.clock.Now().UTC()
-	out := make([]plugin.Signal, 0)
-	for _, ep := range page {
-		body, err := common.ResolveBody(ctx, ep, i.fetch, i.cfg.Path)
-		if err == nil && len(body) > 0 {
-			if samples, parseErr := common.ParsePromText(body); parseErr == nil {
-				out = append(out, common.BuildMappedSignals(samples, common.NormalizeOptions{
-					Endpoint:        ep,
-					Source:          common.SourceSGLangProm,
-					SemanticVersion: common.SemanticLoadV1,
-					SampledAt:       now,
-					TTL:             ttl,
-					Mappings:        i.cfg.Mappings,
-				}, engineMappings)...)
-			}
-		}
-		out = append(out, common.HealthSignals(ep, now, ttl)...)
-		out = append(out, common.KVSignals(ep, now, ttl)...)
-	}
-	return plugin.SignalBatch{Signals: out, Cursor: next}, nil
+	return common.CollectEngine(ctx, in, i.cfg, i.fetch, i.clock, common.SourceSGLangProm, engineMappings)
 }
 
 var (

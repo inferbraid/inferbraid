@@ -16,7 +16,8 @@ import (
 func TestEngineLoadGateway(t *testing.T) {
 	for engine, metric := range map[string]string{"vllm": "vllm:num_requests_waiting", "sglang": "sglang:num_queue_requests"} {
 		t.Run(engine, func(t *testing.T) {
-			var scrapes atomic.Int32
+			var scrapes, idle atomic.Int32
+			idle.Store(1)
 			mocks := []*mockopenai.Server{mockopenai.New(), mockopenai.New()}
 			endpoints := make([]adminv1.Endpoint, 0, len(mocks))
 			for index, mock := range mocks {
@@ -25,7 +26,11 @@ func TestEngineLoadGateway(t *testing.T) {
 						if r.Header.Get("Authorization") != "" {
 							t.Error("unexpected scrape credentials")
 						}
-						_, _ = fmt.Fprintf(w, "%s %d\n", metric, 9-index*9)
+						load := 9
+						if int(idle.Load()) == index {
+							load = 0
+						}
+						_, _ = fmt.Fprintf(w, "%s %d\n", metric, load)
 						scrapes.Add(1)
 						return
 					}
@@ -45,25 +50,38 @@ func TestEngineLoadGateway(t *testing.T) {
 			})
 			release := publishPlan(t, client, p.admin, "load-"+engine, "", set)
 			waitAdmitted(t, client, p.admin, release.CandidateRevision)
-			deadline := time.Now().Add(3 * time.Second)
-			for scrapes.Load() < 2 && time.Now().Before(deadline) {
-				time.Sleep(10 * time.Millisecond)
-			}
-			if scrapes.Load() < 2 {
-				t.Fatal("metrics not scraped")
-			}
-			for attempt := 1; attempt <= 10; attempt++ {
-				resp := chat(t, client, p.dataURL)
-				_ = resp.Body.Close()
-				if resp.StatusCode != 200 || mocks[0].ChatRequests.Load()+mocks[1].ChatRequests.Load() != int64(attempt) {
-					t.Fatalf("unexpected send on attempt %d status %d", attempt, resp.StatusCode)
+			var expected int32
+			for _, target := range []int32{1, 0} {
+				expected += 2
+				idle.Store(target)
+				deadline := time.Now().Add(8 * time.Second)
+				for scrapes.Load() < expected && time.Now().Before(deadline) {
+					time.Sleep(10 * time.Millisecond)
 				}
-				if mocks[1].ChatRequests.Load() > 0 {
-					return
+				if scrapes.Load() < expected {
+					t.Fatal("missing scrape round")
 				}
-				time.Sleep(20 * time.Millisecond)
+				streak := 0
+				for time.Now().Before(deadline) && streak < 5 {
+					before := mocks[target].ChatRequests.Load()
+					other := mocks[1-target].ChatRequests.Load()
+					resp := chat(t, client, p.dataURL)
+					_ = resp.Body.Close()
+					delta := mocks[target].ChatRequests.Load() - before
+					if resp.StatusCode != 200 || delta+mocks[1-target].ChatRequests.Load()-other != 1 {
+						t.Fatalf("unexpected send status %d", resp.StatusCode)
+					}
+					if delta == 1 {
+						streak++
+					} else {
+						streak = 0
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				if streak != 5 {
+					t.Fatalf("replica %d did not win consistently", target)
+				}
 			}
-			t.Fatal("idle replica never selected")
 		})
 	}
 }
