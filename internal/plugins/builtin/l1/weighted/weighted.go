@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"hash/fnv"
+	"math"
 
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -30,8 +31,10 @@ func (Factory) Manifest() plugin.Manifest {
 	}
 }
 
+// Weights are int64 so the cumulative total cannot overflow at 32-bit pool
+// counts, even though each authorized declaration is bounded to int32.
 type config struct {
-	Weights map[string]int `json:"weights"`
+	Weights map[string]int64 `json:"weights"`
 }
 
 type instance struct {
@@ -65,15 +68,21 @@ func (i *instance) Close(context.Context) error { return nil }
 func (i *instance) Select(ctx context.Context, in plugin.L1DecisionInput) (plugin.SelectResult, error) {
 	type item struct {
 		id     string
-		weight int
+		weight int64
 	}
 	var items []item
-	total := 0
+	var total int64
 	for _, c := range in.Candidates {
 		w := i.cfg.Weights[c.ID]
 		if w == 0 {
 			// weight 0 is failover-only and excluded from regular selection
 			continue
+		}
+		if w < 0 {
+			return plugin.SelectResult{}, plugin.NewError(plugin.KindInvalidOutput, "bad_config", "weight must not be negative")
+		}
+		if total > math.MaxInt64-w {
+			return plugin.SelectResult{}, plugin.NewError(plugin.KindInvalidOutput, "weight_overflow", "total weight exceeds int64 range")
 		}
 		items = append(items, item{id: c.ID, weight: w})
 		total += w
@@ -81,14 +90,17 @@ func (i *instance) Select(ctx context.Context, in plugin.L1DecisionInput) (plugi
 	if total == 0 || len(items) == 0 {
 		return plugin.SelectResult{}, plugin.NewError(plugin.KindNoCapacity, "no_candidate", "no weighted candidate available")
 	}
-	h := fnv.New32a()
+	// A 64-bit hash keeps the sampling space wide enough for cumulative
+	// weights beyond 2^32, so late pools remain reachable. The hash value is
+	// derived from the stable request id, preserving deterministic selection.
+	h := fnv.New64a()
 	_, _ = h.Write([]byte(callSeed(ctx, in)))
-	n := int(h.Sum32() % uint32(total))
+	n := h.Sum64() % uint64(total)
 	for _, it := range items {
-		if n < it.weight {
+		if n < uint64(it.weight) { //nolint:gosec // weight validated non-negative above
 			return plugin.SelectResult{CandidateID: it.id}, nil
 		}
-		n -= it.weight
+		n -= uint64(it.weight) //nolint:gosec // weight validated non-negative above
 	}
 	return plugin.SelectResult{CandidateID: items[len(items)-1].id}, nil
 }

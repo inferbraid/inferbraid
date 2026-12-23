@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -18,6 +19,10 @@ import (
 )
 
 func TestOldSDKContractRejectedByNewHost(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+
 	t.Parallel()
 	sock := startServer(t, "legacy@v0", grpccarrier.TestHandlers{
 		Describe: func(context.Context) (grpccarrier.DescribeResponse, error) {
@@ -33,6 +38,10 @@ func TestOldSDKContractRejectedByNewHost(t *testing.T) {
 }
 
 func TestIncompatibleCapabilityFailsWarmup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+
 	t.Parallel()
 	sock := startServer(t, "needscap@v1", grpccarrier.TestHandlers{
 		Describe: func(context.Context) (grpccarrier.DescribeResponse, error) {
@@ -64,6 +73,10 @@ func TestIncompatibleCapabilityFailsWarmup(t *testing.T) {
 }
 
 func TestOldAndNewVersionsCoexist(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+
 	t.Parallel()
 	sockV1 := startServer(t, "quota@v1", grpccarrier.TestHandlers{})
 	sockV2 := startServer(t, "quota@v2", grpccarrier.TestHandlers{})
@@ -132,6 +145,10 @@ func TestOldAndNewVersionsCoexist(t *testing.T) {
 }
 
 func TestBadBufferAndTimeout(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+
 	t.Parallel()
 	sock := startServer(t, "slow@v1", grpccarrier.TestHandlers{
 		Score: func(ctx context.Context, _ grpccarrier.L2DecisionRequest) (grpccarrier.ScoreResponse, error) {
@@ -191,6 +208,10 @@ func TestBadBufferAndTimeout(t *testing.T) {
 }
 
 func TestLeaseBearingServiceRestart(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+
 	t.Parallel()
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "quota.sock")
@@ -248,6 +269,10 @@ func TestLeaseBearingServiceRestart(t *testing.T) {
 }
 
 func TestStageVectorAcrossCarriers(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+
 	t.Parallel()
 	candidates := []plugin.Candidate{
 		{ID: "a", Attrs: map[string]string{"weight": "1"}},

@@ -48,10 +48,13 @@ func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[
 // observerDelivery tracks the server-wide in-flight budget. The mutex only
 // protects bookkeeping; observer code and waiters never hold it.
 type observerDelivery struct {
-	mu      sync.Mutex
-	active  int
-	idle    chan struct{}
-	dropped atomic.Uint64
+	mu            sync.Mutex
+	active        int
+	idle          chan struct{}
+	dropped       atomic.Uint64 // host-side, before the plugin is called
+	pluginDropped atomic.Uint64 // reported by a valid EventAck
+	invalidAcks   atomic.Uint64 // negative or non-matching ack counts
+	errors        atomic.Uint64 // plugin/transport failures
 }
 
 func (d *observerDelivery) tryStart() bool {
@@ -102,6 +105,25 @@ func (s *Server) DroppedObserverDeliveries() uint64 {
 	return s.observerDelivery.dropped.Load()
 }
 
+// ObserverAckStats reports best-effort delivery outcomes without affecting
+// the request path. The first release does not replay batches whose ack is
+// unknown or invalid, so loss stays observable instead of being retried.
+type ObserverAckStats struct {
+	LocalDropped  uint64
+	PluginDropped uint64
+	InvalidAcks   uint64
+	Errors        uint64
+}
+
+func (s *Server) ObserverAckStats() ObserverAckStats {
+	return ObserverAckStats{
+		LocalDropped:  s.observerDelivery.dropped.Load(),
+		PluginDropped: s.observerDelivery.pluginDropped.Load(),
+		InvalidAcks:   s.observerDelivery.invalidAcks.Load(),
+		Errors:        s.observerDelivery.errors.Load(),
+	}
+}
+
 func (s *Server) emitHostObservers(pinned *plan.PinnedPlan, event observerEvent) {
 	if len(s.HostObservers) == 0 {
 		return
@@ -142,7 +164,20 @@ func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []plugin.Obser
 			ctx = plugin.WithCall(ctx, plugin.CallContext{
 				RequestID: event.requestID, AttemptID: event.attemptID, Mode: plugin.CallModeLive,
 			})
-			_, _ = observer.ConsumeEvents(ctx, plugin.EventBatch{Events: []plugin.Event{event.project(id)}})
+			batch := plugin.EventBatch{Events: []plugin.Event{event.project(id)}}
+			ack, err := observer.ConsumeEvents(ctx, batch)
+			switch {
+			case err != nil:
+				// Delivery is best-effort. An unknown outcome is not replayed in
+				// the first release; the request path never waits for an ack.
+				s.observerDelivery.errors.Add(1)
+			case int64(ack.Accepted) < 0 || int64(ack.Dropped) < 0 ||
+				int64(ack.Accepted)+int64(ack.Dropped) != int64(len(batch.Events)):
+				s.observerDelivery.invalidAcks.Add(1)
+			default:
+				// Non-negative was checked above; the conversion is safe.
+				s.observerDelivery.pluginDropped.Add(uint64(ack.Dropped)) //nolint:gosec // checked non-negative above
+			}
 		}(id)
 	}
 }

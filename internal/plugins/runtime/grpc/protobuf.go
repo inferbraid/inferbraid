@@ -3,11 +3,13 @@ package grpccarrier
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -95,13 +97,19 @@ func (f *ProtobufFactory) Create(ctx context.Context, config []byte) (plugin.Ins
 		conn: conn, limits: f.limits, config: slices.Clone(config),
 		configID: fmt.Sprintf("sha256:%x", sha256.Sum256(config)),
 		l1:       pluginv1.NewL1Client(conn),
-		l2:       pluginv1.NewL2Client(conn), slots: make(chan struct{}, f.limits.MaxConcurrency),
+		l2:       pluginv1.NewL2Client(conn),
+		observer: pluginv1.NewObserverClient(conn),
+		slots:    make(chan struct{}, f.limits.MaxConcurrency),
 	}
 	ready = true
-	if m.Category == plugin.CategoryL1 {
+	switch m.Category {
+	case plugin.CategoryL1:
 		return &protobufL1{i}, nil
+	case plugin.CategoryObserver:
+		return &protobufObserver{i}, nil
+	default:
+		return &protobufL2{i}, nil
 	}
-	return &protobufL2{i}, nil
 }
 
 type protobufInstance struct {
@@ -111,6 +119,7 @@ type protobufInstance struct {
 	configID string
 	l1       pluginv1.L1Client
 	l2       pluginv1.L2Client
+	observer pluginv1.ObserverClient
 	slots    chan struct{}
 }
 
@@ -189,7 +198,129 @@ func (i *protobufL1) Filter(ctx context.Context, in plugin.L1DecisionInput) (plu
 	return plugin.FilterResult{CandidateIDs: out.GetCandidateIds()}, err
 }
 
+// RequestAdmit is once-per-logical-request admission. The idempotency key is
+// stable across attempts; the lease scope comes from the plugin and is
+// rechecked by the host before it is used.
+func (i *protobufL1) RequestAdmit(ctx context.Context, in plugin.RequestAdmitInput) (plugin.AdmitResult, error) {
+	call := i.callContext(ctx)
+	req := &pluginv1.AdmitRequest{
+		MountId: call.MountId, RequestId: call.RequestId, AttemptId: call.AttemptId,
+		IdempotencyKey: in.IdempotencyKey, Subject: protobufSubject(in.Subject),
+		Call: call, Attrs: maps.Clone(in.Attrs),
+	}
+	out, err := invokeProto(ctx, i.protobufInstance, req, i.l1.RequestAdmit)
+	if err != nil {
+		return plugin.AdmitResult{}, err
+	}
+	return admitFromProto(out), nil
+}
+
+func (i *protobufL1) RenewLease(ctx context.Context, lease plugin.Lease, key string) (plugin.Lease, error) {
+	req := &pluginv1.LeaseRequest{Lease: leaseToProto(lease), IdempotencyKey: key}
+	out, err := invokeProto(ctx, i.protobufInstance, req, i.l1.RenewLease)
+	if err != nil {
+		return plugin.Lease{}, err
+	}
+	return leaseFromProto(out.GetLease())
+}
+
+func (i *protobufL1) ReleaseLease(ctx context.Context, lease plugin.Lease, key string) error {
+	req := &pluginv1.LeaseRequest{Lease: leaseToProto(lease), IdempotencyKey: key}
+	_, err := invokeProto(ctx, i.protobufInstance, req, i.l1.ReleaseLease)
+	return err
+}
+
+func (i *protobufL1) OnFinish(ctx context.Context, lease plugin.Lease, reason plugin.FinishReason) error {
+	req := &pluginv1.FinishRequest{Lease: leaseToProto(lease), Reason: string(reason)}
+	_, err := invokeProto(ctx, i.protobufInstance, req, i.l1.OnFinish)
+	return err
+}
+
+func protobufSubject(s meta.Subject) *pluginv1.Subject {
+	return &pluginv1.Subject{Id: s.ID, AuthDomain: s.AuthDomain}
+}
+
+func admitFromProto(out *pluginv1.AdmitResponse) plugin.AdmitResult {
+	result := plugin.AdmitResult{
+		Rejected: out.GetRejected(), NoCapacity: out.GetNoCapacity(),
+		RejectCode: out.GetRejectCode(), RejectMessage: out.GetRejectMessage(),
+	}
+	if lease, err := leaseFromProto(out.GetLease()); err == nil && lease.ID != "" {
+		result.Lease = &lease
+	}
+	return result
+}
+
+func leaseToProto(lease plugin.Lease) *pluginv1.Lease {
+	out := &pluginv1.Lease{
+		Id: lease.ID, Scope: string(lease.Scope), ResourceId: lease.ResourceID,
+		IdempotencyKey: lease.IdempotencyKey,
+	}
+	if !lease.ExpiresAt.IsZero() {
+		out.ExpiresUnixMs = lease.ExpiresAt.UnixMilli()
+	}
+	return out
+}
+
+func leaseFromProto(in *pluginv1.Lease) (plugin.Lease, error) {
+	if in == nil {
+		return plugin.Lease{}, nil
+	}
+	lease := plugin.Lease{
+		ID: in.GetId(), Scope: plugin.LeaseScope(in.GetScope()),
+		ResourceID: in.GetResourceId(), IdempotencyKey: in.GetIdempotencyKey(),
+	}
+	if in.GetExpiresUnixMs() > 0 {
+		lease.ExpiresAt = time.UnixMilli(in.GetExpiresUnixMs())
+	}
+	return lease, nil
+}
+
 const maxExecutionPlanBytes = 64 << 10
+
+// protobufObserver delivers bounded, redacted events over the public
+// Observer.ConsumeEvents RPC. The first release is best-effort: the host
+// never replays an unknown or invalid acknowledgement.
+type protobufObserver struct{ *protobufInstance }
+
+func (i *protobufObserver) ConsumeEvents(ctx context.Context, batch plugin.EventBatch) (plugin.EventAck, error) {
+	call := i.callContext(ctx)
+	req := &pluginv1.EventBatch{BatchId: call.CallId, Events: make([]*pluginv1.Event, 0, len(batch.Events))}
+	if req.BatchId == "" {
+		req.BatchId = call.RequestId
+	}
+	for _, event := range batch.Events {
+		payload, err := json.Marshal(event.Payload)
+		if err != nil {
+			return plugin.EventAck{}, plugin.NewError(plugin.KindInvalidOutput, "event_not_serializable", err.Error())
+		}
+		req.Events = append(req.Events, &pluginv1.Event{
+			Id: event.ID, RequestId: event.RequestID, AttemptId: event.AttemptID,
+			Type: event.Type, PayloadJson: payload, Usage: protobufEventUsage(event.Payload),
+		})
+	}
+	out, err := invokeProto(ctx, i.protobufInstance, req, i.observer.ConsumeEvents)
+	if err != nil {
+		return plugin.EventAck{Dropped: len(batch.Events)}, err
+	}
+	ack := plugin.EventAck{Accepted: int(out.GetAccepted()), Dropped: int(out.GetDropped())}
+	if ack.Accepted < 0 || ack.Dropped < 0 || ack.Accepted+ack.Dropped != len(batch.Events) {
+		return plugin.EventAck{}, plugin.NewError(plugin.KindInvalidOutput, "invalid_event_ack",
+			"event ack counts must be non-negative and sum to the batch size")
+	}
+	return ack, nil
+}
+
+func protobufEventUsage(payload map[string]any) *pluginv1.Usage {
+	wire := eventUsage(payload)
+	if wire == nil {
+		return nil
+	}
+	return &pluginv1.Usage{
+		Availability: wire.Availability, Semantics: wire.Semantics,
+		InputTokens: wire.InputTokens, OutputTokens: wire.OutputTokens, TotalTokens: wire.TotalTokens,
+	}
+}
 
 type protobufL2 struct{ *protobufInstance }
 
@@ -255,9 +386,11 @@ func (i *protobufL2) Pick(ctx context.Context, in plugin.L2DecisionInput) (plugi
 }
 
 var (
-	_ plugin.L1Matcher  = (*protobufL1)(nil)
-	_ plugin.L1Filterer = (*protobufL1)(nil)
-	_ plugin.L2Filterer = (*protobufL2)(nil)
-	_ plugin.L2Scorer   = (*protobufL2)(nil)
-	_ plugin.L2Picker   = (*protobufL2)(nil)
+	_ plugin.L1Matcher       = (*protobufL1)(nil)
+	_ plugin.L1Filterer      = (*protobufL1)(nil)
+	_ plugin.RequestAdmittor = (*protobufL1)(nil)
+	_ plugin.L2Filterer      = (*protobufL2)(nil)
+	_ plugin.L2Scorer        = (*protobufL2)(nil)
+	_ plugin.L2Picker        = (*protobufL2)(nil)
+	_ plugin.Observer        = (*protobufObserver)(nil)
 )

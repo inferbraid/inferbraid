@@ -417,7 +417,7 @@ func (s *compileState) compileRoutes() {
 		s.selectDeclaration(route.Meta, "ModelRoute", route.Meta.Name)
 
 		targets := make([]planv1.PoolTarget, 0, len(route.Spec.Targets))
-		weights := make(map[string]int32, len(route.Spec.Targets))
+		weights := make(map[string]int64, len(route.Spec.Targets))
 		allowedPools := make([]string, 0, len(route.Spec.Targets))
 		for i, target := range route.Spec.Targets {
 			poolName, ok := localReference(ns, target.Pool)
@@ -451,7 +451,7 @@ func (s *compileState) compileRoutes() {
 			}
 			s.usedPools[resourceKey(ns, poolName)] = struct{}{}
 			targets = append(targets, planv1.PoolTarget{Namespace: ns, PoolID: poolName, Weight: target.Weight})
-			weights[poolName] = target.Weight
+			weights[poolName] = int64(target.Weight)
 			allowedPools = append(allowedPools, ns+"/"+poolName)
 		}
 
@@ -1580,12 +1580,12 @@ func mustJSON(value any) json.RawMessage {
 	return raw
 }
 
-func sameWeights(config json.RawMessage, weights map[string]int32) bool {
+func sameWeights(config json.RawMessage, weights map[string]int64) bool {
 	if len(config) == 0 {
 		return false
 	}
 	var parsed struct {
-		Weights map[string]int32 `json:"weights"`
+		Weights map[string]int64 `json:"weights"`
 	}
 	if err := json.Unmarshal(config, &parsed); err != nil || len(parsed.Weights) != len(weights) {
 		return false

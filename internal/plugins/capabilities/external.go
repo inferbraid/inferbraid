@@ -25,15 +25,30 @@ func CheckGRPCPrivileges(required, permissions []string) error {
 
 // ExternalStage reports the carrier/stage combinations enabled by the gateway.
 // The SDK's carrier matrix also includes stages available outside live releases.
+//
+// Live external gRPC mounts are limited to a narrow, privilege-free projection:
+//
+//	PluginInfo Describe/ValidateConfig (required of every external plugin)
+//	L1        RequestAdmit, Match, Filter
+//	L2        Filter, Score, Pick (Pick is fail-closed)
+//	Observer  ConsumeEvents (asynchronous, bounded, best-effort)
+//
+// Every stage receives only its named input view (see sdk/go/plugin). Plugins
+// get no host services, no raw bodies/credentials, and no arbitrary attrs;
+// required capabilities and permissions must be empty. Defaults are fail-closed
+// at the host, bounded by the carrier's deadline/limit config, and pinned to
+// the version warmed at Prepare time.
 func ExternalStage(runtime plugin.Runtime, category plugin.Category, stage string) bool {
 	if runtime != plugin.RuntimeGRPC || !plugin.CarrierSupportsStage(runtime, category, stage) {
 		return false
 	}
 	switch category {
 	case plugin.CategoryL1:
-		return stage == plugin.StageMatch || stage == plugin.StageFilter
+		return stage == plugin.StageRequestAdmit || stage == plugin.StageMatch || stage == plugin.StageFilter
 	case plugin.CategoryL2:
 		return stage == plugin.StageFilter || stage == plugin.StageScore || stage == plugin.StagePick
+	case plugin.CategoryObserver:
+		return stage == plugin.StageConsumeEvents
 	default:
 		return false
 	}

@@ -93,7 +93,15 @@ func (i *instance) Close(context.Context) error { return nil }
 // Pick chooses one candidate. Scores are read from host-aggregated scores
 // first, falling back to test config scores or candidate attr "score".
 // Missing scores are skipped (not treated as 0).
+//
+// Explain and Shadow calls are side-effect free: they neither read nor
+// advance the local in-flight penalty, so repeated diagnostics against the
+// same snapshot stay stable and cannot disturb live traffic accounting.
 func (i *instance) Pick(ctx context.Context, in plugin.L2DecisionInput) (plugin.PickResult, error) {
+	readOnly := false
+	if call, ok := plugin.CallFrom(ctx); ok {
+		readOnly = call.Mode == plugin.CallModeExplain || call.Mode == plugin.CallModeShadow
+	}
 	var aggScores map[string]float64
 	if len(in.AggregatedScores) > 0 {
 		aggScores = make(map[string]float64, len(in.AggregatedScores))
@@ -111,11 +119,13 @@ func (i *instance) Pick(ctx context.Context, in plugin.L2DecisionInput) (plugin.
 			return plugin.PickResult{}, err
 		}
 		adjusted := score
-		i.mu.Lock()
-		n := i.inflight[c.ID]
-		i.mu.Unlock()
-		if n > 0 && i.cfg.InflightPenalty > 0 {
-			adjusted = signalutil.Clamp01(score - i.cfg.InflightPenalty*float64(n))
+		if !readOnly {
+			i.mu.Lock()
+			n := i.inflight[c.ID]
+			i.mu.Unlock()
+			if n > 0 && i.cfg.InflightPenalty > 0 {
+				adjusted = signalutil.Clamp01(score - i.cfg.InflightPenalty*float64(n))
+			}
 		}
 		items = append(items, scored{id: c.ID, score: adjusted})
 	}
@@ -132,9 +142,11 @@ func (i *instance) Pick(ctx context.Context, in plugin.L2DecisionInput) (plugin.
 	default:
 		chosen = pickTopK(items, i.cfg.TopK, seed(ctx, in))
 	}
-	i.mu.Lock()
-	i.inflight[chosen]++
-	i.mu.Unlock()
+	if !readOnly {
+		i.mu.Lock()
+		i.inflight[chosen]++
+		i.mu.Unlock()
+	}
 	return plugin.PickResult{CandidateID: chosen}, nil
 }
 

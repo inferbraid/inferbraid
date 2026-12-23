@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 
 func startUDSServer(t *testing.T, versionID string, handlers grpccarrier.TestHandlers) string {
 	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
 	sock := filepath.Join(t.TempDir(), "plugin.sock")
 	srv := &grpccarrier.Server{VersionID: versionID, Handlers: handlers}
 	ln, err := srv.ListenAndServe("unix", sock)

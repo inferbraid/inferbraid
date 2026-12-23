@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -69,6 +70,9 @@ func (s fakeProtoPickerServer) Pick(_ context.Context, req *pluginv1.L2DecisionR
 
 func startFakeProtoPicker(t *testing.T, onPick func(*pluginv1.L2DecisionRequest) (*pluginv1.PickResponse, error)) plugin.L2Picker {
 	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
 	socket := filepath.Join(t.TempDir(), "pick.sock")
 	var lc net.ListenConfig
 	lis, err := lc.Listen(t.Context(), "unix", socket)

@@ -12,6 +12,19 @@
   for L1 Admit and leases. It is not a public Protobuf plugin example.
 - [`l2-score-wasm/`](l2-score-wasm/) generates a WASM carrier test artifact.
   It does not demonstrate publishing a WASM scorer in Core.
+- [`usage-exporter/`](usage-exporter/) is an independent Go module implementing
+  the external `Observer.ConsumeEvents` stage. It writes versioned, redacted
+  usage events and depends only on the public API module.
+- [`redis-rate-limit/`](redis-rate-limit/) is an independent Go module
+  implementing the external `L1.RequestAdmit` stage with RPM and concurrency
+  limits (Redis or in-process memory). Its `run.sh` demonstrates install,
+  publish, a held SSE stream with a rejected concurrent request, upgrade and
+  rollback without recompiling the gateway. Requires Linux for UDS peer
+  identity verification.
+
+Both external-governance examples are independent modules; test them from
+their own directories with `go test ./...` or use
+`scripts/plugin-tool.sh validate|test <dir>`.
 
 Run the Protobuf examples from the repository root:
 

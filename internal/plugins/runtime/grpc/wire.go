@@ -315,12 +315,95 @@ type EventBatchWire struct {
 	Events  []EventWire `json:"events"`
 }
 
+// UsageWire is the versioned usage projection sent to Observer plugins. It
+// carries only upstream-reported counts; missing, partial, zero and
+// not-applicable states stay distinct through the pointer fields and the
+// availability label.
+type UsageWire struct {
+	Availability string `json:"availability,omitempty"`
+	InputTokens  *int64 `json:"inputTokens,omitempty"`
+	OutputTokens *int64 `json:"outputTokens,omitempty"`
+	TotalTokens  *int64 `json:"totalTokens,omitempty"`
+	Semantics    string `json:"semantics,omitempty"`
+}
+
 type EventWire struct {
-	ID          string `json:"id"`
-	RequestID   string `json:"requestId"`
-	AttemptID   string `json:"attemptId"`
-	Type        string `json:"type"`
-	PayloadJSON []byte `json:"payloadJson,omitempty"`
+	ID          string     `json:"id"`
+	RequestID   string     `json:"requestId"`
+	AttemptID   string     `json:"attemptId"`
+	Type        string     `json:"type"`
+	PayloadJSON []byte     `json:"payloadJson,omitempty"`
+	Usage       *UsageWire `json:"usage,omitempty"`
+}
+
+// usageToWire copies a usage projection. A nil result means the event carries
+// no usage at all, which is different from a present but not-applicable usage.
+func usageToWire(u meta.Usage) *UsageWire {
+	if u.Availability == "" && u.InputTokens == nil && u.OutputTokens == nil &&
+		u.TotalTokens == nil && u.Semantics == "" {
+		return nil
+	}
+	return &UsageWire{
+		Availability: string(u.Availability),
+		InputTokens:  cloneInt64Ptr(u.InputTokens),
+		OutputTokens: cloneInt64Ptr(u.OutputTokens),
+		TotalTokens:  cloneInt64Ptr(u.TotalTokens),
+		Semantics:    u.Semantics,
+	}
+}
+
+func cloneInt64Ptr(in *int64) *int64 {
+	if in == nil {
+		return nil
+	}
+	value := *in
+	return &value
+}
+
+// eventUsage extracts the host allowlisted usage view from one event. The host
+// places either a meta.Usage value (usage events) or flattened label/count
+// fields (terminal events) in the event payload; no raw body or credential is
+// ever exposed.
+func eventUsage(payload map[string]any) *UsageWire {
+	if raw, ok := payload["usage"]; ok {
+		switch u := raw.(type) {
+		case meta.Usage:
+			return usageToWire(u)
+		case *meta.Usage:
+			if u != nil {
+				return usageToWire(*u)
+			}
+		}
+	}
+	availability, _ := payload["usageAvailability"].(string)
+	if availability == "" {
+		return nil
+	}
+	semantics, _ := payload["usageSemantics"].(string)
+	return &UsageWire{
+		Availability: availability,
+		Semantics:    semantics,
+		InputTokens:  payloadInt64(payload["inputTokens"]),
+		OutputTokens: payloadInt64(payload["outputTokens"]),
+		TotalTokens:  payloadInt64(payload["totalTokens"]),
+	}
+}
+
+func payloadInt64(value any) *int64 {
+	switch n := value.(type) {
+	case int64:
+		return &n
+	case int:
+		converted := int64(n)
+		return &converted
+	case float64:
+		converted := int64(n)
+		return &converted
+	case *int64:
+		return cloneInt64Ptr(n)
+	default:
+		return nil
+	}
 }
 
 type EventAckWire struct {

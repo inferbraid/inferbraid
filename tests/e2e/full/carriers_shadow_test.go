@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -20,6 +21,10 @@ import (
 // mounts under CallModeShadow after a prepare→activate cycle, proving shadow
 // evaluation does not dial and does not require lease stages.
 func TestFourCarriersShadowHasNoSideEffects(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+
 	candidates := []plugin.Candidate{
 		{ID: "a", Attrs: map[string]string{"weight": "1"}},
 		{ID: "b", Attrs: map[string]string{"weight": "0.25"}},

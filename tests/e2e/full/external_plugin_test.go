@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -145,6 +146,10 @@ func serveProtoPlugin(t *testing.T, socket string, register func(*grpc.Server)) 
 }
 
 func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+
 	dir := t.TempDir()
 	socket, l1Socket := filepath.Join(dir, "score.sock"), filepath.Join(dir, "pools.sock")
 	scorer, poolPolicy := &testScorer{}, &testPoolPolicy{}

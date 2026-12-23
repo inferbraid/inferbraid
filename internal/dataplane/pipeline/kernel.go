@@ -388,9 +388,8 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		if err != nil {
 			return Decision{}, classifyPluginError(err)
 		}
-		if !candidatePresent(poolCandidates, result.CandidateID, "") ||
-			!stageAllowsPool(stage, in.Route.RouteNamespace(), result.CandidateID) {
-			return Decision{}, illegalCandidate(result.CandidateID)
+		if err := validatePoolSelection(poolCandidates, result.CandidateID, stage, in.Route.RouteNamespace()); err != nil {
+			return Decision{}, err
 		}
 		selectedPoolID = result.CandidateID
 	}
@@ -468,12 +467,12 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			if err != nil {
 				return Decision{}, classifyPluginError(err)
 			}
-			if degraded || (stage.Optional && len(result.Scores) == 0) {
-				continue
+			apply, err := scoreResultUsage(stage, result, degraded)
+			if err != nil {
+				return Decision{}, err
 			}
-			if len(result.Scores) == 0 {
-				return Decision{}, &Fault{Class: "l2_score_missing", Status: http.StatusServiceUnavailable,
-					Cause: fmt.Errorf("mount %q returned no scores", stage.MountID)}
+			if !apply {
+				continue
 			}
 			if err := aggregator.merge(endpointCandidates, result.Scores, stage.ScoreWeight); err != nil {
 				return Decision{}, err
@@ -512,9 +511,9 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 					releaser.ReleaseInflight(candidateID)
 				})
 			}
-			candidate, found := pluginCandidateByID(endpointCandidates, result.CandidateID)
-			if !found {
-				return Decision{}, illegalCandidate(result.CandidateID)
+			candidate, err := validateEndpointSelection(endpointCandidates, result.CandidateID)
+			if err != nil {
+				return Decision{}, err
 			}
 			selectedEndpoint = candidate
 			planType = result.PlanType
@@ -814,10 +813,6 @@ func poolSupports(pool planv1.BackendPool, route planv1.AuthorizedRoute) bool {
 	return true
 }
 
-func matchingStages(stages []planv1.Stage, entryID, routeKey, stageName string) []planv1.Stage {
-	return matchingStagesInNamespace(stages, "default", entryID, routeKey, stageName)
-}
-
 func matchingStagesInNamespace(stages []planv1.Stage, namespace, entryID, routeKey, stageName string) []planv1.Stage {
 	wantNamespace := namespaceOrDefault(namespace)
 	prefix := ""
@@ -836,10 +831,6 @@ func matchingStagesInNamespace(stages []planv1.Stage, namespace, entryID, routeK
 		}
 	}
 	return result
-}
-
-func matchingPoolStages(stages []planv1.Stage, poolID, stageName string) []planv1.Stage {
-	return matchingPoolStagesInNamespace(stages, "default", poolID, stageName)
 }
 
 func matchingPoolStagesInNamespace(stages []planv1.Stage, namespace, poolID, stageName string) []planv1.Stage {
@@ -1040,15 +1031,6 @@ func applyScores(candidates []plugin.Candidate, scores []plugin.CandidateScore) 
 		}
 	}
 	return result, nil
-}
-
-func poolByID(pools []planv1.BackendPool, id string) (planv1.BackendPool, bool) {
-	for _, pool := range pools {
-		if pool.ID == id {
-			return pool, true
-		}
-	}
-	return planv1.BackendPool{}, false
 }
 
 func poolByResource(pools []planv1.BackendPool, namespace, id string) (planv1.BackendPool, bool) {
