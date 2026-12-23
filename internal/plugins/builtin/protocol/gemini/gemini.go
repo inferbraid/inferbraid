@@ -113,13 +113,13 @@ func Usage(body []byte, stream bool) meta.Usage {
 			return
 		}
 		counts := response.Usage
-		if counts.Input != nil {
+		if counts.Input != nil && *counts.Input >= 0 {
 			u.InputTokens = counts.Input
 		}
-		if counts.Output != nil {
+		if counts.Output != nil && *counts.Output >= 0 {
 			u.OutputTokens = counts.Output
 		}
-		if counts.Total != nil {
+		if counts.Total != nil && *counts.Total >= 0 {
 			u.TotalTokens = counts.Total
 		}
 	}
@@ -203,11 +203,32 @@ func ValidateResponse(raw []byte) ([]byte, error) {
 
 // NewStream validates a single inline generation.
 func NewStream() *nativejson.Stream {
-	return &nativejson.Stream{Check: check, Trailer: func(data []byte) bool {
-		var fields map[string]json.RawMessage
-		return json.Unmarshal(data, &fields) == nil && fields["usageMetadata"] != nil && fields["candidates"] == nil && fields["promptFeedback"] == nil
-	}, Parse: func(data []byte) (meta.Usage, bool) {
-		u := Usage(data, false)
-		return u, u.Availability != meta.UsageMissing
-	}}
+	var final meta.Usage
+	trailerSeen := false
+	return &nativejson.Stream{
+		Check: func(data []byte) (bool, error) {
+			terminal, err := check(data)
+			if terminal {
+				final = Usage(data, false)
+			}
+			return terminal, err
+		},
+		Trailer: func(data []byte) bool {
+			var fields map[string]json.RawMessage
+			if trailerSeen || json.Unmarshal(data, &fields) != nil || len(fields) != 1 || fields["usageMetadata"] == nil {
+				return false
+			}
+			u := Usage(data, false)
+			if u.Availability == meta.UsageMissing || conflicting(final.InputTokens, u.InputTokens) || conflicting(final.OutputTokens, u.OutputTokens) || conflicting(final.TotalTokens, u.TotalTokens) {
+				return false
+			}
+			trailerSeen = true
+			return true
+		},
+		Parse: func(data []byte) (meta.Usage, bool) {
+			u := Usage(data, false)
+			return u, u.Availability != meta.UsageMissing
+		}}
 }
+
+func conflicting(a, b *int64) bool { return a != nil && b != nil && *a != *b }

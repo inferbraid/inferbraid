@@ -292,3 +292,31 @@ data: {"candidatesTokenCount":3,"totalTokenCount":3}}
 		t.Fatal(u)
 	}
 }
+
+func TestGeminiAccountingTrailers(t *testing.T) {
+	const base = "/v1beta/models/model-a:"
+	c := nativeCase{"gemini.generateContent", base + "generateContent", `{"contents":[{"parts":[{"text":"hi"}]}]}`}
+	const stop = `{"candidates":[{"finishReason":"STOP"}]}`
+	const withZero = `{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":0}}`
+	c.run(t, strings.Replace(withZero, ":0", ":-1", 1), false, 502)
+	c.path = base + "streamGenerateContent?alt=sse"
+	frame := func(raw string) string { return "data: " + raw + "\n\n" }
+	good := frame(`{"usageMetadata":{"totalTokenCount":3}}`)
+	for _, bad := range []string{`{"usageMetadata":{"totalTokenCount":-1}}`, `{"usageMetadata":{"promptTokenCount":-1}}`, `{"usageMetadata":{"candidatesTokenCount":-1}}`, `{"usageMetadata":{"totalTokenCount":3,"totalTokenCount":4}}`, `{"usageMetadata":{"totalToKenCount":-1}}`, `{"usageMetadata":{"totalTokenCount":"3"}}`} {
+		c.run(t, frame(bad), true, 502)
+		u := c.run(t, frame(stop)+frame(bad), true, 0)
+		if u.Availability != meta.UsageMissing || u.TotalTokens != nil {
+			t.Fatal(u)
+		}
+	}
+	for _, extra := range []string{good, frame(`{"usageMetadata":{"totalTokenCount":4}}`), frame(`{"usageMetadata":{"totalTokenCount":-1}}`)} {
+		u := c.run(t, frame(stop)+good+extra, true, 0)
+		if u.Availability != meta.UsagePartial || u.TotalTokens == nil || *u.TotalTokens != 3 || u.InputTokens != nil {
+			t.Fatal(u)
+		}
+	}
+	u := c.run(t, frame(withZero)+good, true, 0)
+	if u.TotalTokens == nil || *u.TotalTokens != 0 {
+		t.Fatal(u)
+	}
+}
