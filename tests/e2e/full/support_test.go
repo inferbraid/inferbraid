@@ -214,7 +214,7 @@ func putProtocolDeclarations(t *testing.T, client *http.Client, adminURL, poolAU
 		poolAKind = "self_hosted"
 	}
 	caps := map[string]string{"operation": operation, "streaming": streaming}
-	if operation == "anthropic.messages" {
+	if operation == "anthropic.messages" || operation == "openai.responses" {
 		caps["tools"] = "true"
 		caps["tool_stream"] = "true"
 		caps["structured_output"] = "true"

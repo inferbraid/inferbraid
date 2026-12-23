@@ -13,12 +13,17 @@ lives in this plugin process.
   several isolated mounts; the subject comes from the host-trusted identity.
 - **RPM** uses a one-minute counter in Redis (or in-process memory when
   `--redis` is empty, for tests/single-process demos).
-- **Concurrency** is a lease-scoped counter. `ReleaseLease` / `OnFinish`
-  always reclaim it; cancellation and stream abort end in `OnFinish`, while an
-  RPM quota is never refunded when a request ends.
+- **Concurrency** is tracked by active lease identity in one atomic store
+  transition (a Lua script on Redis, a mutex on memory). `RenewLease` extends
+  expiry only when the lease ID still owns the active slot; expired or replaced
+  leases cannot be revived. `ReleaseLease` / `OnFinish` reclaim the slot
+  atomically and idempotently by lease ID, so a duplicate or delayed release
+  never frees a successor lease. An RPM quota is never refunded when a request
+  ends.
 - **Idempotency**: the host's idempotency key is stable across failover
-  attempts. Re-admitting the same key reuses its lease without consuming
-  another slot, so an admitted request is never charged twice.
+  attempts. Re-admitting the same key recovers the active lease ID from the
+  shared store without consuming another slot, so an admitted request is never
+  charged twice and its release cannot decrement another request's slot.
 - **Read-only modes** (`shadow` / `explain`) do not consume quota.
 - **TPM** is intentionally not in v1: the admission view does not carry a
   reserved/estimated token contract, so charging by tokens is deferred until
@@ -27,12 +32,25 @@ lives in this plugin process.
   upstream calls. A required plugin that is missing or fails preparation is
   fail-closed (503).
 
+## Migration
+
+This version replaces the old `*/rpm` and `*/concurrent` Redis counters with
+`inferbraid:quota:{<sha256(namespace, authDomain, subject)>}:{active,rpm,owner:*}`.
+The formats are not interoperable: roll out all plugin processes together
+after draining in-flight requests (or flush the old keys), and run against a
+Redis that allows `TIME` inside `EVAL`. Mixed old/new processes would count
+quota twice.
+
 ## Build and test
 
 ```bash
 cd examples/plugins/redis-rate-limit
-go test ./...
+go test -race ./...
 ```
+
+Tests cover both the memory backend and an isolated local `redis-server`
+(skipped when `redis-server` is not on `PATH`); a two-process test exercises
+two real plugin binaries over one Redis instance.
 
 ## Run with the gateway
 
