@@ -161,6 +161,7 @@ data: {"type":"message_stop"}
 func TestNativeResponses(t *testing.T) {
 	const prefix = `{"model":"model-a","input":"hi","store":false`
 	c := nativeCase{"openai.responses", "/v1/responses", prefix + "}"}
+	c.httpErrors(t)
 	c.cancel(t)
 	for _, bad := range []string{"oops", `{"object":"response","output":[],"status":"failed"}`, `{"object":"response","status":"incomplete","output":[]}`, `{"object":"response","status":"completed","output":[42]}`} {
 		c.run(t, bad, false, 502)
