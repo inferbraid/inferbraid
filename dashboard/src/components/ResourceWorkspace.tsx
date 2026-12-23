@@ -103,15 +103,15 @@ export function ResourceWorkspace({
   }, [onProbeUpstream, client])
   const probeAvailable = Boolean(onProbeUpstream || client)
 
-  function openCreate(kind: NewResourceKind, entryId?: string) {
+  const openCreate = useCallback((kind: NewResourceKind, entryId?: string) => {
     setCreatingEntryId(entryId)
     setCreating(kind)
-  }
+  }, [])
 
-  function openViewWithRouteFilter(entryId: string) {
+  const openViewWithRouteFilter = useCallback((entryId: string) => {
     setRouteFilter(entryId)
     onOpenView('route')
-  }
+  }, [onOpenView])
 
   function deleteRequest(resource: ListedResource) {
     const references = findResourceReferences(resource, { resources, pools, routes })
@@ -119,7 +119,7 @@ export function ResourceWorkspace({
     else onDeleteRequest(resource)
   }
 
-  function probePool(resource: ListedResource) {
+  const probePool = useCallback((resource: ListedResource) => {
     const key = `${resource.meta.namespace}/${resource.meta.name}`
     setProbes((prev) => ({ ...prev, [key]: { ...prev[key], loading: true, error: undefined } }))
     void probeUpstream(resource.meta.namespace, { poolName: resource.meta.name })
@@ -128,7 +128,7 @@ export function ResourceWorkspace({
         ...prev,
         [key]: { loading: false, error: err instanceof Error ? err.message : 'Probe failed' },
       })))
-  }
+  }, [probeUpstream])
 
   const rowExtras = useMemo<((resource: ListedResource) => ReactNode) | undefined>(() => {
     if (view === 'pool' && probeAvailable) {
@@ -184,7 +184,7 @@ export function ResourceWorkspace({
       }
     }
     return undefined
-  }, [view, probeAvailable, pools, routes, resources, probes, onSelect, probeUpstream])
+  }, [view, probeAvailable, pools, routes, resources, probes, onSelect, openCreate, openViewWithRouteFilter, probePool])
 
   return (
     <>
