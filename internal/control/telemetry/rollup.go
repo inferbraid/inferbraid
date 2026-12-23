@@ -65,7 +65,11 @@ func upsertRollup(ctx context.Context, tx *sql.Tx, row RequestLogRow, bind rebin
 	err5 := int64(0)
 	switch {
 	case row.StatusCode >= 200 && row.StatusCode < 300:
-		success = 1
+		// An interrupted response retains the committed status. It is
+		// neither a success nor an HTTP 4xx/5xx response.
+		if row.FailureKind == "" && (row.Result == "" || row.Result == "completed") {
+			success = 1
+		}
 	case row.StatusCode >= 400 && row.StatusCode < 500:
 		err4 = 1
 	case row.StatusCode >= 500:

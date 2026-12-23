@@ -66,7 +66,7 @@ func parseConfig(raw []byte) (config, error) {
 		return config{}, errors.New("lease TTL exceeds one day")
 	}
 	if cfg.LeaseTTLMS <= 0 {
-		cfg.LeaseTTLMS = defaultTTL.Milliseconds()
+		return config{}, errors.New("lease TTL must be positive")
 	}
 	return cfg, nil
 }
@@ -112,11 +112,14 @@ func (l *limiter) ValidateConfig(ctx context.Context, req *pluginv1.ValidateConf
 		}
 	}
 	raw := bytes.TrimSpace(req.GetConfig())
-	{
-		cfg, err := parseConfig(raw)
-		if err != nil || cfg.Redis != "" || cfg.Namespace != l.cfg.Namespace || cfg.MaxRPM != l.cfg.MaxRPM || cfg.MaxConcurrent != l.cfg.MaxConcurrent || cfg.LeaseTTLMS != l.cfg.LeaseTTLMS {
-			return &pluginv1.ValidateConfigResponse{Reason: "policy must match the plugin process configuration"}, nil
-		}
+	if len(raw) == 0 || string(raw) == "{}" {
+		return &pluginv1.ValidateConfigResponse{Reason: "mount config required"}, nil
+	}
+	cfg, err := parseConfig(raw)
+	if err != nil || cfg.Redis != "" || cfg.Namespace != l.cfg.Namespace ||
+		cfg.MaxRPM != l.cfg.MaxRPM || cfg.MaxConcurrent != l.cfg.MaxConcurrent ||
+		cfg.LeaseTTLMS != l.cfg.LeaseTTLMS {
+		return &pluginv1.ValidateConfigResponse{Reason: "mount config must match the plugin process configuration"}, nil
 	}
 	return &pluginv1.ValidateConfigResponse{Ok: true}, nil
 }
@@ -150,8 +153,7 @@ func (l *limiter) apply(ctx context.Context, action string, lease *pluginv1.Leas
 		action: action, resource: lease.GetResourceId(), id: lease.GetId(),
 		key: fmt.Sprintf("%x", sha256.Sum256([]byte(lease.GetIdempotencyKey()))), cfg: l.cfg,
 	}
-	expires := time.Now().UnixMilli() + op.cfg.LeaseTTLMS
-	id, err := l.store.apply(ctx, op)
+	id, expires, err := l.store.apply(ctx, op)
 	if err != nil {
 		return "", status.Error(codes.Unavailable, "quota store unavailable")
 	}

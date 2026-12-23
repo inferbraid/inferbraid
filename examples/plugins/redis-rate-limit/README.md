@@ -8,29 +8,40 @@ lives in this plugin process.
 
 ## Contract decisions
 
-- **Scope** uses a digest of the namespace, authentication domain and trusted
-  subject. The v1 AdmitRequest has no namespace field. Deploy one instance
-  per namespace and policy. The mount config must match the process limits
-  and namespace exactly. The host supplies the compiled namespace as
+- **One process policy**: `namespace`, `maxRpm`, `maxConcurrent`, and
+  `leaseTtlMs` are fixed at process start (`--redis` is process-only). Each
+  mount's `config` must be non-empty and match those values exactly;
+  `ValidateConfig` rejects empty or mismatched mounts (for example a process
+  with `maxConcurrent: 4` and a mount with `maxConcurrent: 1`) so admission can
+  never apply a different quota than the one validated. The default quota
+  namespace is `default`; it is configured explicitly for other namespaces.
+  Use a separate process/socket per policy and namespace. Keep all replicas
+  on the same limits. The default TTL is 90000 ms (range 1–86400000 ms).
+  Gateways and Redis need synchronized clocks for absolute expiration times.
+- **Keys** hash `(namespace, authDomain, subject)` into one isolated subject
+  window; the subject comes from the host-trusted identity.
+- **RPM** uses a one-minute counter in Redis (or in-process memory when
+  `--redis` is empty, for tests/single-process demos).
+- **Concurrency** is tracked by active lease identity in one atomic store
+  transition (a Lua script on Redis, a mutex on memory). `RenewLease` extends
+  expiry only when the lease ID still owns the active slot; expired or replaced
+  leases cannot be revived. `ReleaseLease` / `OnFinish` reclaim the slot
+  atomically and idempotently by lease ID, so a duplicate or delayed release
+  never frees a successor lease. An RPM quota is never refunded when a request
+  ends.
+- **Idempotency**: the host's idempotency key is stable across failover
+  attempts. Re-admitting the same key recovers the active lease ID from the
+  shared store without consuming another slot, so an admitted request is never
+  charged twice and its release cannot decrement another request's slot.
+  Replays and renewals never shorten an active lease's expiry, and the owner
+  key's TTL is synchronized with that expiry across instances.
+  The host supplies the compiled namespace as
   `inferbraid-mount-namespace` gRPC metadata on ValidateConfig. Upgrade hosts
   before deploying this plugin. Missing or conflicting metadata fails warmup.
-  The maximum lease TTL is one day. Configure the Redis address only on the process.
-- **RPM** counts successful new admissions in a fixed one-minute window
-  beginning at the first admission. Rejection, renewal and active replay do
-  not increment the counter. Release does not refund it.
-- **Concurrency** uses an atomic Redis Lua transition, server time and one
-  expiry per lease. Renewal extends the active member and request mapping.
-  Release and finish compare lease identity, so an old cleanup cannot remove
-  a replacement. A retry with the same subject and request key returns the
-  same live lease. After expiry or release, the key can start a new admission.
 - **Availability** requires Redis EVAL access when Redis is configured.
   A command uses a dedicated connection with a two-second upper bound.
   A lost response is not replayed automatically. An unclaimed slot expires.
   The memory mode is process-local, for small demos only.
-- **Upgrade** uses a new key format. Drain old clients and wait for their
-  quota windows and leases to expire before switching. Old and new counters
-  cannot enforce a joint limit. The example assumes a trusted local Redis
-  network and does not provide TLS, authentication or cluster failover.
 - **Read-only modes** (`shadow` / `explain`) do not consume quota.
 - **TPM** is intentionally not in v1: the admission view does not carry a
   reserved/estimated token contract, so charging by tokens is deferred until
@@ -41,12 +52,36 @@ lives in this plugin process.
 
 ## Migration
 
-This version replaces the old `*/rpm` and `*/concurrent` Redis counters with
-`inferbraid:quota:{<sha256(namespace, authDomain, subject)>}:{active,rpm,policy,<sha256(idempotencyKey)>}`.
-For upgrade and rollback, stop new admissions, keep outgoing processes
-renewing and cleaning up until verified drain, then wait for all residual leases
-and the last RPM window to expire before switching and reopening admission.
-A disconnect does not prove drain. Never flush counters or mix formats.
+This version replaces the old `<namespace>/<authDomain>/<subject>/rpm` and
+`.../concurrent` counters with four key types per subject window:
+
+- `inferbraid:quota:{<sha256(namespace,authDomain,subject)>}:active` — ZSET of
+  active lease IDs scored by expiry in Unix milliseconds;
+- `...:policy` binds the shared limits;
+- `...:rpm` — one-minute counter;
+- `...:<sha256(idempotencyKey)>` — owner key holding the active lease ID with
+  `PX` synchronized to that lease's effective expiry (bare hex hash suffix, no
+  `owner:` prefix).
+
+The two formats are not interoperable and **old and new processes must never
+run against the same Redis at the same time** (they would count quota and
+release leases in separate keyspaces). Redis must allow `TIME` inside `EVAL`.
+
+Upgrade (old -> new) and rollback (new -> old) are symmetric:
+
+1. Stop traffic for the release group and drain all in-flight requests.
+   Keep outgoing processes renewing and cleaning up until verified drain.
+   A disconnect does not prove drain.
+2. Wait until every old/new lease has expired (longer of the configured lease
+   TTLs, default 90s) and the previous RPM window has elapsed (60s from the
+   last admission; releases do not refund RPM). Confirm the old keyspace is
+   empty before switching.
+3. Switch **all** plugin processes to the target version together.
+
+Deleting or flushing keys is **not** a substitute for draining: it drops
+active-lease records while requests are still in flight and can re-grant RPM
+quota, so both directions can double-admit or double-charge across the switch.
+
 The policy key binds RPM and concurrency until both the active set and RPM
 window expire. Conflicting limits fail closed. Earlier binaries ignore it,
 so keep identical limits and TTL throughout a same-format rolling upgrade.
@@ -65,6 +100,15 @@ expiry, stale release and store failure. Missing Redis skips those tests.
 
 ## Run with the gateway
 
+From the repository root, run `bash examples/plugins/redis-rate-limit/run.sh`.
+This builds the combined gateway test binary once and exercises the real
+plugin processes with in-memory stores. It uses Linux directly or a
+network-isolated Linux container on other hosts. The mock upstream blocks
+the final SSE frame until cancellation; assertions cover 429 with no added
+inference, upgrade, and rollback as a new revision.
+
+For a standalone plugin process, run the following in this module:
+
 ```bash
 # With a real Redis (counter store shared across plugin instances):
 go build -o /tmp/redis-rate-limit .
@@ -77,8 +121,8 @@ go build -o /tmp/redis-rate-limit .
 ```
 
 Declare an `l1@grpc` PluginVersion with stages `["RequestAdmit"]`, mount it on
-the ModelRoute's `requestAdmitPipeline` with matching config (for example
-`{"namespace":"default","maxRpm":60,"maxConcurrent":1}` for the Redis command),
+the ModelRoute's `requestAdmitPipeline` with a matching `config` (for the
+example above, `{"namespace":"default","maxRpm":60,"maxConcurrent":1}`),
 publish a release, and send traffic.
 With `maxConcurrent: 1`, hold one SSE stream open: a second concurrent request
 is rejected (429) and the upstream is not called; cancel the first stream and

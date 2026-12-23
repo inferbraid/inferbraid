@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,10 +33,15 @@ func TestPluginProcessesShareQuotaLeaseFix(t *testing.T) {
 	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
-	start := func(name string) pluginv1.L1Client {
+	start := func(name string, ttl int) pluginv1.L1Client {
 		t.Helper()
 		sock := filepath.Join(dir, name+".sock")
-		cmd := exec.CommandContext(t.Context(), binary, "--socket", sock, "--redis", redis.addr, "--max-rpm", "3", "--max-concurrent", "1")
+		configPath := filepath.Join(dir, name+".json")
+		cfg := fmt.Sprintf(`{"redis":%q,"namespace":"default","maxRpm":3,"maxConcurrent":1,"leaseTtlMs":%d}`, redis.addr, ttl)
+		if err := os.WriteFile(configPath, []byte(cfg), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), binary, "--socket", sock, "--config", configPath)
 		cmd.Stderr = os.Stderr
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -48,7 +54,7 @@ func TestPluginProcessesShareQuotaLeaseFix(t *testing.T) {
 		t.Cleanup(func() { _ = conn.Close() })
 		return pluginv1.NewL1Client(conn)
 	}
-	a, b := start("one"), start("two")
+	a, b := start("one", 90000), start("two", 100)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	request := func(client pluginv1.L1Client, key string) *pluginv1.AdmitResponse {
@@ -70,19 +76,25 @@ func TestPluginProcessesShareQuotaLeaseFix(t *testing.T) {
 	if got := request(b, "two"); got.GetRejectCode() != "concurrent_exceeded" {
 		t.Fatal(got)
 	}
-	if _, err := b.RenewLease(ctx, &pluginv1.LeaseRequest{Lease: replay.GetLease()}); err != nil {
+	if renewed, err := b.RenewLease(ctx, &pluginv1.LeaseRequest{Lease: replay.GetLease()}); err != nil {
 		t.Fatal(err)
+	} else if replay.GetLease().GetExpiresUnixMs() < original.GetLease().GetExpiresUnixMs() || renewed.GetLease().GetExpiresUnixMs() < original.GetLease().GetExpiresUnixMs() {
+		t.Fatal("short-TTL process reduced the original expiry")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := request(a, "two"); got.GetRejectCode() != "concurrent_exceeded" {
+		t.Fatal("lost long lease after short TTL", got)
 	}
 	if _, err := a.ReleaseLease(ctx, &pluginv1.LeaseRequest{Lease: original.GetLease()}); err != nil {
-		t.Fatal(err)
-	}
-	// Duplicate release from the other process must not decrement the next lease.
-	if _, err := b.OnFinish(ctx, &pluginv1.FinishRequest{Lease: replay.GetLease(), Reason: "canceled"}); err != nil {
 		t.Fatal(err)
 	}
 	second := request(a, "two")
 	if second.GetLease() == nil {
 		t.Fatal("release not visible across processes")
+	}
+	// Duplicate release from the other process must not decrement the next lease.
+	if _, err := b.OnFinish(ctx, &pluginv1.FinishRequest{Lease: replay.GetLease(), Reason: "canceled"}); err != nil {
+		t.Fatal(err)
 	}
 	if got := request(b, "three"); got.GetRejectCode() != "concurrent_exceeded" {
 		t.Fatalf("duplicate release stole the next slot: %v", got)

@@ -30,7 +30,8 @@ func TestConfigValidation(t *testing.T) {
 		{name: "valid", raw: `{"namespace":"team-a","maxRpm":60,"maxConcurrent":1}`, valid: true},
 		{name: "missing limits", raw: `{"namespace":"team-a"}`},
 		{name: "unknown field", raw: `{"namespace":"team-a","maxRpm":1,"maxConcurrent":1,"bogus":2}`},
-		{name: "excessive TTL", raw: `{"maxRpm":1,"maxConcurrent":1,"leaseTtlMs":86400001}`},
+		{name: "zero TTL", raw: `{"maxRpm":1,"maxConcurrent":1,"leaseTtlMs":0}`},
+		{name: "oversized TTL", raw: `{"maxRpm":1,"maxConcurrent":1,"leaseTtlMs":86400001}`},
 		{name: "empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,5 +151,34 @@ func TestDescribe(t *testing.T) {
 		got.GetContractVersion() != contract || got.GetImplementationId() != implID ||
 		len(got.GetStages()) != 4 {
 		t.Fatalf("describe = %v", got)
+	}
+}
+
+func TestMountPolicyMustMatchProcess(t *testing.T) {
+	l := testLimiter(4, 4)
+	l.cfg.Namespace = "team-a"
+	l.cfg.LeaseTTLMS = 3000
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "exact match", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":3000}`, want: true},
+		{name: "default ttl match", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":4}`, want: false},
+		{name: "empty config", raw: ``},
+		{name: "empty object", raw: `{}`},
+		{name: "namespace mismatch", raw: `{"namespace":"other","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":3000}`},
+		{name: "process 4 mount 1", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":1,"leaseTtlMs":3000}`},
+		{name: "rpm mismatch", raw: `{"namespace":"team-a","maxRpm":1,"maxConcurrent":4,"leaseTtlMs":3000}`},
+		{name: "ttl mismatch", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":100}`},
+		{name: "redis in mount", raw: `{"redis":"127.0.0.1:6379","namespace":"team-a","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":3000}`},
+		{name: "unknown field", raw: `{"namespace":"team-a","maxRpm":4,"maxConcurrent":4,"leaseTtlMs":3000,"bogus":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := l.ValidateConfig(context.Background(), &pluginv1.ValidateConfigRequest{Config: []byte(tc.raw)})
+			if err != nil || got.GetOk() != tc.want {
+				t.Fatalf("ValidateConfig(%q) = %v, %v; want ok=%t", tc.raw, got, err, tc.want)
+			}
+		})
 	}
 }
