@@ -78,7 +78,12 @@ func Usage(raw []byte) meta.Usage {
 	if json.Unmarshal(raw, &response) != nil {
 		return u
 	}
-	u.InputTokens, u.TotalTokens = response.Usage.Input, response.Usage.Total
+	if n := response.Usage.Input; n != nil && *n >= 0 {
+		u.InputTokens = n
+	}
+	if n := response.Usage.Total; n != nil && *n >= 0 {
+		u.TotalTokens = n
+	}
 	if u.InputTokens != nil && u.TotalTokens != nil {
 		u.Availability = meta.UsageReported
 	} else if u.InputTokens != nil || u.TotalTokens != nil {
