@@ -449,6 +449,11 @@ func (s *compileState) compileRoutes() {
 					s.addIssue(IssueUnpublishableCapability, resource, "spec.operationId", "rerank requires matching entry, route and pool")
 				}
 			}
+			if route.Spec.OperationID == "gemini.generateContent" || entry.Spec.Protocol.Active == "gemini@builtin" || pool.Spec.Protocol.Active == "gemini@builtin" {
+				if route.Spec.OperationID != "gemini.generateContent" || entry.Spec.Protocol.Active != "gemini@builtin" || pool.Spec.Protocol.Active != "gemini@builtin" || pool.Spec.Capabilities["operation"] != "gemini.generateContent" || pool.Spec.Capabilities["pathRewrite"] != "" {
+					s.addIssue(IssueUnpublishableCapability, resource, "spec.operationId", "gemini requires matching entry, route and pool")
+				}
+			}
 			const messagesMount = "anthropic-messages@builtin"
 			if route.Spec.OperationID == "anthropic.messages" || entry.Spec.Protocol.Active == messagesMount || pool.Spec.Protocol.Active == messagesMount {
 				if route.Spec.OperationID != "anthropic.messages" || entry.Spec.Protocol.Active != messagesMount || pool.Spec.Protocol.Active != messagesMount || pool.Spec.Capabilities["operation"] != "anthropic.messages" || pool.Spec.Capabilities["pathRewrite"] != "" {
@@ -909,7 +914,7 @@ func (s *compileState) compileMount(
 		return planv1.Stage{}, false
 	}
 	config := cloneRaw(mount.Config)
-	if (mount.Active == "rerank@builtin" || mount.Active == "openai-responses@builtin" || mount.Active == "openai-embeddings@builtin" || mount.Active == "anthropic-messages@builtin") && len(config) > 0 {
+	if (mount.Active == "gemini@builtin" || mount.Active == "rerank@builtin" || mount.Active == "openai-responses@builtin" || mount.Active == "openai-embeddings@builtin" || mount.Active == "anthropic-messages@builtin") && len(config) > 0 {
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(config, &fields) != nil || len(fields) != 0 {
 			s.addIssue(IssueUnpublishableCapability, where.resource, where.field+".config", "inline protocol requires default configuration")
@@ -1437,6 +1442,11 @@ var builtinPlugins = map[string]resolvedPlugin{
 		name: "rerank", version: "builtin-v1", category: "protocol", carrier: "builtin",
 		implementationID: "builtin/rerank/1", stages: []string{plugin.StageDecode, plugin.StageEncodeUpstream},
 		executionState: CapabilityExecutable, planCapability: capabilities.Rerank,
+	},
+	"gemini": {
+		name: "gemini", version: "builtin-v1", category: "protocol", carrier: "builtin",
+		implementationID: "builtin/gemini/1", stages: []string{plugin.StageDecode, plugin.StageEncodeUpstream},
+		executionState: CapabilityExecutable, planCapability: capabilities.Gemini,
 	},
 	"anthropic-messages": {
 		name: "anthropic-messages", version: "builtin-v1", category: "protocol", carrier: "builtin",

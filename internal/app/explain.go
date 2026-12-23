@@ -10,6 +10,7 @@ import (
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
 	"github.com/inferbraid/inferbraid/internal/dataplane/pipeline"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/gemini"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -58,6 +59,12 @@ func (e planExplainer) Explain(
 	}
 	operationID := explainOperation(in.Path)
 	routeKey := strings.TrimSpace(in.Model)
+	if pos := strings.LastIndex(in.Path, "/v1beta/models/"); pos >= 0 {
+		if model, _, ok := gemini.ParsePath(in.Path[pos:]); ok {
+			routeKey = model
+			operationID = gemini.Operation
+		}
+	}
 	if routeKey == "" && len(plan.AuthorizedRoutes) > 0 {
 		for _, route := range plan.AuthorizedRoutes {
 			if route.EntryID != entry.EntryID || route.RouteNamespace() != explainNamespace(in.Namespace) {

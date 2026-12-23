@@ -28,6 +28,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/gemini"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaiembeddings"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaireponses"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/rerank"
@@ -423,6 +424,13 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	replayable := int64(len(body)) <= s.MaxReplayBufferBytes
 
 	routeKey, previousResponseID, err := extractRouteKey(entry.MatchMode, requestPath, body)
+	var generationStream bool
+	if operationID == gemini.Operation {
+		routeKey, generationStream, _ = gemini.ParsePath(requestPath)
+		if (!generationStream && r.URL.RawQuery != "") || (generationStream && r.URL.RawQuery != "alt=sse") || gemini.Validate(body) != nil {
+			err = errors.New("invalid_generation_request")
+		}
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
@@ -445,8 +453,18 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	trace.routeKey = route.RouteKey
 	trace.operationID = operationID
 
+	if generationStream {
+		route.RequiredCapabilities = append(append([]string(nil), route.RequiredCapabilities...), "streaming")
+	}
 	var newStream func() *nativejson.Stream
 	var transformJSON func([]byte) ([]byte, error)
+	if operationID == gemini.Operation {
+		if generationStream {
+			newStream = gemini.NewStream
+		} else {
+			transformJSON = gemini.ValidateResponse
+		}
+	}
 	if operationID == "anthropic.messages" {
 		required, validationErr := anthropicmessages.NativeCapabilities(body, r.Header)
 		if validationErr != nil {
@@ -588,7 +606,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			return
 		}
 		decisionBody := body
-		if decision.Pool.UpstreamModel != "" {
+		if operationID != gemini.Operation && decision.Pool.UpstreamModel != "" {
 			decisionBody, err = replaceJSONModel(body, decision.Pool.UpstreamModel)
 			if err != nil {
 				failureKind, resultLabel = "invalid_json", "invalid_request"
@@ -598,7 +616,17 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		}
 		var upstreamURL string
 		if planExecutor == nil {
-			upstreamURL, err = buildTargetURL(decision.Endpoint.Address, entry.PathPrefix, r.URL.Path, r.URL.RawQuery, decision.Pool.Capabilities["pathRewrite"])
+			targetPath, prefix := r.URL.Path, entry.PathPrefix
+			if operationID == gemini.Operation {
+				targetPath, err = gemini.Target(requestPath, decision.Pool.UpstreamModel)
+				if err != nil {
+					failureKind, resultLabel = "invalid_target", "invalid_target"
+					writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "invalid_target"})
+					return
+				}
+				prefix = "/"
+			}
+			upstreamURL, err = buildTargetURL(decision.Endpoint.Address, prefix, targetPath, r.URL.RawQuery, decision.Pool.Capabilities["pathRewrite"])
 			if err != nil {
 				failureKind, resultLabel = "invalid_target", "invalid_target"
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "invalid_target"})
@@ -679,6 +707,8 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			}
 			usage := meta.Usage{Availability: meta.UsageNotApplicable}
 			switch operationID {
+			case gemini.Operation:
+				usage = gemini.Usage(usagePayload, usageStream)
 			case "openai.embeddings":
 				usage = openaiembeddings.Usage(usagePayload)
 			case "openai.chat":
@@ -985,6 +1015,9 @@ func staticEndpointAuthorized(pool planv1.BackendPool, endpointID, generation, a
 }
 
 func identifyOperation(method, requestPath string) string {
+	if _, _, ok := gemini.ParsePath(requestPath); ok && method == http.MethodPost {
+		return gemini.Operation
+	}
 	switch {
 	case method == http.MethodGet && requestPath == "/v1/models":
 		return "openai.models"

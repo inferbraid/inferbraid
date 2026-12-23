@@ -258,3 +258,65 @@ func TestNativeRerank(t *testing.T) {
 	c.run(t, `{"results":[{"index":0,"Index":0,"relevance_score":1}]}`, false, 502)
 	c.run(t, strings.Repeat(" ", 4<<20)+`{"results":[{"index":0,"relevance_score":1}]}`, false, 502)
 }
+
+func TestNativeGemini(t *testing.T) {
+	const base = "/v1beta/models/model-a:"
+	c := nativeCase{"gemini.generateContent", base + "generateContent", `{"contents":[{"parts":[{"text":"hi"}]}]}`}
+	c.httpErrors(t)
+	c.cancel(t)
+	const block = `{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":0}}`
+	u := c.run(t, block, false, 200)
+	if u.Availability != meta.UsagePartial || u.InputTokens == nil || *u.InputTokens != 0 {
+		t.Fatal(u)
+	}
+	for _, bad := range []string{"oops", `{"error":{"code":403}}`, `{"candidates":[]}`, `{"candidates":[{"finishReason":"invalid"}]}`} {
+		c.run(t, bad, false, 502)
+	}
+	c.path = base + "streamGenerateContent?alt=sse"
+	c.run(t, "data: "+block+"\n\n", true, 200)
+	c.run(t, "data: {\"candidates\":[]}\n\n", true, 502)
+	start := `data: {"usageMetadata":
+data: {"promptTokenCount":0}}
+
+`
+	c.run(t, start, true, 0)
+	c.run(t, start+"data: {\"error\":{}}\n\n", true, 0)
+	padding := strings.Repeat("data: "+`{"candidates":[{"content":{"parts":[{"text":"`+strings.Repeat("x", 128<<10)+`"}]}}]}`+"\n\n", 33)
+	u = c.run(t, start+padding+`data: {"candidates":[{"finishReason":"STOP"}]}
+
+data: {"usageMetadata":
+data: {"candidatesTokenCount":3,"totalTokenCount":3}}
+
+`, true, 200)
+	if u.Availability != meta.UsageReported || u.InputTokens == nil || *u.InputTokens != 0 || u.OutputTokens == nil || *u.OutputTokens != 3 {
+		t.Fatal(u)
+	}
+}
+
+func TestGeminiAccountingTrailers(t *testing.T) {
+	const base = "/v1beta/models/model-a:"
+	c := nativeCase{"gemini.generateContent", base + "generateContent", `{"contents":[{"parts":[{"text":"hi"}]}]}`}
+	const stop = `{"candidates":[{"finishReason":"STOP"}]}`
+	const withZero = `{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":0}}`
+	c.run(t, strings.Replace(withZero, ":0", ":-1", 1), false, 502)
+	c.path = base + "streamGenerateContent?alt=sse"
+	frame := func(raw string) string { return "data: " + raw + "\n\n" }
+	good := frame(`{"usageMetadata":{"totalTokenCount":3}}`)
+	for _, bad := range []string{`{"usageMetadata":{"totalTokenCount":-1}}`, `{"usageMetadata":{"promptTokenCount":-1}}`, `{"usageMetadata":{"candidatesTokenCount":-1}}`, `{"usageMetadata":{"totalTokenCount":3,"totalTokenCount":4}}`, `{"usageMetadata":{"totalToKenCount":-1}}`, `{"usageMetadata":{"totalTokenCount":"3"}}`} {
+		c.run(t, frame(bad), true, 502)
+		u := c.run(t, frame(stop)+frame(bad), true, 0)
+		if u.Availability != meta.UsageMissing || u.TotalTokens != nil {
+			t.Fatal(u)
+		}
+	}
+	for _, extra := range []string{good, frame(`{"usageMetadata":{"totalTokenCount":4}}`), frame(`{"usageMetadata":{"totalTokenCount":-1}}`)} {
+		u := c.run(t, frame(stop)+good+extra, true, 0)
+		if u.Availability != meta.UsagePartial || u.TotalTokens == nil || *u.TotalTokens != 3 || u.InputTokens != nil {
+			t.Fatal(u)
+		}
+	}
+	u := c.run(t, frame(withZero)+good, true, 0)
+	if u.TotalTokens == nil || *u.TotalTokens != 0 {
+		t.Fatal(u)
+	}
+}

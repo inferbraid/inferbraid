@@ -31,6 +31,7 @@ import (
 	promobs "github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/prometheus"
 	telemetryobs "github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/telemetry"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/gemini"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/jsonpassthrough"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaichat"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaiembeddings"
@@ -124,7 +125,7 @@ func RegisterAllWithHost(r *registry.Registry, host HostInterfaces) error {
 // protocol and primary authentication paths. Other registered factories may
 // be useful to tools or tests without providing these capabilities in Core.
 func coreCapabilityFactories(callerKeys apikey.KeyStore) []plugin.Factory {
-	return []plugin.Factory{openaichat.Factory{}, rerank.Factory{}, openaireponses.Factory{}, anthropicmessages.Factory{}, openaiembeddings.Factory{}, apikey.Factory{Store: callerKeys}}
+	return []plugin.Factory{openaichat.Factory{}, gemini.Factory{}, rerank.Factory{}, openaireponses.Factory{}, anthropicmessages.Factory{}, openaiembeddings.Factory{}, apikey.Factory{Store: callerKeys}}
 }
 
 // CoreCapabilityManifests selects the installed manifests for the Core
