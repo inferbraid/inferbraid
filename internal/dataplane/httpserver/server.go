@@ -30,6 +30,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaiembeddings"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaireponses"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/rerank"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/upstream/plans"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
@@ -458,6 +459,15 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			newStream = anthropicmessages.NewStream
 		} else {
 			transformJSON = anthropicmessages.ValidateResponse
+		}
+	}
+	if operationID == "rerank.v1" {
+		var validationErr error
+		transformJSON, validationErr = rerank.ResponseValidator(body)
+		if validationErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_rerank"})
+			emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
+			return
 		}
 	}
 	if operationID == "openai.embeddings" {
@@ -980,6 +990,8 @@ func identifyOperation(method, requestPath string) string {
 		return "openai.models"
 	case method == http.MethodPost && requestPath == "/v1/chat/completions":
 		return "openai.chat"
+	case method == http.MethodPost && requestPath == "/v1/rerank":
+		return "rerank.v1"
 	case method == http.MethodPost && requestPath == "/v1/embeddings":
 		return "openai.embeddings"
 	case method == http.MethodPost && requestPath == "/v1/responses":
