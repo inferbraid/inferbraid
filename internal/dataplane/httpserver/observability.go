@@ -3,6 +3,8 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,7 +23,12 @@ const (
 	observerTimeout         = 2 * time.Second
 )
 
-func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[string]plugin.Observer) []plugin.Observer {
+type observerTarget struct {
+	id string
+	plugin.Observer
+}
+
+func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[string]plugin.Observer) []observerTarget {
 	if len(observers) == 0 {
 		return nil
 	}
@@ -33,12 +40,12 @@ func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[
 	if namespace != "default" {
 		scope = namespace + "/" + scope
 	}
-	var result []plugin.Observer
+	var result []observerTarget
 	for _, stage := range applied.Stages {
 		if stage.StageNamespace() == namespace && stage.Scope == scope && stage.Category == string(plugin.CategoryObserver) &&
 			stage.Stage == plugin.StageConsumeEvents {
 			if observer := observers[stage.MountID]; observer != nil {
-				result = append(result, observer)
+				result = append(result, observerTarget{"mount/" + stage.MountID, observer})
 			}
 		}
 	}
@@ -50,30 +57,40 @@ func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[
 type observerDelivery struct {
 	mu            sync.Mutex
 	active        int
+	byTarget      map[string]int
 	idle          chan struct{}
 	dropped       atomic.Uint64 // host-side, before the plugin is called
 	pluginDropped atomic.Uint64 // reported by a valid EventAck
 	invalidAcks   atomic.Uint64 // negative or non-matching ack counts
+	timeouts      atomic.Uint64
 	errors        atomic.Uint64 // plugin/transport failures
 }
 
-func (d *observerDelivery) tryStart() bool {
+func (d *observerDelivery) tryStart(id string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.active >= maxObserverDeliveries {
+	if d.active >= maxObserverDeliveries || d.byTarget[id] >= maxObserverDeliveries/2 {
 		d.dropped.Add(1)
 		return false
 	}
 	if d.active == 0 {
 		d.idle = make(chan struct{})
 	}
+	if d.byTarget == nil {
+		d.byTarget = make(map[string]int)
+	}
+	d.byTarget[id]++
 	d.active++
 	return true
 }
 
-func (d *observerDelivery) done() {
+func (d *observerDelivery) done(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.byTarget[id]--
+	if d.byTarget[id] == 0 {
+		delete(d.byTarget, id)
+	}
 	d.active--
 	if d.active == 0 {
 		close(d.idle)
@@ -112,6 +129,7 @@ type ObserverAckStats struct {
 	LocalDropped  uint64
 	PluginDropped uint64
 	InvalidAcks   uint64
+	Timeouts      uint64
 	Errors        uint64
 }
 
@@ -120,6 +138,7 @@ func (s *Server) ObserverAckStats() ObserverAckStats {
 		LocalDropped:  s.observerDelivery.dropped.Load(),
 		PluginDropped: s.observerDelivery.pluginDropped.Load(),
 		InvalidAcks:   s.observerDelivery.invalidAcks.Load(),
+		Timeouts:      s.observerDelivery.timeouts.Load(),
 		Errors:        s.observerDelivery.errors.Load(),
 	}
 }
@@ -131,10 +150,14 @@ func (s *Server) emitHostObservers(pinned *plan.PinnedPlan, event observerEvent)
 	if event.kind != requestCompleted && event.kind != requestFailed {
 		return
 	}
-	s.emitObservers(pinned, s.HostObservers, event)
+	targets := make([]observerTarget, len(s.HostObservers))
+	for i, o := range s.HostObservers {
+		targets[i] = observerTarget{"host/" + strconv.Itoa(i), o}
+	}
+	s.emitObservers(pinned, targets, event)
 }
 
-func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []plugin.Observer, event observerEvent) {
+func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []observerTarget, event observerEvent) {
 	if len(observers) == 0 {
 		return
 	}
@@ -144,20 +167,20 @@ func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []plugin.Obser
 	}
 	var id string
 	for _, observer := range observers {
-		if !s.observerDelivery.tryStart() {
+		if !s.observerDelivery.tryStart(observer.id) {
 			continue
 		}
 		release := pinned.RetainRuntime()
 		if release == nil {
 			s.observerDelivery.dropped.Add(1)
-			s.observerDelivery.done()
+			s.observerDelivery.done(observer.id)
 			continue
 		}
 		if id == "" {
 			id = newHostRequestID()
 		}
 		go func(id string) {
-			defer s.observerDelivery.done()
+			defer s.observerDelivery.done(observer.id)
 			defer release()
 			ctx, cancel := context.WithTimeout(context.Background(), observerTimeout)
 			defer cancel()
@@ -166,18 +189,7 @@ func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []plugin.Obser
 			})
 			batch := plugin.EventBatch{Events: []plugin.Event{event.project(id)}}
 			ack, err := observer.ConsumeEvents(ctx, batch)
-			switch {
-			case err != nil:
-				// Delivery is best-effort. An unknown outcome is not replayed in
-				// the first release; the request path never waits for an ack.
-				s.observerDelivery.errors.Add(1)
-			case int64(ack.Accepted) < 0 || int64(ack.Dropped) < 0 ||
-				int64(ack.Accepted)+int64(ack.Dropped) != int64(len(batch.Events)):
-				s.observerDelivery.invalidAcks.Add(1)
-			default:
-				// Non-negative was checked above; the conversion is safe.
-				s.observerDelivery.pluginDropped.Add(uint64(ack.Dropped)) //nolint:gosec // checked non-negative above
-			}
+			s.observerDelivery.recordAck(ack, len(batch.Events), err)
 		}(id)
 	}
 }
@@ -380,5 +392,23 @@ func stateObserverFailureKind(reason string) string {
 		return reason
 	default:
 		return "state_ref_rejected"
+	}
+}
+
+// recordAck distinguishes a carrier-rejected acknowledgement from a transport
+// failure. Every attempted batch has one outcome, with no retry on uncertainty.
+func (d *observerDelivery) recordAck(ack plugin.EventAck, count int, err error) {
+	failure, _ := errors.AsType[*plugin.Error](err)
+	switch {
+	case failure != nil && failure.Kind == plugin.KindInvalidOutput && failure.Code == "invalid_event_ack":
+		d.invalidAcks.Add(1)
+	case errors.Is(err, context.DeadlineExceeded) || (failure != nil && failure.Kind == plugin.KindTimeout):
+		d.timeouts.Add(1)
+	case err != nil:
+		d.errors.Add(1)
+	case ack.Accepted < 0 || ack.Dropped < 0 || ack.Accepted > count || ack.Dropped != count-ack.Accepted:
+		d.invalidAcks.Add(1)
+	default:
+		d.pluginDropped.Add(uint64(ack.Dropped)) //nolint:gosec // checked non-negative above
 	}
 }

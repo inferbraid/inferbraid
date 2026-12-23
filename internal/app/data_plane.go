@@ -163,7 +163,7 @@ func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 	if strings.TrimSpace(opt.MetricsAddr) != "" {
 		go func() {
 			errCh <- serveMetrics(ctx, opt.MetricsAddr, opt.AdminToken,
-				runtime.metrics.HandlerWithHostDrops(dataServer.DroppedObserverDeliveries))
+				runtime.metrics.HandlerWithDeliveryStats(func() observerprom.DeliveryStats { return observerprom.DeliveryStats(dataServer.ObserverAckStats()) }))
 		}()
 	}
 	shutdown := func() {

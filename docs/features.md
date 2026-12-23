@@ -7,6 +7,8 @@ development. **Implemented** is scoped to the uses described. **Experimental**
 means some pieces exist but aren't supported in the Core release path.
 **Planned** indicates direction, not a release date.
 
+[Governance evaluation and delivery counters](governance-evaluation.md)
+
 ## Available today
 
 | Feature | Status | What you can do |
