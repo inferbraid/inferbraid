@@ -106,28 +106,14 @@ func parseUsageFrames(payload []byte, stream bool, fold func([]byte, *Usage) boo
 	if len(bytes.TrimSpace(payload)) == 0 {
 		return Usage{Availability: UsageMissing}, false
 	}
-	frames := make([][]byte, 0, 2)
-	if stream {
-		for line := range bytes.SplitSeq(payload, []byte{'\n'}) {
-			line = bytes.TrimSpace(line)
-			if !bytes.HasPrefix(line, []byte("data:")) {
-				continue
-			}
-			data := bytes.TrimSpace(line[len("data:"):])
-			if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
-				continue
-			}
-			frames = append(frames, data)
-		}
-	} else {
-		frames = append(frames, payload)
-	}
 	usage := Usage{Availability: UsageMissing}
 	seen := false
-	for _, frame := range frames {
-		if fold(frame, &usage) {
-			seen = true
+	if stream {
+		for frame := range SSEData(payload) {
+			seen = fold(frame, &usage) || seen
 		}
+	} else {
+		seen = fold(payload, &usage)
 	}
 	if !seen {
 		return Usage{Availability: UsageMissing}, false

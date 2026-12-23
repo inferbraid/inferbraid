@@ -19,6 +19,7 @@ import (
 
 // AttemptOptions describes a validated, single-endpoint proxy attempt.
 type AttemptOptions struct {
+	ValidateFrame func(string) error
 	// TransformJSON validates a bounded success body before downstream commitment.
 	TransformJSON       func([]byte) ([]byte, error)
 	TargetURL           string
@@ -152,7 +153,14 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	result.BusinessRejected = resp.StatusCode >= 400 && resp.StatusCode < 500
 	stream := dptransport.IsEventStream(resp.Header)
 	result.Stream = stream
-	if options.TransformJSON != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	switch {
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+		options.ValidateFrame = nil
+	case options.ValidateFrame != nil:
+		if !stream {
+			return result, errors.New("proxy: expected event stream")
+		}
+	case options.TransformJSON != nil:
 		if stream {
 			return result, errors.New("proxy: expected JSON response")
 		}
@@ -175,7 +183,7 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	}
 
 	capture := &captureWriter{ResponseWriter: w, started: start}
-	if options.UsageSink != nil {
+	if options.UsageSink != nil && options.ValidateFrame == nil {
 		capture.maxBytes = 4 << 20
 	}
 	sink := http.ResponseWriter(capture)
@@ -266,6 +274,11 @@ func copySSE(ctx context.Context, w http.ResponseWriter, resp *http.Response, op
 			return false, ctx.Err()
 		}
 		if frame != "" {
+			if options.ValidateFrame != nil {
+				if validateErr := options.ValidateFrame(frame); validateErr != nil {
+					return committed, validateErr
+				}
+			}
 			content := isContentFrame(frame)
 			if !committed && !content {
 				if pending.Len()+len(frame) > maxFrame {
@@ -297,6 +310,11 @@ func copySSE(ctx context.Context, w http.ResponseWriter, resp *http.Response, op
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if options.ValidateFrame != nil {
+					if validateErr := options.ValidateFrame(""); validateErr != nil {
+						return committed, validateErr
+					}
+				}
 				if !committed {
 					copyHeaders(w.Header(), resp.Header)
 					w.WriteHeader(resp.StatusCode)
@@ -370,6 +388,9 @@ func readBoundedSSEFrame(reader *bufio.Reader, maxBytes int) (string, error) {
 			return frame.String(), err
 		}
 		if err != nil {
+			if errors.Is(err, io.EOF) && frame.Len() > 0 {
+				return "", io.ErrUnexpectedEOF
+			}
 			return "", err
 		}
 		continued = false
