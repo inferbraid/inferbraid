@@ -22,6 +22,7 @@ means some pieces exist but aren't supported in the Core release path.
 | Two-level model routing | Implemented | Route across service pools, then select replicas within self-hosted pools. Use static or dynamically discovered replicas, or connect to a third-party HTTPS model API. |
 | Pluggable routing | Implemented | Compose built-in policies or plug in your own pool matching/filtering and replica filtering, scoring, and selection over a local gRPC socket. See the [plugin guide](plugins.md). |
 | Access and credentials | Implemented | Scope and rotate caller API keys, manage upstream credentials separately, and revoke an upstream credential or plugin version without restarting the gateway. |
+| Engine signals | Mock-tested | On a static self-hosted pool use one default `metricsCollectors` mount, `vllm@builtin` or `sglang@builtin`. Scrapes the endpoint origin at `/metrics` every 5 s, without redirects, up to 4 MiB. Optional `engine-load@builtin` L2 Score accepts `{"metric":"queue"}`, `kv_usage` or `prefix_ratio`. Missing, stale (15 s) or replaced candidates skip the whole score. GPU cache occupancy and aggregate prefix ratio do not establish GPU utilization or a request-specific cache hit. [Mock gateway test](../tests/e2e/full/engine_load_test.go). |
 | External admission and observation plugins | Implemented | Mount third-party gRPC plugins for once-per-request RequestAdmit (RPM/concurrency via a plugin-owned counter store such as Redis; Core has no Redis dependency) and for asynchronous, bounded, best-effort Observer delivery of versioned usage events. Rejection returns 429 with zero upstream calls; missing required plugins fail closed with 503. |
 | Configuration and operations | Implemented | Use the embedded Dashboard, CLI, or Admin REST API to manage configuration, preview and publish revisions, roll back, and inspect live status. Routing Explain is available in merged mode. |
 | Availability and lifecycle | Implemented | Publish versioned plans, configure cross-pool failover where retry is safe, and drain instances for replacement. Lossless drain depends on the ingress configuration. |
@@ -30,6 +31,8 @@ means some pieces exist but aren't supported in the Core release path.
 | Built-in request telemetry | Implemented (opt-in) | With `--enable-telemetry`, a host-managed `telemetry@builtin` observer writes bounded, redacted terminal request facts to an independent store. Overview, request logs, and caller-key statistics are read-only Admin APIs. It is off by default; an external observer can replace it. Core still does not perform billing. |
 | Interactive debugging | Implemented | Inspect redacted request logs and routing/usage details in a drawer, try streaming or non-streaming requests from the Playground, and copy model-specific connection snippets from Models Hub. |
 | Deployment | Implemented | Start from a Linux binary or OCI image with SQLite, or run separate control and data planes with PostgreSQL and mTLS. See the [quickstart](quickstart.md). |
+
+Engine collection supports up to 512 static endpoints per pool in one page, with eight workers, a 1 s endpoint timeout and a 4 s I/O budget. A successful scrape withdraws missing or duplicate normalized series (including aliases) immediately. Scrape failures retain samples only until their original expiry.
 
 ## Roadmap
 

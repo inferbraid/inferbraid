@@ -43,7 +43,9 @@ func (f HTTPFetcher) Fetch(ctx context.Context, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := client.Do(req)
+	bounded := *client
+	bounded.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := bounded.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +53,12 @@ func (f HTTPFetcher) Fetch(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("metrics: scrape status %d", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	const limit = 4 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if len(raw) > limit {
+		return nil, fmt.Errorf("metrics: response exceeds %d bytes", limit)
+	}
+	return raw, err
 }
 
 // CollectorConfig is shared collector tuning.
@@ -111,16 +118,21 @@ func BuildMappedSignals(samples []Sample, opts NormalizeOptions, engine []Metric
 	}
 
 	out := make([]plugin.Signal, 0, len(lookup))
-	seen := map[string]struct{}{}
+	counts := make(map[string]int, len(lookup))
+	for _, sample := range samples {
+		if m, ok := lookup[sample.Name]; ok {
+			counts[m.SignalName]++
+		}
+	}
 	for _, sample := range samples {
 		m, ok := lookup[sample.Name]
 		if !ok {
 			continue
 		}
-		if _, dup := seen[m.SignalName]; dup {
+		if counts[m.SignalName] != 1 {
 			continue
 		}
-		seen[m.SignalName] = struct{}{}
+
 		sem := m.Semantic
 		if sem == "" {
 			sem = opts.SemanticVersion

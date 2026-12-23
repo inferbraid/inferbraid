@@ -660,7 +660,19 @@ func (s *compileState) compilePools() {
 		if pool.Spec.Kind == "self_hosted" {
 			s.compilePoolPipeline(ns, resource, pool)
 		}
+		if len(pool.Spec.MetricsCollectors) > 1 {
+			s.addIssue(IssueStageConflict, resource, "spec.metricsCollectors", "only one metrics source is supported per pool")
+		}
 		for i, mount := range pool.Spec.MetricsCollectors {
+			if mount.Active == "vllm@builtin" || mount.Active == "sglang@builtin" {
+				if len(pool.Spec.StaticEndpoints) > backendpool.MaxEngineEndpoints {
+					s.addIssue(IssueUnpublishableCapability, resource, "spec.metricsCollectors", fmt.Sprintf("engine collection supports at most %d static endpoints", backendpool.MaxEngineEndpoints))
+				}
+				var config map[string]json.RawMessage
+				if pool.Spec.Kind != "self_hosted" || len(pool.Spec.StaticEndpoints) == 0 || (len(mount.Config) > 0 && (json.Unmarshal(mount.Config, &config) != nil || len(config) > 0)) {
+					s.addIssue(IssueUnpublishableCapability, resource, "spec.metricsCollectors", "engine collection requires static self-hosted endpoints and default settings")
+				}
+			}
 			s.compileEntryAuxiliaryMount(
 				ns,
 				mount,
@@ -922,7 +934,7 @@ func (s *compileState) compileMount(
 		}
 	}
 	scoreWeight := 1.0
-	optional := resolved.carrier == string(plugin.RuntimeBuiltin) && resolved.name == "prefix-cache"
+	optional := resolved.carrier == string(plugin.RuntimeBuiltin) && (resolved.name == "prefix-cache" || resolved.name == "engine-load")
 	if where.stage == "Score" {
 		var err error
 		scoreWeight, optional, config, err = scoreOptions(config, optional)
@@ -1416,6 +1428,9 @@ var builtinPlugins = map[string]resolvedPlugin{
 		implementationID: "builtin/healthy/1", stages: []string{"Filter"},
 		executionState: CapabilityExecutable,
 	},
+	"engine-load": {name: "engine-load", version: "builtin-v1", category: "l2", carrier: "builtin", implementationID: "builtin/engine-load/1", stages: []string{"Score"}, executionState: CapabilityExecutable},
+	"vllm":        {name: "vllm", version: "builtin-v1", category: "metrics_collector", carrier: "builtin", implementationID: "builtin/vllm/1", stages: []string{"CollectSignals"}, executionState: CapabilityExecutable},
+	"sglang":      {name: "sglang", version: "builtin-v1", category: "metrics_collector", carrier: "builtin", implementationID: "builtin/sglang/1", stages: []string{"CollectSignals"}, executionState: CapabilityExecutable},
 	"least-request": {
 		name: "least-request", version: "builtin-v1", category: "l2", carrier: "builtin",
 		implementationID: "builtin/least-request/1", stages: []string{"Filter", "Score"},
