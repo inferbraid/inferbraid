@@ -65,7 +65,7 @@ func (c nativeCase) run(t *testing.T, payload string, stream bool, status int) m
 	}
 	var usage meta.Usage
 	var terminal string
-	for (status == 200 && usage.Availability == "") || terminal == "" {
+	for ((status == 200 || status == 0) && usage.Availability == "") || terminal == "" {
 		select {
 		case event := <-obs.events:
 			switch event.Type {
@@ -73,6 +73,9 @@ func (c nativeCase) run(t *testing.T, payload string, stream bool, status int) m
 				usage, _ = event.Payload["usage"].(meta.Usage)
 			case "request.completed", "request.failed":
 				terminal = event.Type
+				if status == 0 && event.Payload["failureKind"] != "stream_aborted" && event.Payload["failureKind"] != "upstream_incomplete" {
+					t.Fatalf("unexpected stream failure %v", event.Payload)
+				}
 			}
 		case <-ctx.Done():
 			t.Fatalf("terminal=%s usage=%+v", terminal, usage)
@@ -136,6 +139,27 @@ func (c nativeCase) cancel(t *testing.T) {
 	<-done
 	if len(started) != 0 {
 		t.Fatal("canceled request replayed")
+	}
+}
+
+func TestMessageEventConsistency(t *testing.T) {
+	c := nativeCase{"anthropic.messages", "/v1/messages", `{"model":"model-a","messages":[{"role":"user","content":"hi"}],"max_tokens":0,"max_toKens":1}`}
+	c.run(t, "", false, 400)
+	c.body = `{"model":"model-a","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`
+	c.run(t, `{"type":"message","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":-1}}`, false, 502)
+	c.body = strings.TrimSuffix(c.body, "}") + `,"stream":true}`
+	const start = "event: message_start\r\ndata: " + `{"type":"message_start","message":{"usage":{"input_tokens":0}}}` + "\r\n\r\n"
+	c.run(t, strings.Replace(start, "input_tokens\":0", "input_tokens\":-1", 1), true, 502)
+	c.run(t, strings.Replace(start, "event: message_start", "event: message_delta", 1), true, 502)
+	for _, bad := range []string{
+		"event: message_delta\ndata: {\"type\":\"message_stop\"}\n\n",
+		"event: message_delta\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+		"data: " + `{"type":"message_delta","delta":{},"usage":{"output_tokens":-1}}` + "\n\n",
+	} {
+		u := c.run(t, start+bad, true, 0)
+		if u.InputTokens == nil || *u.InputTokens != 0 || u.OutputTokens != nil || u.Availability != meta.UsagePartial {
+			t.Fatal(u)
+		}
 	}
 }
 

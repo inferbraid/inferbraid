@@ -1,6 +1,7 @@
 package nativejson
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -21,12 +22,29 @@ func (s *Stream) Frame(frame string) error {
 	if frame == "" && !s.done {
 		return errors.New("missing terminal event")
 	}
+	var event string
+	explicit := false
 	for line := range strings.SplitSeq(frame, "\n") {
-		if event, ok := strings.CutPrefix(line, "event:"); ok && strings.TrimSpace(event) == "error" {
-			return errors.New("upstream error event")
+		line = strings.TrimSuffix(line, "\r")
+		name, ok := strings.CutPrefix(line, "event:")
+		if !ok && line != "event" {
+			continue
 		}
+		name = strings.TrimPrefix(name, " ")
+		if name == "" || name == "error" || (explicit && event != name) {
+			return errors.New("invalid upstream event name")
+		}
+		explicit, event = true, name
 	}
 	for data := range meta.SSEData([]byte(frame)) {
+		if explicit {
+			var envelope struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(data, &envelope) != nil || envelope.Type != event {
+				return errors.New("upstream event name does not match data type")
+			}
+		}
 		if s.done {
 			return errors.New("data after terminal event")
 		}
