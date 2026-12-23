@@ -35,6 +35,9 @@ func quotaProcess(t *testing.T, program string, args ...string) func() {
 func quotaGateway(t *testing.T, client *http.Client, addr, upstream, version, binary string) *fullProcess {
 	t.Helper()
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	socket := filepath.Join(dir, "quota.sock")
 	config := filepath.Join(dir, "config.json")
 	policy := fmt.Sprintf(`{"redis":%q,"namespace":"default","maxRpm":10,"maxConcurrent":1,"leaseTtlMs":2600}`, addr)

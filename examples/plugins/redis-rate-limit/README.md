@@ -111,12 +111,13 @@ For a standalone plugin process, run the following in this module:
 
 ```bash
 # With a real Redis (counter store shared across plugin instances):
-go build -o /tmp/redis-rate-limit .
-/tmp/redis-rate-limit --socket /tmp/redis-rate-limit.sock \
+runtime="$(mktemp -d /tmp/ib-plugin.XXXXXX)"
+go build -o "${runtime}/redis-rate-limit" .
+"${runtime}/redis-rate-limit" --socket "${runtime}/plugin.sock" \
   --redis 127.0.0.1:6379 --max-rpm 60 --max-concurrent 1
 
 # Or with in-process memory (single process / demo):
-/tmp/redis-rate-limit --socket /tmp/redis-rate-limit.sock \
+"${runtime}/redis-rate-limit" --socket "${runtime}/plugin.sock" \
   --max-rpm 60 --max-concurrent 2
 ```
 
@@ -127,6 +128,12 @@ publish a release, and send traffic.
 With `maxConcurrent: 1`, hold one SSE stream open: a second concurrent request
 is rejected (429) and the upstream is not called; cancel the first stream and
 a following request succeeds.
+
+Use a fresh, owner-only runtime directory for each process. Supply its
+absolute socket path to both the plugin and the gateway catalog. Binding
+fails if the path already exists, including a stale socket. The plugin never
+unlinks the path, even on graceful shutdown. The launcher should retire its
+private directory only after all users have stopped. Never reuse a live path.
 
 ## Two-gateway integration test
 
