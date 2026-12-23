@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/nativejson"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 )
 
@@ -16,7 +17,7 @@ func BatchSize(body []byte) (int, error) {
 		Format string          `json:"encoding_format"`
 	}
 	invalid := errors.New("expected non-empty text input and non-streaming float output")
-	if json.Unmarshal(body, &req) != nil || req.Stream || (req.Format != "" && req.Format != "float") {
+	if !nativejson.Valid(body, "model input stream encoding_format dimensions") || json.Unmarshal(body, &req) != nil || req.Stream || (req.Format != "" && req.Format != "float") {
 		return 0, invalid
 	}
 	var single string
@@ -39,7 +40,7 @@ func BatchSize(body []byte) (int, error) {
 func OrderResponse(raw []byte, count int, model string) ([]byte, error) {
 	var object map[string]json.RawMessage
 	var data []json.RawMessage
-	if json.Unmarshal(raw, &object) != nil || json.Unmarshal(object["data"], &data) != nil || len(data) != count || count < 1 {
+	if !nativejson.Valid(raw, "model data index embedding usage prompt_tokens total_tokens error") || json.Unmarshal(raw, &object) != nil || json.Unmarshal(object["data"], &data) != nil || object["error"] != nil || len(data) != count || count < 1 {
 		return nil, errors.New("invalid embeddings batch size")
 	}
 	ordered := make([]json.RawMessage, count)
