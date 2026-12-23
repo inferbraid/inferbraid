@@ -785,39 +785,46 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "version_revoked"})
 			return
 		}
-		if proxyErr == nil {
-			decision.RecordSuccess()
-			finishReason, resultLabel = plugin.FinishReasonCompleted, "completed"
+		// Commitment forbids replay, but does not establish a successful
+		// completion. Keep the actual HTTP status and any captured usage even
+		// when the transport or protocol reports a late error.
+		if proxyResult.Committed || proxyErr == nil {
 			trace.endpointID = decision.Endpoint.ID
-			emitCapturedUsage()
 			if proxyResult.Stream && proxyResult.FirstContentLatency > 0 {
 				trace.captureFirstToken(proxyResult.FirstContentLatency.Milliseconds(), true)
-				trace.endpointID = decision.Endpoint.ID
 				emitFirstToken(emit, requestID, attemptID, entry, route, decision.Pool.ID, proxyResult.FirstContentLatency)
 			}
-			return
-		}
-		if proxyResult.Committed && validation != nil && proxyResult.StreamAborted {
-			resultLabel, failureKind = "stream_aborted", classifyFailure(proxyResult, proxyErr)
-			emit(attemptEvent(streamAborted, requestID, attemptID, entry, route, decision.Pool.ID))
-			emitCapturedUsage()
-			panic(http.ErrAbortHandler)
-		}
-		if proxyResult.Committed {
-			decision.RecordSuccess()
-			trace.endpointID = decision.Endpoint.ID
-			finishReason = plugin.FinishReasonCompleted
-			if revoked {
-				finishReason = plugin.FinishReasonCanceled
-				failureKind = "version_revoked"
+			switch {
+			case revoked:
+				finishReason, failureKind = plugin.FinishReasonCanceled, "version_revoked"
+			case errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable):
+				finishReason, failureKind = plugin.FinishReasonTimeout, "lease_unavailable"
+			case errors.Is(proxyErr, context.Canceled):
+				finishReason, failureKind = plugin.FinishReasonCanceled, "client_canceled"
+			case errors.Is(proxyErr, context.DeadlineExceeded):
+				finishReason, failureKind = plugin.FinishReasonTimeout, "upstream_timeout"
+			case proxyResult.StatusCode >= 500:
+				finishReason, failureKind = plugin.FinishReasonFailed, "upstream_http_error"
+			case proxyResult.StatusCode >= 400:
+				finishReason, failureKind = plugin.FinishReasonFailed, "business_rejected"
+			case proxyErr != nil || proxyResult.StreamAborted:
+				finishReason, failureKind = plugin.FinishReasonFailed, classifyFailure(proxyResult, proxyErr)
+			default:
+				decision.RecordSuccess()
+				finishReason, resultLabel = plugin.FinishReasonCompleted, "completed"
+				emitCapturedUsage()
+				return
 			}
+			resultLabel = failureKind
+			trace.recordFailure(decision.Pool.ID, failureKind)
+			emitAttemptFailure(emit, requestID, attemptID, entry, route, decision.Pool.ID, failureKind)
 			if proxyResult.StreamAborted || (revoked && proxyResult.Stream) {
-				resultLabel = "stream_aborted"
 				emit(attemptEvent(streamAborted, requestID, attemptID, entry, route, decision.Pool.ID))
-			} else {
-				resultLabel = "completed"
 			}
 			emitCapturedUsage()
+			if validation != nil && proxyResult.StreamAborted {
+				panic(http.ErrAbortHandler)
+			}
 			return
 		}
 		kind := classifyFailure(proxyResult, proxyErr)

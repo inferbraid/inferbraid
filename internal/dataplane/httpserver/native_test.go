@@ -138,6 +138,7 @@ func TestNativeMessages(t *testing.T) {
 	c.run(t, "", false, 503)
 	const prefix = `{"model":"model-a","max_tokens":5,"messages":[{"role":"user","content":"hello"}]`
 	c.body = prefix + "}"
+	c.httpErrors(t)
 	for _, bad := range []string{"oops", `{"type":"error"}`, `{"type":"message","content":[42]}`} {
 		c.run(t, bad, false, 502)
 	}
@@ -160,6 +161,7 @@ data: {"type":"message_stop"}
 func TestNativeResponses(t *testing.T) {
 	const prefix = `{"model":"model-a","input":"hi","store":false`
 	c := nativeCase{"openai.responses", "/v1/responses", prefix + "}"}
+	c.httpErrors(t)
 	c.cancel(t)
 	for _, bad := range []string{"oops", `{"object":"response","output":[],"status":"failed"}`, `{"object":"response","status":"incomplete","output":[]}`, `{"object":"response","status":"completed","output":[42]}`} {
 		c.run(t, bad, false, 502)
@@ -186,6 +188,7 @@ data: {"input_tokens":1,"output_tokens":0,"total_tokens":1}}}
 
 func TestNativeRerank(t *testing.T) {
 	c := nativeCase{"rerank.v1", "/v1/rerank", `{"model":"model-a","query":"q","documents":["a"]}`}
+	c.httpErrors(t)
 	c.cancel(t)
 	u := c.run(t, `{"results":[{"index":0,"relevance_score":0}]}`, false, 200)
 	if u.Availability != meta.UsageNotApplicable || u.InputTokens != nil || u.OutputTokens != nil || u.TotalTokens != nil {
