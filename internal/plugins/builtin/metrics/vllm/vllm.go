@@ -36,6 +36,7 @@ func (Factory) Manifest() plugin.Manifest {
 }
 
 var engineMappings = []common.MetricMapping{
+	{PromName: "DCGM_FI_DEV_GPU_UTIL", SignalName: common.SignalGPUUtilization, Semantic: common.SemanticLoadV1},
 	{PromName: "vllm:num_requests_running", SignalName: common.SignalLoadRunningRequests, Semantic: common.SemanticLoadV1},
 	{PromName: "vllm_num_requests_running", SignalName: common.SignalLoadRunningRequests, Semantic: common.SemanticLoadV1},
 	{PromName: "vllm:num_requests_waiting", SignalName: common.SignalLoadWaitingRequests, Semantic: common.SemanticLoadV1},

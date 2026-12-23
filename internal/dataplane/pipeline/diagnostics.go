@@ -354,7 +354,7 @@ func (r *Runner) explainL2(
 			return nil, events, blocked, unavailable("l2_unavailable", stage.MountID)
 		}
 		result, err := scorer.Score(stageContext(ctx, in, stage), plugin.L2DecisionInput{
-			PoolID: poolID, Meta: in.Meta, Candidates: endpointCandidates,
+			PoolID: poolID, Meta: scoreMetadata(in, stage), Candidates: endpointCandidates,
 			AggregatedScores: aggregator.result(endpointCandidates),
 		})
 		if err != nil {
@@ -375,9 +375,13 @@ func (r *Runner) explainL2(
 				"candidateId": score.CandidateID, "score": score.Score,
 			})
 		}
+		detail := map[string]any{"scores": redacted}
+		if builtinStage(stage) && stage.PluginName == "session-sticky" && in.Affinity == "" {
+			detail["reason"] = "affinity_hint_absent"
+		}
 		events = append(events, TraceEvent{
 			Stage: plugin.StageScore, MountID: stage.MountID, Status: "evaluated",
-			Detail: map[string]any{"scores": redacted},
+			Detail: detail,
 		})
 	}
 	aggregated := aggregator.result(endpointCandidates)

@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/dataplane/pipeline"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/l2/sessionsticky"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -334,5 +336,37 @@ func TestExplainNeverDialsExternalStages(t *testing.T) {
 	}
 	if len(result.Selected) != 0 {
 		t.Fatalf("partial explain must not report a selection: %#v", result.Selected)
+	}
+}
+
+func TestAffinityProjectionInExplain(t *testing.T) {
+	plan := scoreDecisionPlan(true)
+	plan.Stages[1].PluginName = "session-sticky"
+	runner := scoreRunner()
+	inst, err := sessionsticky.Factory{}.Create(t.Context(), []byte(`{"sessionHeader":"X-InferBraid-Session"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.L2Scorers["score"] = inst.(plugin.L2Scorer)
+	for _, digest := range []string{"", "scoped-digest-a", "scoped-digest-b"} {
+		req := pipeline.DecisionRequest{Plan: plan, Entry: plan.EntryMatches[0], Route: plan.AuthorizedRoutes[0], Affinity: digest, Mode: plugin.CallModeLive, Meta: meta.RequestMeta{OperationID: "openai.chat", RouteKey: "model-a", Extensions: map[string]any{"headers": map[string]string{"X-InferBraid-Session": "raw-session"}}}}
+		live, err := runner.Decide(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = live.Finish(t.Context(), plugin.FinishReasonCompleted)
+		req.Mode = plugin.CallModeExplain
+		result, err := runner.Explain(t.Context(), req)
+		if err != nil || result.Selected["endpointId"] != live.Endpoint.ID {
+			t.Fatalf("explain %+v live %s err %v", result, live.Endpoint.ID, err)
+		}
+		raw, err := json.Marshal(result.Trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trace := string(raw)
+		if strings.Contains(trace, "raw-session") || strings.Contains(trace, "scoped-digest") || strings.Contains(trace, "affinity_hint_absent") != (digest == "") || strings.Contains(trace, `"scores":[]`) != (digest == "") {
+			t.Fatal(trace)
+		}
 	}
 }

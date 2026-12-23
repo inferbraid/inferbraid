@@ -17,7 +17,7 @@ import (
 type Factory struct{}
 
 func (Factory) Manifest() plugin.Manifest {
-	return plugin.Manifest{Name: "engine-load", Version: "builtin", Category: plugin.CategoryL2, Runtime: plugin.RuntimeBuiltin, Stages: []string{plugin.StageScore}, ConfigSchema: `{"type":"object","properties":{"metric":{"type":"string","enum":["queue","kv_usage","prefix_ratio"]}},"required":["metric"],"additionalProperties":false}`}
+	return plugin.Manifest{Name: "engine-load", Version: "builtin", Category: plugin.CategoryL2, Runtime: plugin.RuntimeBuiltin, Stages: []string{plugin.StageScore}, ConfigSchema: `{"type":"object","properties":{"metric":{"type":"string","enum":["queue","kv_usage","prefix_ratio","gpu_percent"]}},"required":["metric"],"additionalProperties":false}`}
 }
 
 type instance struct{ metric string }
@@ -30,9 +30,9 @@ func WithStore(ctx context.Context, store *signals.Store) context.Context {
 
 func (Factory) Create(_ context.Context, raw []byte) (plugin.Instance, error) {
 	var cfg map[string]string
-	names := map[string]string{"queue": common.SignalLoadWaitingRequests, "kv_usage": common.SignalLoadGPUCacheUsage, "prefix_ratio": common.SignalPrefixApproxHit}
+	names := map[string]string{"gpu_percent": common.SignalGPUUtilization, "queue": common.SignalLoadWaitingRequests, "kv_usage": common.SignalLoadGPUCacheUsage, "prefix_ratio": common.SignalPrefixApproxHit}
 	if json.Unmarshal(raw, &cfg) != nil || len(cfg) != 1 || names[cfg["metric"]] == "" {
-		return nil, plugin.NewError(plugin.KindInvalidOutput, "bad_config", "expected queue, kv_usage or prefix_ratio")
+		return nil, plugin.NewError(plugin.KindInvalidOutput, "bad_config", "expected queue, gpu_percent, kv_usage or prefix_ratio")
 	}
 	return &instance{metric: names[cfg["metric"]]}, nil
 }
@@ -54,13 +54,16 @@ func (i *instance) Score(ctx context.Context, in plugin.L2DecisionInput) (plugin
 	scores := make([]plugin.CandidateScore, 0, len(in.Candidates))
 	for index, c := range in.Candidates {
 		v := values[index]
+		if i.metric == common.SignalGPUUtilization {
+			v /= 100
+		}
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || (i.metric != common.SignalLoadWaitingRequests && v > 1) {
 			return plugin.ScoreResult{}, nil
 		}
 		switch i.metric {
 		case common.SignalLoadWaitingRequests:
 			v = 1 / (1 + v)
-		case common.SignalLoadGPUCacheUsage:
+		case common.SignalLoadGPUCacheUsage, common.SignalGPUUtilization:
 			v = 1 - v
 		}
 		scores = append(scores, plugin.CandidateScore{CandidateID: c.ID, Score: v})

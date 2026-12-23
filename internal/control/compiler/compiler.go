@@ -935,12 +935,21 @@ func (s *compileState) compileMount(
 		}
 	}
 	scoreWeight := 1.0
-	optional := resolved.carrier == string(plugin.RuntimeBuiltin) && (resolved.name == "prefix-cache" || resolved.name == "engine-load")
+	optional := resolved.carrier == string(plugin.RuntimeBuiltin) && (resolved.name == "prefix-cache" || resolved.name == "engine-load" || resolved.name == "session-sticky")
 	if where.stage == "Score" {
 		var err error
 		scoreWeight, optional, config, err = scoreOptions(config, optional)
 		if err != nil {
 			s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", err.Error())
+			return planv1.Stage{}, false
+		}
+	}
+	if mount.Active == "session-sticky@builtin" {
+		var cfg struct {
+			Header string `json:"sessionHeader"`
+		}
+		if json.Unmarshal(config, &cfg) != nil || !strings.EqualFold(cfg.Header, "X-InferBraid-Session") {
+			s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", "only X-InferBraid-Session can opt into session affinity")
 			return planv1.Stage{}, false
 		}
 	}
@@ -1429,9 +1438,10 @@ var builtinPlugins = map[string]resolvedPlugin{
 		implementationID: "builtin/healthy/1", stages: []string{"Filter"},
 		executionState: CapabilityExecutable,
 	},
-	"engine-load": {name: "engine-load", version: "builtin-v1", category: "l2", carrier: "builtin", implementationID: "builtin/engine-load/1", stages: []string{"Score"}, executionState: CapabilityExecutable},
-	"vllm":        {name: "vllm", version: "builtin-v1", category: "metrics_collector", carrier: "builtin", implementationID: "builtin/vllm/1", stages: []string{"CollectSignals"}, executionState: CapabilityExecutable},
-	"sglang":      {name: "sglang", version: "builtin-v1", category: "metrics_collector", carrier: "builtin", implementationID: "builtin/sglang/1", stages: []string{"CollectSignals"}, executionState: CapabilityExecutable},
+	"session-sticky": {name: "session-sticky", version: "builtin-v1", category: "l2", carrier: "builtin", implementationID: "builtin/session-sticky/1", stages: []string{"Score"}, executionState: CapabilityExecutable},
+	"engine-load":    {name: "engine-load", version: "builtin-v1", category: "l2", carrier: "builtin", implementationID: "builtin/engine-load/1", stages: []string{"Score"}, executionState: CapabilityExecutable},
+	"vllm":           {name: "vllm", version: "builtin-v1", category: "metrics_collector", carrier: "builtin", implementationID: "builtin/vllm/1", stages: []string{"CollectSignals"}, executionState: CapabilityExecutable},
+	"sglang":         {name: "sglang", version: "builtin-v1", category: "metrics_collector", carrier: "builtin", implementationID: "builtin/sglang/1", stages: []string{"CollectSignals"}, executionState: CapabilityExecutable},
 	"least-request": {
 		name: "least-request", version: "builtin-v1", category: "l2", carrier: "builtin",
 		implementationID: "builtin/least-request/1", stages: []string{"Filter", "Score"},
@@ -1519,7 +1529,6 @@ var catalogOnlyPlugins = []CapabilityEntry{
 	{Name: "least-latency", Version: "builtin", Category: "l2", Carrier: "builtin", Stages: []string{"Score"}, State: CapabilityRegistered},
 	{Name: "gpu-usage", Version: "builtin", Category: "l2", Carrier: "builtin", Stages: []string{"Score"}, State: CapabilityRegistered,
 		Note: "current signal is GPU cache occupancy, not compute utilization"},
-	{Name: "session-sticky", Version: "builtin", Category: "l2", Carrier: "builtin", Stages: []string{"Score"}, State: CapabilityRegistered},
 	{Name: "header-match", Version: "builtin", Category: "l1", Carrier: "builtin", Stages: []string{"Match"}, State: CapabilityPreheatable},
 	{Name: "quota", Version: "builtin", Category: "l1", Carrier: "builtin", Stages: []string{"RequestAdmit"}, State: CapabilityPreheatable},
 	{Name: "telemetry", Version: "builtin", Category: "observer", Carrier: "builtin", Stages: []string{"ConsumeEvents"}, State: CapabilityRegistered,
