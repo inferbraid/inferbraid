@@ -169,34 +169,11 @@ func (i *instance) DecodeUpstream(_ context.Context, _ int, _ map[string]string,
 	}
 	var response struct {
 		Model string `json:"model"`
-		Usage *struct {
-			PromptTokens *int64 `json:"prompt_tokens"`
-			TotalTokens  *int64 `json:"total_tokens"`
-		} `json:"usage"`
 	}
 	if err := json.Unmarshal(ordered, &response); err != nil {
 		return meta.RequestMeta{}, err
 	}
-	usage := meta.Usage{Availability: meta.UsageMissing, Semantics: "cumulative"}
-	if response.Usage != nil {
-		usage.InputTokens = response.Usage.PromptTokens
-		usage.TotalTokens = response.Usage.TotalTokens
-		reported := 0
-		if usage.InputTokens != nil {
-			reported++
-		}
-		if usage.TotalTokens != nil {
-			reported++
-		}
-		switch reported {
-		case 2:
-			usage.Availability = meta.UsageReported
-		case 0:
-			usage.Availability = meta.UsageMissing
-		default:
-			usage.Availability = meta.UsagePartial
-		}
-	}
+	usage := Usage(ordered)
 	external := response.Model
 	if mapped := i.reverseAliases[response.Model]; mapped != "" {
 		external = mapped

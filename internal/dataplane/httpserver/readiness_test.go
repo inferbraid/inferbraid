@@ -217,6 +217,8 @@ func TestOverloadReturns429WithoutUpstreamCall(t *testing.T) {
 }
 
 type readinessOptions struct {
+	operation     string
+	caps          map[string]string
 	upstream      string
 	observer      plugin.Observer
 	accessLog     io.Writer
@@ -228,6 +230,9 @@ type readinessOptions struct {
 
 func readinessServer(t *testing.T, opt readinessOptions) *httpserver.Server {
 	t.Helper()
+	if opt.operation == "" {
+		opt.operation = "openai.chat"
+	}
 	holder := &plan.Holder{}
 	observerMount := "entry-chat-observer-0"
 	stages := []planv1.Stage{
@@ -244,11 +249,11 @@ func readinessServer(t *testing.T, opt readinessOptions) *httpserver.Server {
 			PathPrefix: "/gateway", MatchMode: "by_model", AuthMode: "public", AuthMountID: "auth",
 		}},
 		AuthorizedRoutes: []planv1.AuthorizedRoute{{
-			EntryID: "chat", RouteKey: "model-a", OperationID: "openai.chat",
+			EntryID: "chat", RouteKey: "model-a", OperationID: opt.operation,
 			PoolTargets: []planv1.PoolTarget{{PoolID: "pool-a", Weight: 1}},
 		}},
 		Pools: []planv1.BackendPool{{
-			ID: "pool-a", Kind: "self_hosted", UpstreamAuth: "none",
+			ID: "pool-a", Capabilities: opt.caps, Kind: "self_hosted", UpstreamAuth: "none",
 			StaticEndpoints: []planv1.StaticEndpoint{{
 				ID: "endpoint-a", Generation: "generation-a", Address: opt.upstream, Selectable: true,
 			}},

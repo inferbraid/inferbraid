@@ -122,6 +122,8 @@ func explainOperation(requestPath string) string {
 	switch {
 	case strings.HasSuffix(cleaned, "/v1/chat/completions"):
 		return "openai.chat"
+	case strings.HasSuffix(cleaned, "/v1/embeddings"):
+		return "openai.embeddings"
 	case strings.HasSuffix(cleaned, "/v1/responses"):
 		return "openai.responses"
 	case strings.HasSuffix(cleaned, "/v1/messages"):

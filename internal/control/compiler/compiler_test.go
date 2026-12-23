@@ -868,3 +868,15 @@ func TestCompileExternalGovernanceStages(t *testing.T) {
 	}
 	t.Fatal("privileged observer must not be publishable")
 }
+
+func TestRejectEmbeddingConversion(t *testing.T) {
+	in := staticChatInput()
+	in.Routes[0].Spec.OperationID = "openai.embeddings"
+	in.Entries[0].Spec.Protocol.Active = "openai-embeddings@builtin"
+	for _, pool := range in.Pools {
+		pool.Spec.Capabilities["operation"] = "openai.embeddings"
+		pool.Spec.Capabilities["streaming"] = "false"
+	}
+	_, issues := compiler.New().Compile(t.Context(), in)
+	assertIssueAt(t, issues, compiler.IssueUnpublishableCapability, "spec.operationId")
+}

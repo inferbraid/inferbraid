@@ -66,6 +66,8 @@ func ParseOpenAIChatUsage(payload []byte, stream bool) (Usage, bool) {
 		if err := json.Unmarshal(envelope.Usage, &counts); err != nil {
 			continue
 		}
+		counts.Input, counts.Output = reportedCount(counts.Input), reportedCount(counts.Output)
+		counts.Total = reportedCount(counts.Total)
 		if counts.Input == nil && counts.Output == nil && counts.Total == nil {
 			continue
 		}
@@ -157,6 +159,8 @@ func openAIResponsesUsage(frame []byte, usage *Usage) bool {
 	if len(raw) == 0 || json.Unmarshal(raw, &counts) != nil {
 		return false
 	}
+	counts.Input, counts.Output = reportedCount(counts.Input), reportedCount(counts.Output)
+	counts.Total = reportedCount(counts.Total)
 	if counts.Input == nil && counts.Output == nil && counts.Total == nil {
 		return false
 	}
@@ -190,6 +194,7 @@ func anthropicMessagesUsage(frame []byte, usage *Usage) bool {
 	if len(raw) == 0 || json.Unmarshal(raw, &counts) != nil {
 		return false
 	}
+	counts.Input, counts.Output = reportedCount(counts.Input), reportedCount(counts.Output)
 	if counts.Input == nil && counts.Output == nil {
 		return false
 	}
@@ -273,3 +278,10 @@ const (
 	CapabilitySupported   CapabilitySupport = "supported"
 	CapabilityUnsupported CapabilitySupport = "unsupported"
 )
+
+func reportedCount(count *int64) *int64 {
+	if count != nil && *count < 0 {
+		return nil
+	}
+	return count
+}
