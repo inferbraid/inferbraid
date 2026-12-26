@@ -241,3 +241,5 @@ cells. Fault comparisons still require independent observations on both
 arms. Resource counters must be finite nonnegative numbers. Booleans,
 overflowing aggregates and non-serializable summaries leave the affected
 cell pending. A hard failure in another cell remains visible.
+
+[A4 three-arm replay inputs](A4.md) | [简体中文](A4.zh-CN.md)
