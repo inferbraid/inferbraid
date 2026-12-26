@@ -1,10 +1,9 @@
 package grpccarrier
 
 import (
-	"fmt"
-
 	"slices"
 
+	"github.com/inferbraid/inferbraid/internal/plugins/scorecheck"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -16,12 +15,19 @@ func validateFilterIDs(candidates []plugin.Candidate, ids []string) error {
 	seen := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		if _, ok := allowed[id]; !ok {
-			return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", fmt.Sprintf("filter returned unknown candidate %q", id))
+			return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", "filter returned unknown candidate")
 		}
 		if _, dup := seen[id]; dup {
-			return plugin.NewError(plugin.KindInvalidOutput, "duplicate_candidate", fmt.Sprintf("filter returned duplicate candidate %q", id))
+			return plugin.NewError(plugin.KindInvalidOutput, "duplicate_candidate", "filter returned duplicate candidate")
 		}
 		seen[id] = struct{}{}
+	}
+	return nil
+}
+
+func validateScores(candidates []plugin.Candidate, scores []plugin.CandidateScore) error {
+	if err := scorecheck.Validate(candidates, scores); err != nil {
+		return err
 	}
 	return nil
 }
@@ -35,7 +41,7 @@ func validateSelect(candidates []plugin.Candidate, id string) error {
 			return nil
 		}
 	}
-	return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", fmt.Sprintf("select returned unknown candidate %q", id))
+	return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", "select returned unknown candidate")
 }
 
 func validatePreferred(candidates []plugin.Candidate, ids []string) error {
