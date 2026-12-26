@@ -20,6 +20,7 @@ import (
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/backendpool"
+	"github.com/inferbraid/inferbraid/internal/control/admin"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
 	ctrldiscovery "github.com/inferbraid/inferbraid/internal/control/discovery"
 	"github.com/inferbraid/inferbraid/internal/control/release"
@@ -160,6 +161,8 @@ func (s *releaseSubmitter) Submit(
 		PlanDigest:        plan.Digest,
 		Plan:              raw,
 		WarmDeadline:      time.Now().UTC().Add(30 * time.Second),
+		WriterGeneration:  admin.PublicationGeneration(ctx),
+		Authorize:         func(ctx context.Context, tx store.Txn) error { return admin.GuardPublication(ctx, tx, request) },
 		FenceBindings: func(ctx context.Context, tx store.Txn) error {
 			return ctrldiscovery.FenceReleaseBindings(ctx, tx, plan)
 		},
@@ -259,6 +262,9 @@ func (s *releaseSubmitter) snapshot() (release.Snapshot, error) {
 }
 
 func releaseAPIError(err error) error {
+	if apiErr, ok := errors.AsType[*adminv1.APIError](err); ok {
+		return apiErr
+	}
 	if errors.Is(err, revocations.ErrPlanVersionRevoked) {
 		return err
 	}

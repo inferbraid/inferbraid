@@ -364,7 +364,7 @@ func (s *Server) authorizeDiscovery(w http.ResponseWriter, r *http.Request, perm
 		return discovery.AdminGrant{}, false
 	}
 	return discovery.AdminGrant{
-		Subject: grant.Subject, ReleaseGroups: grant.ReleaseGroups,
+		Subject: grant.Subject, ReleaseGroups: grant.ReleaseGroups, Guard: grant.guardBinding,
 		CanAdoptLegacyWriter: len(grant.Namespaces) == 0 && len(grant.ReleaseGroups) == 0,
 	}, true
 }

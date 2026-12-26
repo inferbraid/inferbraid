@@ -574,6 +574,11 @@ func (a *Authority) mutate(
 		return store.ErrNotSupported
 	}
 	return a.store.Txn(ctx, func(tx store.Txn) error {
+		if grant, ok := adminGrantFrom(ctx); ok && grant.Guard != nil {
+			if err := grant.Guard(ctx, tx, key); err != nil {
+				return err
+			}
+		}
 		object, err := tx.Get(ctx, stateKey(key))
 		if err != nil {
 			return err
@@ -815,4 +820,32 @@ func cloneAck(ack ObservationAck) ObservationAck {
 func cloneAckPointer(ack ObservationAck) *ObservationAck {
 	cloned := cloneAck(ack)
 	return &cloned
+}
+
+// TransferWriter fences pending observations and inventory writes in the
+// same transaction as the authorized group handoff.
+func TransferWriter(ctx context.Context, tx store.Txn, key BindingKey, previous, next string) error {
+	obj, err := tx.Get(ctx, stateKey(key))
+	if err != nil {
+		return err
+	}
+	state, err := decodeState(key, obj.Payload)
+	if err != nil {
+		return err
+	}
+	if state.Writer.Generation == 0 {
+		return nil
+	}
+	if previous == "" || next == "" || state.Writer.Subject != previous || state.Retired || state.Writer.Generation == ^uint64(0) {
+		return ErrWriterForbidden
+	}
+	state.Writer.Subject = next
+	state.Writer.Generation++
+	invalidateRefreshAssociations(state)
+	state.StateRevision++
+	data, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return tx.Put(ctx, store.Object{Key: obj.Key, Revision: strconv.FormatUint(state.StateRevision, 10), Payload: data}, obj.Revision)
 }

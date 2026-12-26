@@ -127,12 +127,6 @@ func loadOperatorTokenFile(path, adminToken string) (string, error) {
 	return token, nil
 }
 
-func registerOperatorToken(server *admin.Server, token string) {
-	if token != "" {
-		server.Tokens[token] = admin.OperatorTokenGrant()
-	}
-}
-
 func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token string, strict bool) http.Handler {
 	if strict && token == localAdminToken {
 		token = ""
@@ -176,7 +170,7 @@ func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token 
 				}
 			}
 			if grant.AllowCRDSource {
-				if !operatorAdminRoute(server, r, grant) {
+				if !operatorAdminRoute(server, r, grant) || !server.CurrentOperator(r.Context(), grant) {
 					writeAppJSON(w, http.StatusForbidden, &adminv1.APIError{
 						Code: adminv1.ErrorForbidden, Status: http.StatusForbidden,
 						Message: "Operator credential is not authorized for this operation",

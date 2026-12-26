@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -37,11 +38,28 @@ func (s *Server) authorize(
 	if releaseGroup == "" && (namespace != "" || permission == adminv1.PermissionSnapshotRead) && !strings.Contains(r.Pattern, "/discovery/") && !strings.Contains(r.Pattern, "/telemetry/") {
 		releaseGroup = s.localGroup()
 	}
+	grant.action, grant.group = permission, s.localGroup()
 	if !grant.Allows(permission, namespace, releaseGroup) {
 		writeAPIError(w, &adminv1.APIError{
 			Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied",
 			Status: http.StatusForbidden,
 		})
+		return TokenGrant{}, false
+	}
+	if grant.AllowCRDSource && strings.Contains(r.Pattern, "/telemetry/") {
+		denied(w)
+		return TokenGrant{}, false
+	}
+	grant.live = func() bool {
+		current, ok := s.Tokens[token]
+		return ok && current.Subject == grant.Subject &&
+			current.AllowCRDSource == grant.AllowCRDSource && current.WriterGeneration == grant.WriterGeneration &&
+			current.Allows(permission, namespace, releaseGroup) &&
+			maps.Equal(current.Namespaces, grant.Namespaces) && maps.Equal(current.ReleaseGroups, grant.ReleaseGroups) &&
+			maps.Equal(current.Permissions, grant.Permissions)
+	}
+	if grant.AllowCRDSource && !s.CurrentOperator(r.Context(), grant) {
+		denied(w)
 		return TokenGrant{}, false
 	}
 	*r = *r.WithContext(context.WithValue(r.Context(), grantKey{}, grant))
@@ -78,7 +96,7 @@ func (g TokenGrant) Allows(action, namespace, group string) bool {
 	case adminv1.PermissionDiagnosticsExplain:
 		return len(g.Namespaces) == 0 && len(g.ReleaseGroups) == 0
 	case adminv1.PermissionStatusRead:
-		return group != "" || len(g.Namespaces)+len(g.ReleaseGroups) == 0
+		return g.AllowCRDSource || group != "" || len(g.Namespaces)+len(g.ReleaseGroups) == 0
 	}
 	return true
 }
@@ -104,7 +122,7 @@ func requestGrant(ctx context.Context) TokenGrant {
 var errScope = &adminv1.APIError{Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden}
 
 func (g TokenGrant) allowsEntry(group string) bool {
-	return len(g.ReleaseGroups) == 0 || group == "" || g.ReleaseGroups[group]
+	return len(g.ReleaseGroups) == 0 || g.ReleaseGroups[defaultReleaseGroup(group)]
 }
 
 func (g TokenGrant) visible(kind string, payload []byte) bool {

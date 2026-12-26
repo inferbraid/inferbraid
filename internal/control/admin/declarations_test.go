@@ -156,7 +156,9 @@ func TestOperatorGrantCanMirrorAllCRDKinds(t *testing.T) {
 	credentials := &fakeCredentials{}
 	server.Credentials = credentials
 	const token = "fixture-native-sync-token"
-	server.Tokens[token] = admin.OperatorTokenGrant()
+	if err := server.BindOperator(t.Context(), token, "default", "default", admin.OperatorTokenGrant()); err != nil {
+		t.Fatal(err)
+	}
 
 	const ns = "/admin/v1/namespaces/default"
 	paths := []string{
@@ -165,7 +167,7 @@ func TestOperatorGrantCanMirrorAllCRDKinds(t *testing.T) {
 	}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
-			// A generation is optional; the authenticated identity and UID are not.
+			// Both object UID and generation are mandatory.
 			headers := map[string]string{adminv1.HeaderSourceKind: adminv1.SourceKindCRD}
 			put := func(want int) *httptest.ResponseRecorder {
 				t.Helper()
@@ -177,11 +179,13 @@ func TestOperatorGrantCanMirrorAllCRDKinds(t *testing.T) {
 			}
 			put(http.StatusBadRequest)
 			headers[adminv1.HeaderSourceExternalID] = "fixture-uid"
+			put(http.StatusBadRequest)
+			headers[adminv1.HeaderSourceGeneration] = "1"
 			var result struct {
 				Meta adminv1.ResourceMeta `json:"meta"`
 			}
 			decodeResponse(t, put(http.StatusOK), &result)
-			if result.Meta.Source != (adminv1.Source{Kind: adminv1.SourceKindCRD, ExternalID: "fixture-uid"}) {
+			if result.Meta.Source != (adminv1.Source{Kind: adminv1.SourceKindCRD, ExternalID: "fixture-uid", Generation: "1"}) {
 				t.Fatalf("source = %#v", result.Meta.Source)
 			}
 			got := requestJSON(t, server.Handler(), http.MethodGet, path, token, "", nil)
@@ -189,7 +193,7 @@ func TestOperatorGrantCanMirrorAllCRDKinds(t *testing.T) {
 				t.Fatalf("GET %s = %d: %s", path, got.Code, got.Body.String())
 			}
 			deleted := requestJSON(t, server.Handler(), http.MethodDelete, path, token, result.Meta.Revision, nil)
-			if deleted.Code != http.StatusNoContent {
+			if deleted.Code != http.StatusForbidden {
 				t.Fatalf("DELETE %s = %d: %s", path, deleted.Code, deleted.Body.String())
 			}
 		})

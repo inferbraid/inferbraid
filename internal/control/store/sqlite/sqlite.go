@@ -122,11 +122,17 @@ WHERE namespace=? AND kind=? AND name=?`, key.Namespace, key.Kind, key.Name)
 
 // List implements store.Lister for Admin snapshot export.
 func (s *Store) List(ctx context.Context, filter store.ListFilter) ([]store.Object, error) {
+	return listObjects(ctx, s.db, filter)
+}
+
+func listObjects(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, filter store.ListFilter) ([]store.Object, error) {
 	query := `
 SELECT namespace, kind, name, revision, payload FROM objects
 WHERE (? = '' OR namespace = ?) AND (? = '' OR kind = ?)
 ORDER BY namespace, kind, name`
-	rows, err := s.db.QueryContext(
+	rows, err := db.QueryContext(
 		ctx, query,
 		filter.Namespace, filter.Namespace,
 		filter.Kind, filter.Kind,
@@ -266,6 +272,10 @@ func encodeKey(parts ...string) string {
 
 type txn struct {
 	tx *sql.Tx
+}
+
+func (t *txn) List(ctx context.Context, filter store.ListFilter) ([]store.Object, error) {
+	return listObjects(ctx, t.tx, filter)
 }
 
 func (t *txn) Get(ctx context.Context, key store.Key) (store.Object, error) {

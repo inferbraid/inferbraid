@@ -101,12 +101,16 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	fingerprint := releaseRequestFingerprint(request)
 	if s.Store != nil {
-		existing, err := s.readReleaseIdempotency(r.Context(), request.ReleaseGroup, request.RequestID)
+		existing, err := s.readReleaseIdempotency(r.Context(), request)
 		if err != nil {
 			s.writeServiceError(w, err)
 			return
 		}
 		if existing != nil {
+			if existing.WriterGeneration != PublicationGeneration(r.Context()) {
+				denied(w)
+				return
+			}
 			if existing.Fingerprint != fingerprint {
 				writeAPIError(w, &adminv1.APIError{
 					Code: adminv1.ErrorConflict, Status: http.StatusConflict,
@@ -144,10 +148,10 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Store != nil {
-		record, err := s.writeReleaseIdempotency(r.Context(), releaseIdempotency{
-			RequestID:         request.RequestID,
-			ReleaseGroup:      request.ReleaseGroup,
-			Fingerprint:       fingerprint,
+		record, err := s.writeReleaseIdempotency(r.Context(), request, releaseIdempotency{
+			RequestID:    request.RequestID,
+			ReleaseGroup: request.ReleaseGroup,
+			Fingerprint:  fingerprint, WriterGeneration: PublicationGeneration(r.Context()),
 			ReleaseID:         submitted.ID,
 			CandidateRevision: submitted.CandidateRevision,
 			PlanDigest:        submitted.PlanDigest,
@@ -208,6 +212,10 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 		snap := coordinator.Snapshot()
 		id := firstNonEmpty(currentRelease.ID, r.PathValue("id"))
 		record, found := snap.Releases[id]
+		if grant.AllowCRDSource && (!found || record.WriterGeneration != grant.WriterGeneration) {
+			denied(w)
+			return
+		}
 		_, allowed := selectionsForGrant(record, grant)
 		if len(grant.Namespaces) > 0 && (!found || !allowed || firstNonEmpty(record.ReleaseGroup, snap.ReleaseGroup) != currentRelease.ReleaseGroup) {
 			denied(w)
@@ -381,6 +389,7 @@ type releaseIdempotency struct {
 	RequestID         string    `json:"requestId"`
 	ReleaseGroup      string    `json:"releaseGroup"`
 	Fingerprint       string    `json:"fingerprint"`
+	WriterGeneration  uint64    `json:"writerGeneration,omitempty"`
 	ReleaseID         string    `json:"releaseId"`
 	CandidateRevision string    `json:"candidateRevision"`
 	PlanDigest        string    `json:"planDigest"`
@@ -419,9 +428,18 @@ func releaseIdempotencyKey(group, requestID string) store.Key {
 }
 
 func (s *Server) readReleaseIdempotency(
-	ctx context.Context, group, requestID string,
+	ctx context.Context, req adminv1.ReleaseRequest,
 ) (*releaseIdempotency, error) {
-	object, err := s.Store.Snapshot(ctx, releaseIdempotencyKey(group, requestID))
+	group, requestID := req.ReleaseGroup, req.RequestID
+	var object store.Object
+	err := s.Store.Txn(ctx, func(tx store.Txn) error {
+		if err := GuardPublication(ctx, tx, req); err != nil {
+			return err
+		}
+		var err error
+		object, err = tx.Get(ctx, releaseIdempotencyKey(group, requestID))
+		return err
+	})
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
@@ -436,11 +454,14 @@ func (s *Server) readReleaseIdempotency(
 }
 
 func (s *Server) writeReleaseIdempotency(
-	ctx context.Context, incoming releaseIdempotency,
+	ctx context.Context, req adminv1.ReleaseRequest, incoming releaseIdempotency,
 ) (releaseIdempotency, error) {
 	key := releaseIdempotencyKey(incoming.ReleaseGroup, incoming.RequestID)
 	var result releaseIdempotency
 	err := s.Store.Txn(ctx, func(tx store.Txn) error {
+		if err := GuardPublication(ctx, tx, req); err != nil {
+			return err
+		}
 		object, err := tx.Get(ctx, key)
 		revision := ""
 		switch {
@@ -451,6 +472,9 @@ func (s *Server) writeReleaseIdempotency(
 			var existing releaseIdempotency
 			if err := json.Unmarshal(object.Payload, &existing); err != nil {
 				return fmt.Errorf("decode release idempotency %q: %w", incoming.RequestID, err)
+			}
+			if existing.WriterGeneration != incoming.WriterGeneration {
+				return errScope
 			}
 			result = existing
 			return nil

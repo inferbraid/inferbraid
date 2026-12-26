@@ -18,6 +18,7 @@ var errReleaseGroupForbidden = errors.New("discovery: binding outside authorized
 // AdminGrant contains trusted identity and scope from the Admin credential.
 type AdminGrant struct {
 	Subject              string
+	Guard                func(context.Context, store.Txn, BindingKey) error
 	ReleaseGroups        map[string]bool
 	CanAdoptLegacyWriter bool
 	scopeRevision        uint64

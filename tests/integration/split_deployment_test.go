@@ -155,8 +155,14 @@ func runSplitDeploymentMTLSFailoverAndGate(
 
 	dp2Client := mtlsClient(certificates.ClientTLSConfigWithURIs(t, dpPeerURI(integrationGroup, "dp-2")))
 	stalledGeneration := openStalledSession(t, dp2Client, cp1ControlURL, "dp-2")
-	revisions := putDeclarations(t, adminClient, cp1AdminURL, mockURL)
-	releaseA := publish(t, adminClient, cp1AdminURL, "release-a", "", revisions)
+	writer := machineClient(t, certificates)
+	revisions := putDeclarations(t, writer, cp1AdminURL, mockURL)
+	rejected := adminRequest(t, adminClient, http.MethodPut, cp1AdminURL+"/admin/v1/namespaces/default/pools/pool-a", revisions.Pool, poolDeclaration(mockURL, upstreamModelB))
+	_ = rejected.Body.Close()
+	if rejected.StatusCode != 403 || mock.ChatRequests.Load() != 0 {
+		t.Fatalf("protected pool overwrite: HTTP %d, model calls %d", rejected.StatusCode, mock.ChatRequests.Load())
+	}
+	releaseA := publish(t, writer, cp1AdminURL, "release-a", "", revisions)
 	waitControlStatus(t, adminClient, cp1AdminURL, "release A committed but stalled DP has not applied", func(status controlStatus) bool {
 		return status.CommittedRevision == releaseA.CandidateRevision &&
 			!status.Converged &&
@@ -181,9 +187,9 @@ func runSplitDeploymentMTLSFailoverAndGate(
 	assertInference(t, dataClient, dp1URL, mock, callerToken, upstreamModelA)
 
 	stopProcess(t, dp2)
-	revisions.Pool = putDeclaration(t, adminClient, cp1AdminURL+"/admin/v1/namespaces/default/pools/pool-a",
+	revisions.Pool = putDeclaration(t, writer, cp1AdminURL+"/admin/v1/namespaces/default/pools/pool-a",
 		revisions.Pool, poolDeclaration(mockURL, upstreamModelB))
-	releaseB := publish(t, adminClient, cp1AdminURL, "release-b", releaseA.CandidateRevision, revisions)
+	releaseB := publish(t, writer, cp1AdminURL, "release-b", releaseA.CandidateRevision, revisions)
 	if releaseB.CandidateRevision == releaseA.CandidateRevision {
 		t.Fatal("release B must change the plan revision")
 	}
@@ -927,4 +933,30 @@ func startMock(t *testing.T, mock *mockopenai.Server) string {
 		_ = server.Shutdown(ctx)
 	})
 	return fmt.Sprintf("http://%s", listener.Addr())
+}
+
+// machineClient keeps the Operator certificate and source headers off
+// the separate administrator connection used for diagnostics and reads.
+func machineClient(t *testing.T, certificates *testutil.TestCertificates) *http.Client {
+	t.Helper()
+	client := mtlsClient(certificates.ClientTLSConfigWithURIs(t, peerURI+"operator"))
+	client.Transport = machineTransport{client.Transport}
+	return client
+}
+
+type machineTransport struct{ http.RoundTripper }
+
+func (m machineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r := req.Clone(req.Context())
+	r.Header.Set("Authorization", "Bearer "+operatorToken)
+	if r.Method == http.MethodPut {
+		gen := "1"
+		if r.Header.Get("If-Match") != "" {
+			gen = "2"
+		}
+		r.Header.Set(adminv1.HeaderSourceKind, adminv1.SourceKindCRD)
+		r.Header.Set(adminv1.HeaderSourceExternalID, "fixture-"+strings.ReplaceAll(r.URL.Path, "/", "-"))
+		r.Header.Set(adminv1.HeaderSourceGeneration, gen)
+	}
+	return m.RoundTripper.RoundTrip(r)
 }
