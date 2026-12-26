@@ -43,7 +43,7 @@
 | 缓存与会话感知路由 | 规划中 | 增加副本调度策略和按权限开放的路由信号。 |
 | 更开放的插件生态 | 实验性 / 规划中 | 当前外置 gRPC 阶段为 PluginInfo、L1 RequestAdmit/Match/Filter、L2 Filter/Score/Pick 与 Observer ConsumeEvents。继续探索 WASM、CEL 和远程 gRPC；宿主契约就绪后再开放认证、变换与其余准入阶段。 |
 | 更多管理与存储选项 | 实验性 / 规划中 | MySQL 仍处于实验阶段。PostgreSQL 遥测适配器为实验性，尚无生产验收证据。Admin gRPC 与拆分模式的路由解释仍在规划，预留 RPC 不提供服务。 |
-| Kubernetes Operator | 实验性 | 独立的 [Operator](../operator/) 模块可通过 Admin 同步受支持的 Kubernetes 资源。它不在 Core 发布产物中。真实集群检查 `make test-k8s-e2e` 是可选预览，不是 tag 发布门禁。 |
+| Kubernetes Operator | 实验性 | 首次绑定要求 `default` 命名空间和所服务的发布组为空，由单一写者独占。停用令牌仍保留保护。禁止删除草稿或发布部分批次。缺少所有权证明的旧 CRD 数据会阻止发布，需迁移。转管仅有内部维护接口，控制器联调待验。独立的 [Operator](../operator/) 模块可通过 Admin 同步受支持的 Kubernetes 资源。它不在 Core 发布产物中。真实集群检查 `make test-k8s-e2e` 是可选预览，不是 tag 发布门禁。 |
 | Gateway API 与 EPP | 规划中 | 对接 Kubernetes Gateway API，并支持委托选点。 |
 
 ## 生产验收

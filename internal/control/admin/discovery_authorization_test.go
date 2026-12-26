@@ -218,7 +218,10 @@ func TestDiscoveryLegacyWriterRequiresControlledReacquisition(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s.Tokens["operator"] = OperatorTokenGrant()
+	// Only a separately trusted migration principal can adopt a legacy writer.
+	migration := OperatorTokenGrant()
+	migration.AllowCRDSource = false
+	s.Tokens["operator"] = migration
 	scoped := OperatorTokenGrant()
 	scoped.Namespaces = map[string]bool{"default": true}
 	s.Tokens["scoped"] = scoped

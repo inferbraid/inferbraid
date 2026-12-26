@@ -120,7 +120,7 @@ func (s *Store) PutCredential(
 
 	var result adminv1.Credential
 	err = s.backend.Txn(ctx, func(tx storeapi.Txn) error {
-		current, err := tx.Get(ctx, key)
+		current, err := admin.DeclarationHead(ctx, tx, key)
 		switch {
 		case errors.Is(err, storeapi.ErrNotFound):
 			if expectedRevision != "" {
@@ -164,6 +164,10 @@ func (s *Store) PutCredential(
 		metadataPayload, err := json.Marshal(result)
 		if err != nil {
 			return fmt.Errorf("credentials: encode metadata: %w", err)
+		}
+		src, _ := admin.SourceFromContext(ctx)
+		if err := admin.GuardDeclaration(ctx, tx, key, current, src, revision); err != nil {
+			return err
 		}
 		if err := tx.Put(ctx, storeapi.Object{
 			Key:      versionKey(versionID),
@@ -218,12 +222,15 @@ func (s *Store) DeleteCredential(
 	}
 	key := credentialKey(normalizeNamespace(namespace), name)
 	return s.backend.Txn(ctx, func(tx storeapi.Txn) error {
-		current, err := tx.Get(ctx, key)
+		current, err := admin.DeclarationHead(ctx, tx, key)
 		if err != nil {
 			return err
 		}
 		if current.Revision != expectedRevision {
 			return preconditionMismatch()
+		}
+		if err := admin.GuardDeclaration(ctx, tx, key, current, adminv1.Source{}, ""); err != nil {
+			return err
 		}
 		return tx.Delete(ctx, key, expectedRevision)
 	})

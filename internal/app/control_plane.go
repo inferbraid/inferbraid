@@ -169,7 +169,11 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	adminServer := admin.New(st, reg)
 	adminServer.HostCapabilities = capabilities.NewCore(builtin.CoreCapabilityManifests(reg.List()), runtime.discovery != nil).Plan()
 	adminServer.StrictEntryAuth = opt.Production
-	registerOperatorToken(adminServer, opt.operatorToken)
+	if opt.operatorToken != "" {
+		if err := adminServer.BindOperator(ctx, opt.operatorToken, adminv1.DefaultNamespace, opt.ReleaseGroup, admin.OperatorTokenGrant()); err != nil {
+			return fmt.Errorf("bind operator: %w", err)
+		}
+	}
 	adminServer.Coordinator = coordinator
 	adminServer.Revocations = revocationAuthority
 	adminServer.CallerKeys = callerKeyAuthority

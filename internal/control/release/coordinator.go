@@ -17,6 +17,7 @@ import (
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
+	"github.com/inferbraid/inferbraid/internal/control/ownership"
 	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
@@ -77,6 +78,9 @@ type ReleaseRequest struct { //nolint:revive // Preserve the established exporte
 	Plan                []byte
 	WarmDeadline        time.Time
 	RevocationWatermark uint64
+	WriterGeneration    uint64
+	// Authorize runs under the group lock, before replay and acceptance.
+	Authorize func(context.Context, store.Txn) error
 	// FenceBindings runs only for a new candidate, inside the acceptance transaction.
 	FenceBindings func(context.Context, store.Txn) error
 }
@@ -98,6 +102,7 @@ type GateMember struct {
 // ReleaseRecord is the durable authoritative release record.
 type ReleaseRecord struct { //nolint:revive // Preserve the established exported API name.
 	ReleaseID           string                     `json:"releaseId"`
+	WriterGeneration    uint64                     `json:"writerGeneration,omitempty"`
 	RequestID           string                     `json:"requestId,omitempty"`
 	InputFingerprint    string                     `json:"inputFingerprint,omitempty"`
 	ReleaseGroup        string                     `json:"releaseGroup"`
@@ -294,8 +299,19 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 	var result ReleaseRecord
 	var dispatchIDs []string
 	err := c.mutate(ctx, func(state *groupState, tx store.Txn) error {
+		if err := ownership.Check(ctx, tx, c.ReleaseGroup, req.WriterGeneration); err != nil {
+			return err
+		}
+		if req.WriterGeneration != 0 && req.Authorize == nil {
+			return store.ErrConflict
+		}
+		if req.Authorize != nil {
+			if err := req.Authorize(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if existing := state.Releases[req.ReleaseID]; existing != nil {
-			if !sameReleaseContent(existing, req) {
+			if existing.WriterGeneration != req.WriterGeneration || !sameReleaseContent(existing, req) {
 				return store.ErrConflict
 			}
 			result = cloneReleaseRecord(existing)
@@ -330,6 +346,7 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 		now := time.Now().UTC()
 		record := &ReleaseRecord{
 			ReleaseID:           req.ReleaseID,
+			WriterGeneration:    req.WriterGeneration,
 			RequestID:           req.RequestID,
 			InputFingerprint:    req.InputFingerprint,
 			ReleaseGroup:        c.ReleaseGroup,
@@ -965,8 +982,18 @@ func (c *Coordinator) mutateGroup(ctx context.Context, retryFirstHello bool, fn 
 		default:
 			return err
 		}
+		before := current.DesiredReleaseID
 		if err := fn(current, tx); err != nil {
 			return err
+		}
+		if before != current.DesiredReleaseID {
+			record := current.Releases[current.DesiredReleaseID]
+			if record == nil {
+				return store.ErrConflict
+			}
+			if err := ownership.Check(ctx, tx, c.ReleaseGroup, record.WriterGeneration); err != nil {
+				return err
+			}
 		}
 		current.StateRevision++
 		payload, err := json.Marshal(current)

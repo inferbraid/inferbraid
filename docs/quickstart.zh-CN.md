@@ -129,7 +129,7 @@ unset CALLER_KEY
 | `--production` | 启用严格安全默认值；拒绝空管理令牌和 `test-token`，不会给单机监听自动启用 TLS |
 | `--admin-token-file` | 从文件读取管理令牌；`--admin-token` 是开发用参数，不建议把实际令牌放在命令行 |
 | `--allow-insecure-admin` | 合并模式下允许未配置生产参数时监听非回环 Admin 地址；仅限开发，与 `--production` 互斥 |
-| `--operator-token-file` | 可选的独立 CRD 同步令牌，只在 `merged` / `cp` 模式使用 |
+| `--operator-token-file` | 仅 `merged` / `cp` 可选的独立 CRD 写者令牌。首次启用会独占空的 `default` 命名空间和所服务的发布组。见[所有权限制](features.zh-CN.md)。 |
 | `--disable-dashboard` / `--dashboard-dir` | 关闭 Dashboard，或改用含 `index.html` 的静态构建目录 |
 | `--plugin-catalog-file` | 部署方安装的外置插件目录（JSON）；见[插件开发指南](plugins.zh-CN.md) |
 | `--metrics-addr` | 可选的受保护指标监听地址；未设置则不启动独立监听 |
