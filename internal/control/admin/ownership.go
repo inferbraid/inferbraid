@@ -10,6 +10,7 @@ import (
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/control/discovery"
 	"github.com/inferbraid/inferbraid/internal/control/ownership"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
@@ -283,6 +284,10 @@ func (o *owner) verify(ctx context.Context, tx store.Txn) error {
 // GuardPublication executes before looking up an idempotency result and
 // again under the coordinator's group lock, including duplicate candidates.
 func GuardPublication(ctx context.Context, tx store.Txn, req adminv1.ReleaseRequest) error {
+	return guardPublication(ctx, tx, req, nil)
+}
+
+func guardPublication(ctx context.Context, tx store.Txn, req adminv1.ReleaseRequest, candidate *planv1.Plan) error {
 	g := requestGrant(ctx)
 	state, err := lockRegistry(ctx, tx)
 	if err != nil {
@@ -295,6 +300,14 @@ func GuardPublication(ctx context.Context, tx store.Txn, req adminv1.ReleaseRequ
 	}
 	if len(state.Legacy) != 0 {
 		return errScope
+	}
+	if g.Subject != "" {
+		if err := guardReplacement(ctx, tx, state, g, req, candidate); err != nil {
+			return err
+		}
+	}
+	if g.action == adminv1.PermissionReleasePreview {
+		return nil
 	}
 	if g.Subject != "" && !g.Allows(adminv1.PermissionReleaseCreate, "", group) {
 		return errScope

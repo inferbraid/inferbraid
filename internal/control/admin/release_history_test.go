@@ -54,7 +54,7 @@ func TestHandleListReleasesFiltersNamespaces(t *testing.T) {
 	srv.Tokens = map[string]admin.TokenGrant{
 		"scoped": {
 			Subject:       "scoped-user",
-			Permissions:   map[string]bool{"releases.read": true},
+			Permissions:   map[string]bool{"releases.read": true, adminv1.PermissionPoolRead: true},
 			Namespaces:    map[string]bool{"default": true},
 			ReleaseGroups: map[string]bool{"local": true},
 		},

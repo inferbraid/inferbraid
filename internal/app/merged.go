@@ -162,7 +162,7 @@ func (s *releaseSubmitter) Submit(
 		Plan:              raw,
 		WarmDeadline:      time.Now().UTC().Add(30 * time.Second),
 		WriterGeneration:  admin.PublicationGeneration(ctx),
-		Authorize:         func(ctx context.Context, tx store.Txn) error { return admin.GuardPublication(ctx, tx, request) },
+		Authorize:         func(ctx context.Context, tx store.Txn) error { return admin.GuardCandidate(ctx, tx, request, plan) },
 		FenceBindings: func(ctx context.Context, tx store.Txn) error {
 			return ctrldiscovery.FenceReleaseBindings(ctx, tx, plan)
 		},
@@ -1119,7 +1119,7 @@ func (m *mergedRuntime) status() map[string]any {
 		status["appliedRevision"] = applied.Revision
 	}
 	if lastErr != nil {
-		status["error"] = lastErr.Error()
+		status["error"] = "runtime unavailable"
 	}
 	return status
 }

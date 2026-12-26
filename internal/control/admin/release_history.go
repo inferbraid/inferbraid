@@ -49,6 +49,10 @@ func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	}
 	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
 	snapshot := reader.Snapshot()
+	if snapshot.Error != "" {
+		writeAPIError(w, unavailableError("release history unavailable"))
+		return
+	}
 	if snapshot.ReleaseGroup != "" && snapshot.ReleaseGroup != releaseGroup {
 		writeAPIError(w, notFoundError("release group"))
 		return
@@ -191,7 +195,7 @@ func selectionsForGrant(
 	selections := make([]adminv1.ResourceSelection, 0, len(plan.SelectedDeclarations))
 	for _, selected := range plan.SelectedDeclarations {
 		namespace := normalizedNamespace(selected.Namespace)
-		if len(grant.Namespaces) != 0 && !grant.Namespaces[namespace] {
+		if !grant.Allows(releaseReads[selectionKey(adminv1.ResourceSelection(selected)).Kind], namespace, record.ReleaseGroup) {
 			continue
 		}
 		selections = append(selections, adminv1.ResourceSelection{

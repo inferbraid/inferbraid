@@ -365,6 +365,12 @@ func TestPreviewCompilesSelectedStoredDeclarations(t *testing.T) {
 		adminv1.CredentialWrite{Material: []byte("credential")})
 	var credential adminv1.Credential
 	decodeResponse(t, credentialResponse, &credential)
+	// The fake service does not persist the credential head.
+	if err := st.Txn(t.Context(), func(tx store.Txn) error {
+		return tx.Put(t.Context(), store.Object{Key: store.Key{Namespace: "default", Kind: "credential", Name: "mock-key"}, Revision: credential.Meta.Revision, Payload: credentialResponse.Body.Bytes()}, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	response := requestJSON(t, server.Handler(), http.MethodPost,
 		"/admin/v1/releases/preview", "test-token", "", adminv1.PreviewRequest{

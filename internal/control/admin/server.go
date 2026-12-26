@@ -263,7 +263,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request) {
-	grant, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", r.PathValue("group"))
+	_, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", r.PathValue("group"))
 	if !ok {
 		return
 	}
@@ -282,14 +282,15 @@ func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "release_group_not_found"})
 		return
 	}
-	if grant.AllowCRDSource || len(grant.Namespaces)+len(grant.ReleaseGroups) > 0 {
-		snap.Releases = map[string]release.ReleaseRecord{}
-		snap.CommitRecords = []release.CommitRecord{}
-		snap.PlanReferences = map[string][]string{}
-		snap.Warming = nil
-		snap.Error = ""
+	if snap.Error != "" {
+		writeAPIError(w, unavailableError("release status unavailable"))
+		return
 	}
-	writeJSON(w, http.StatusOK, snap)
+	members := map[string]release.MemberRecord{}
+	for id, m := range snap.Members {
+		members[id] = release.MemberRecord{InstanceID: m.InstanceID, SessionGeneration: m.SessionGeneration, AppliedRevision: m.AppliedRevision, AppliedPlanDigest: m.AppliedPlanDigest, AwaitingApply: m.AwaitingApply, AdmissionGeneration: m.AdmissionGeneration, AdmissionRevision: m.AdmissionRevision, State: m.State, SelectedSyncVersion: m.SelectedSyncVersion}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"releaseGroup": group, "committedRevision": snap.CommittedRevision, "committedPlanDigest": snap.CommittedPlanDigest, "revocationWatermark": snap.RevocationWatermark, "members": members, "releases": map[string]any{}, "commitRecords": []any{}, "planReferences": map[string]any{}})
 }
 
 func allPermissions() map[string]bool {

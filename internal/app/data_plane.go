@@ -774,7 +774,7 @@ func (d *splitDataPlane) status() map[string]any {
 		status["appliedRevision"] = current.Revision
 	}
 	if lastErr != nil {
-		status["error"] = lastErr.Error()
+		status["error"] = "runtime unavailable"
 	}
 	return status
 }

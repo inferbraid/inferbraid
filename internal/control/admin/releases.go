@@ -23,7 +23,7 @@ import (
 
 func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	var request adminv1.PreviewRequest
-	if !decodeJSON(w, r, &request) {
+	if !decodeReleaseJSON(w, r, &request) {
 		return
 	}
 	request.ReleaseGroup = defaultReleaseGroup(request.ReleaseGroup)
@@ -35,7 +35,7 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		r.Context(), request.ReleaseGroup, request.BaseRevision, request.Selections, grant,
 	)
 	if err != nil {
-		s.writeServiceError(w, err)
+		writeReleaseError(w, err)
 		return
 	}
 	if len(issues) != 0 {
@@ -43,13 +43,17 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 			Code:    adminv1.ErrorDependencyUnsatisfied,
 			Message: "candidate declarations failed validation",
 			Status:  http.StatusUnprocessableEntity,
-			Issues:  issues,
+			Issues:  safeIssues(issues),
 		})
 		return
 	}
 	if s.Store != nil {
+		if err := s.previewScope(r.Context(), request, plan); err != nil {
+			writeReleaseError(w, err)
+			return
+		}
 		if _, err := revocations.NewAuthority(s.Store).CheckPlan(r.Context(), request.ReleaseGroup, plan); err != nil {
-			s.writeServiceError(w, releaseDependencyError(err))
+			writeReleaseError(w, releaseDependencyError(err))
 			return
 		}
 	}
@@ -57,7 +61,7 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		adminv1.PreviewResponse
 		Diff PreviewDiff `json:"diff"`
 	}{
-		PreviewResponse: adminv1.PreviewResponse{Plan: plan},
+		PreviewResponse: adminv1.PreviewResponse{Plan: previewView(plan)},
 		Diff: PreviewDiff{
 			BaseRevision:      request.BaseRevision,
 			CandidateRevision: plan.Revision,
@@ -68,7 +72,7 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 	var request adminv1.ReleaseRequest
-	if !decodeJSON(w, r, &request) {
+	if !decodeReleaseJSON(w, r, &request) {
 		return
 	}
 	request.ReleaseGroup = defaultReleaseGroup(request.ReleaseGroup)
@@ -103,7 +107,7 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 	if s.Store != nil {
 		existing, err := s.readReleaseIdempotency(r.Context(), request)
 		if err != nil {
-			s.writeServiceError(w, err)
+			writeReleaseError(w, err)
 			return
 		}
 		if existing != nil {
@@ -126,7 +130,7 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		r.Context(), request.ReleaseGroup, request.BaseRevision, request.Selections, grant,
 	)
 	if err != nil {
-		s.writeServiceError(w, err)
+		writeReleaseError(w, err)
 		return
 	}
 	if len(issues) != 0 {
@@ -134,17 +138,17 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 			Code:    adminv1.ErrorDependencyUnsatisfied,
 			Message: "candidate declarations failed validation",
 			Status:  http.StatusUnprocessableEntity,
-			Issues:  issues,
+			Issues:  safeIssues(issues),
 		})
 		return
 	}
 	if err := s.ensurePlanDiscoveryBindings(r.Context(), plan); err != nil {
-		s.writeServiceError(w, err)
+		writeReleaseError(w, err)
 		return
 	}
 	submitted, err := s.ReleaseSubmitter.Submit(r.Context(), request, plan)
 	if err != nil {
-		s.writeServiceError(w, releaseDependencyError(err))
+		writeReleaseError(w, releaseDependencyError(err))
 		return
 	}
 	if s.Store != nil {
@@ -158,7 +162,7 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 			WarmDeadline:      s.releaseWarmDeadline(submitted.ID),
 		})
 		if err != nil {
-			s.writeServiceError(w, err)
+			writeReleaseError(w, err)
 			return
 		}
 		if record.Fingerprint != fingerprint {
@@ -173,7 +177,7 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusAccepted, submitted)
+	writeJSON(w, http.StatusAccepted, releaseView(submitted, grant))
 }
 
 func releaseDependencyError(err error) error {
@@ -181,7 +185,7 @@ func releaseDependencyError(err error) error {
 		return err
 	}
 	return &adminv1.APIError{
-		Code: adminv1.ErrorDependencyUnsatisfied, Message: err.Error(), Status: http.StatusUnprocessableEntity,
+		Code: adminv1.ErrorDependencyUnsatisfied, Message: "dependency unavailable", Status: http.StatusUnprocessableEntity,
 	}
 }
 
@@ -197,7 +201,7 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	currentRelease, err := reader.GetRelease(r.Context(), r.PathValue("id"))
 	if err != nil {
-		s.writeServiceError(w, err)
+		writeReleaseError(w, err)
 		return
 	}
 	if len(grant.ReleaseGroups) != 0 && !grant.ReleaseGroups[currentRelease.ReleaseGroup] {
@@ -206,6 +210,7 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	currentRelease = releaseView(currentRelease, grant)
 	// Coordinator details are optional: deployments without a coordinator keep
 	// returning the original release state without an error.
 	if coordinator, ok := s.Coordinator.(ReleaseCoordinatorSnapshot); ok {
@@ -217,7 +222,7 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, allowed := selectionsForGrant(record, grant)
-		if len(grant.Namespaces) > 0 && (!found || !allowed || firstNonEmpty(record.ReleaseGroup, snap.ReleaseGroup) != currentRelease.ReleaseGroup) {
+		if snap.Error != "" || snap.ReleaseGroup != "" && snap.ReleaseGroup != currentRelease.ReleaseGroup || found && record.ReleaseGroup != "" && record.ReleaseGroup != currentRelease.ReleaseGroup || len(grant.Namespaces) > 0 && (!found || !allowed) {
 			denied(w)
 			return
 		}
@@ -252,7 +257,6 @@ func projectReleaseDetail(
 			detail.History = append(detail.History, adminv1.ReleaseStatusEvent{
 				Status: string(event.Status),
 				At:     event.At.UTC().Format(time.RFC3339Nano),
-				Reason: event.Reason,
 			})
 		}
 	}
@@ -278,7 +282,7 @@ func (s *Server) compileSelections(
 	}
 	for _, selection := range selections {
 		namespace := normalizedNamespace(selection.Namespace)
-		if len(grant.Namespaces) != 0 && !grant.Namespaces[namespace] {
+		if action := releaseReads[selectionKey(selection).Kind]; action != "" && !grant.Allows(action, namespace, releaseGroup) {
 			return planv1.Plan{}, nil, &adminv1.APIError{
 				Code: adminv1.ErrorForbidden, Message: "selected namespace is outside token scope",
 				Status: http.StatusForbidden,
@@ -502,7 +506,7 @@ func (s *Server) writeIdempotentRelease(
 	}
 	current, err := reader.GetRelease(r.Context(), record.ReleaseID)
 	if err != nil {
-		s.writeServiceError(w, err)
+		writeReleaseError(w, err)
 		return
 	}
 	if current.ID == "" {
@@ -512,7 +516,7 @@ func (s *Server) writeIdempotentRelease(
 		})
 		return
 	}
-	writeJSON(w, http.StatusAccepted, current)
+	writeJSON(w, http.StatusAccepted, releaseView(current, requestGrant(r.Context())))
 }
 
 func candidateRevision(
