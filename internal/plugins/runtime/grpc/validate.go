@@ -26,10 +26,12 @@ func validateFilterIDs(candidates []plugin.Candidate, ids []string) error {
 }
 
 func validateScores(candidates []plugin.Candidate, scores []plugin.CandidateScore) error {
-	if err := scorecheck.Validate(candidates, scores); err != nil {
-		return err
+	// Convert a nil *plugin.Error to a nil error interface.
+	err := scorecheck.Validate(candidates, scores)
+	if err == nil {
+		return nil
 	}
-	return nil
+	return err
 }
 
 func validateSelect(candidates []plugin.Candidate, id string) error {
