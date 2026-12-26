@@ -3,10 +3,17 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 export GIT_NO_LAZY_FETCH=1 GOWORK=off GOPROXY=off GONOPROXY=none GOFLAGS=
 export GOTOOLCHAIN="go$(awk '$1 == "go" {print $2; exit}' go.mod)"
-b1=9f11ef7c74e990236b065301cd708d9e1185fc69
-b2=35c8c7044bcad59d4631abea95aa0905653ed21d
+if [[ $# != 2 || ! $1 =~ ^[0-9a-f]{40}$ || ! $2 =~ ^[0-9a-f]{40}$ ]]; then
+  echo "usage: $0 B1_FULL_SHA B2_FULL_SHA" >&2
+  exit 2
+fi
+b1=$1
+b2=$2
+for sha in "$b1" "$b2"; do
+  [[ $(git cat-file -t "$sha") == commit ]] || { echo "expected local commit $sha" >&2; exit 2; }
+done
 tree=$(git merge-tree --write-tree "$b1" "$b2")
-echo "B1=$b1 B2=$b2 tree=$tree"
+echo "B1=$b1 B2=$b2 merged_tree=$tree"
 dir=$(mktemp -d)
 id=
 cleanup() {
@@ -14,11 +21,23 @@ cleanup() {
   rm -rf "$dir"
 }
 trap cleanup EXIT
-git archive "$tree" | tar -x -C "$dir"
-cp tests/upgrade/testdata/{mixed,recovery_admission}_test.go "$dir/tests/integration/"
-cd "$dir"
+# Include the local drivers in the reported tree without touching the real index.
+test_tree=$(
+  export GIT_INDEX_FILE="$dir/index"
+  git read-tree "$tree"
+  for driver in mixed_test.go recovery_admission_test.go; do
+    blob=$(git hash-object -w --no-filters "tests/upgrade/testdata/$driver")
+    git update-index --add --cacheinfo "100644,$blob,tests/integration/$driver"
+  done
+  git write-tree
+)
+echo "test_tree=$test_tree"
+mkdir "$dir/src"
+git archive "$test_tree" | tar -x -C "$dir/src"
+cd "$dir/src"
 go test -mod=readonly -buildvcs=false -trimpath -c -o "$dir/drill" ./tests/integration
-shasum -a 256 "$dir/drill" | cut -d' ' -f1
+digest=$(shasum -a 256 "$dir/drill" | cut -d' ' -f1)
+echo "drill_sha256=$digest"
 id=$(docker run --pull=never --rm -d --label inferbraid.recovery=b2 \
   -e POSTGRES_USER=drill -e POSTGRES_DB=b2_source -e POSTGRES_HOST_AUTH_METHOD=trust \
   -p 127.0.0.1::5432 postgres:16)

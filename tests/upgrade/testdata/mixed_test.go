@@ -70,15 +70,17 @@ type mixedProof struct {
 // Observe the DP's own minimum watermark on refresh. Terminate both TLS
 // legs with disposable identities and drop exchanges during the partition.
 type mixedLink struct {
-	wrongAppliedSession bool
-	staleApplied        atomic.Bool
-	legacyHello         atomic.Bool
-	denied              atomic.Bool
-	granted             atomic.Bool
-	offline             atomic.Bool
-	proof               atomic.Pointer[mixedProof]
-	dropped             atomic.Int64
-	refresh             chan syncv1.Refresh
+	wrongAppliedSession  bool
+	expectExchangeDenied bool
+	exchangeStatus       atomic.Int64
+	staleApplied         atomic.Bool
+	legacyHello          atomic.Bool
+	denied               atomic.Bool
+	granted              atomic.Bool
+	offline              atomic.Bool
+	proof                atomic.Pointer[mixedProof]
+	dropped              atomic.Int64
+	refresh              chan syncv1.Refresh
 }
 
 const mixedDP = "mixed-dp"
@@ -93,7 +95,14 @@ func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, contro
 	transport := &http.Transport{TLSClientConfig: certs.ClientTLSConfigWithURIs(t, identity)}
 	proxy.Transport = transport
 	proxy.ModifyResponse = func(resp *http.Response) error {
-		if resp.StatusCode != 200 || resp.Request.URL.Path != "/internal/control-sync/v1/exchange" {
+		if resp.Request.URL.Path != "/internal/control-sync/v1/exchange" {
+			return nil
+		}
+		l.exchangeStatus.Store(int64(resp.StatusCode))
+		if l.expectExchangeDenied && resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("recovery exchange returned HTTP %d, want 503", resp.StatusCode)
+		}
+		if resp.StatusCode != 200 {
 			return nil
 		}
 		raw, err := io.ReadAll(resp.Body)

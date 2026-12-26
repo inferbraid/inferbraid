@@ -3,12 +3,15 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -66,15 +69,16 @@ func TestRecoveryAdmission(t *testing.T) {
 		WrappingKeyFile:   writeFixture(t, dir, "wrapping.key", bytes.Repeat([]byte{0x42}, 32)),
 		AdminTokenFile:    writeFixture(t, dir, "admin.token", []byte(adminToken)),
 		OperatorTokenFile: writeFixture(t, dir, "operator.token", []byte(operatorToken))}
-	launch := func(t *testing.T, uri string, cert *testutil.TestCertificates) (*processHandle, string, string) {
+	launch := func(t *testing.T, uri string, cert *testutil.TestCertificates, socket, generation string) (*processHandle, string, string) {
 		opt := cpOptions
 		opt.StoreDSN = uri
+		opt.RecoverySocket, opt.RecoveryGeneration = socket, generation
 		opt.TLSCertFile, opt.TLSKeyFile, opt.TLSCAFile = cert.ServerCertPath, cert.ServerKeyPath, cert.CAPath
 		cp, admin, control := startControlProcess(t, opt, "drill-cp")
-		waitProcessStatus(t, mtlsClient(cert.ClientTLSConfigWithURIs(t, peerURI+"probe")), admin+"/readyz", cp, 200)
 		return cp, admin, control
 	}
-	cp, adminURL, control := launch(t, dsn, old)
+	cp, adminURL, control := launch(t, dsn, old, "", "")
+	waitProcessStatus(t, mtlsClient(old.ClientTLSConfigWithURIs(t, peerURI+"probe")), adminURL+"/readyz", cp, 200)
 	admin := mtlsClient(old.ClientTLSConfigWithURIs(t, peerURI+"admin"))
 	assertStoreDriver(t, admin, adminURL, "postgres")
 	keyURL := adminURL + "/admin/v1/namespaces/default/caller-keys/k1"
@@ -150,11 +154,22 @@ func TestRecoveryAdmission(t *testing.T) {
 	if err != nil || live.Watermark != 2 || len(live.Records) != 2 {
 		t.Fatalf("source revocation history: %v", err)
 	}
-	point := revocations.RecoveryPoint{ReleaseGroup: integrationGroup, Generation: "frozen", Watermark: 2}
+	// Freeze both checkpoints before any target is created. The witness
+	// always reads from the surviving source, never the restored database.
+	const generation = "frozen"
+	keyPoint, err := callerkeys.ReadRecoveryPoint(t.Context(), source)
+	if err != nil || keyPoint.Generation != keys.Generation || keyPoint.Digest == [sha256.Size]byte{} {
+		t.Fatalf("invalid source CallerKey checkpoint: %v", err)
+	}
+	point := revocations.RecoveryPoint{ReleaseGroup: integrationGroup, Generation: generation, Watermark: live.Watermark}
 	t.Logf("PostgreSQL %s source watermark=2 callerGeneration=%d", version, keys.Generation)
 	for _, name := range []string{"missing_ledger", "missing_checkpoint", "ledger_only", "old_root", "wrong_ack", "caught_up"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
+			trusted, err := app.ReadRecoveryCheckpoint(t.Context(), source, integrationGroup, generation, current.CAPath)
+			if err != nil {
+				t.Fatalf("read trusted checkpoint: %v", err)
+			}
 			db := "drill_" + name
 			docker(nil, "exec", id, "createdb", "-U", "drill", "--maintenance-db=b2_source", db)
 			docker(dump, "exec", "-i", id, "pg_restore", "-U", "drill", "--single-transaction", "-d", db)
@@ -181,7 +196,7 @@ func TestRecoveryAdmission(t *testing.T) {
 			ledger, err := revocations.ReadOfflineLedger(ctx, authority, checkpoint)
 			if missing {
 				if err == nil || ledger != nil {
-					t.Fatal("accepted missing evidence")
+					t.Error("accepted missing evidence")
 				}
 				t.Logf("offline rejection: %v", err)
 			} else {
@@ -192,10 +207,9 @@ func TestRecoveryAdmission(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// Keep the independent CallerKey mutation explicit. The revocation
-			// ledger has no copy of the original conditional delete command.
-			if !missing && name != "ledger_only" {
-				if err := callerkeys.NewAuthority(st).Delete(ctx, "default", "k1", key.Meta.Revision); err != nil {
+			restoreKeys := !missing && name != "ledger_only"
+			if restoreKeys {
+				if err := callerkeys.RestoreOffline(ctx, source, st, keyPoint); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -220,20 +234,66 @@ func TestRecoveryAdmission(t *testing.T) {
 				t.Fatalf("reopened history mismatch: %v", err)
 			}
 			t.Logf("reopened gate=%d callerGeneration=%d", wm, currentKeys.Generation)
-			keysCurrent := reflect.DeepEqual(currentKeys, keys)
-			if !missing && !keysCurrent {
-				t.Error("CallerKey snapshot behind surviving authority")
+			observed, err := callerkeys.ReadRecoveryPoint(ctx, reopened)
+			if err != nil {
+				t.Fatal(err)
 			}
-			_, _, control := launch(t, uri, current)
-			link := &mixedLink{wrongAppliedSession: name == "wrong_ack", refresh: make(chan syncv1.Refresh, 32)}
-			if name != "old_root" {
-				control = link.start(t, current, control)
+			if restoreKeys {
+				if observed != keyPoint || !reflect.DeepEqual(currentKeys, keys) {
+					t.Error("restored CallerKey history differs from trusted source")
+				}
+			} else if observed.Generation >= keyPoint.Generation || reflect.DeepEqual(currentKeys, keys) {
+				t.Error("expected a stale CallerKey copy before startup")
 			}
-			opt := dataPlaneOptions(t, mixedDP, integrationGroup, control, current)
+			// A challenge must reach the frozen source, including the closed
+			// handle case. Absence of a checkpoint omits both startup options.
+			var cpSocket, cpGeneration string
+			var done <-chan error
+			if name != "missing_checkpoint" {
+				cpGeneration = generation
+				cpSocket, done = startRecoveryWitness(t, authority, trusted)
+			}
+			// Keep both TLS legs operational under the old CA. The independently
+			// pinned current root must prevent admission even if both peers agree.
+			cert := current
 			if name == "old_root" {
-				opt.TLSCAFile = old.CAPath
-				assertTLSRejected(t, mtlsClient(old.ClientTLSConfig()), opt.ControlURL+"/healthz", true)
+				cert = old
 			}
+			recoveredCP, recoveredAdmin, control := launch(t, uri, cert, cpSocket, cpGeneration)
+			cpProbe := mtlsClient(cert.ClientTLSConfigWithURIs(t, peerURI+"probe"))
+			waitProcessStatus(t, cpProbe, control+"/healthz", recoveredCP, http.StatusOK)
+			if done != nil {
+				select {
+				case witnessErr := <-done:
+					t.Logf("witness generation=%s source_verified=%t", generation, witnessErr == nil)
+					if (witnessErr != nil) != (name == "missing_ledger") {
+						t.Errorf("unexpected witness result: %v", witnessErr)
+					}
+				case <-time.After(3 * time.Second):
+					t.Error("CP did not consume one-shot witness")
+				}
+			}
+			reader := mtlsClient(cert.ClientTLSConfigWithURIs(t, peerURI+"admin"))
+			assertStoreDriver(t, reader, recoveredAdmin, "postgres")
+			blocked := missing || name == "ledger_only" || name == "old_root"
+			wantReady := http.StatusOK
+			if blocked {
+				wantReady = http.StatusServiceUnavailable
+			}
+			cpReady, err := cpProbe.Get(recoveredAdmin + "/readyz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = cpReady.Body.Close()
+			t.Logf("CP control health=200 Admin read=200 ready=%d", cpReady.StatusCode)
+			if cpReady.StatusCode != wantReady {
+				t.Errorf("CP readiness=%d want=%d", cpReady.StatusCode, wantReady)
+			}
+			link := &mixedLink{wrongAppliedSession: name == "wrong_ack", expectExchangeDenied: blocked, refresh: make(chan syncv1.Refresh, 32)}
+			if name == "old_root" {
+				assertTLSRejected(t, mtlsClient(current.ClientTLSConfig()), control+"/healthz", true)
+			}
+			opt := dataPlaneOptions(t, mixedDP, integrationGroup, link.start(t, cert, control), cert)
 			dp, endpoint := startDataProcess(t, opt)
 			waitProcessStatus(t, data, endpoint+"/healthz", dp, 200)
 			deadline := time.Now().Add(3 * time.Second)
@@ -247,15 +307,35 @@ func TestRecoveryAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = ready.Body.Close()
-			t.Logf("state=%s generation=%s grant=%t staleACK=%t ready=%d", m.State, m.AdmissionGeneration, link.granted.Load(), link.staleApplied.Load(), ready.StatusCode)
+			t.Logf("CP exchange=%d DP state=%q session=%q admission=%q grant=%t staleACK=%t ready=%d", link.exchangeStatus.Load(), m.State, m.SessionGeneration, m.AdmissionGeneration, link.granted.Load(), link.staleApplied.Load(), ready.StatusCode)
+			if !blocked && link.exchangeStatus.Load() != http.StatusOK {
+				t.Error("expected successful CP exchange")
+			}
 			if name == "wrong_ack" && !link.staleApplied.Load() {
 				t.Error("missing stale_session Applied NACK")
 			}
-			if name == "old_root" && m.SessionGeneration != "" {
-				t.Error("unexpected session with untrusted CP certificate")
+			if blocked && m.SessionGeneration != "" {
+				t.Error("unexpected session during recovery fence")
 			}
-			if missing || !keysCurrent || name == "old_root" || name == "wrong_ack" {
-				if link.granted.Load() || m.AdmissionGeneration != "" || ready.StatusCode != 503 {
+			if name == "wrong_ack" && (m.SessionGeneration == "" || m.AppliedRevision != "") {
+				t.Error("expected a session without an accepted Apply")
+			}
+			// Retry the same revocation to check writes without advancing the gate.
+			write := adminRequest(t, reader, http.MethodPost, recoveredAdmin+"/admin/v1/revocations", "", adminv1.RevocationRequest{
+				RequestID: "marker-2", Kind: "credential", VersionID: "default/marker@2", ReleaseGroup: integrationGroup})
+			_ = write.Body.Close()
+			t.Logf("Admin write=%d", write.StatusCode)
+			if blocked && (write.StatusCode != 503 || link.exchangeStatus.Load() != 503) || !blocked && write.StatusCode != 202 {
+				t.Error("unexpected management or exchange result")
+			}
+			if got := release.NewCoordinator(integrationGroup, reopened, nil).Snapshot().RevocationWatermark; got != wm {
+				t.Errorf("write changed gate to %d", got)
+			}
+			if after, err := callerkeys.ReadRecoveryPoint(ctx, reopened); err != nil || after != observed {
+				t.Error("CallerKey state changed after startup")
+			}
+			if name != "caught_up" {
+				if link.granted.Load() || m.AdmissionGeneration != "" || m.AdmissionRevision != "" || m.State == "Ready" || ready.StatusCode != 503 {
 					t.Error("unsafe recovery admission")
 				}
 				probe(t, endpoint, "K1", key.Secret, 503)
@@ -272,4 +352,42 @@ func TestRecoveryAdmission(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Keep Unix paths short on Darwin and isolate each one-shot witness.
+func recoverySocketDir(t *testing.T) string {
+	t.Helper()
+	witnessDir, err := os.MkdirTemp("/tmp", "ib-r4-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(witnessDir); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if err := os.Chmod(witnessDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return witnessDir
+}
+
+func startRecoveryWitness(t *testing.T, source *postgres.Store, trusted app.RecoveryCheckpoint) (string, <-chan error) {
+	t.Helper()
+	witnessDir := recoverySocketDir(t)
+	socket := filepath.Join(witnessDir, "source.sock")
+	var config net.ListenConfig
+	listener, err := config.Listen(t.Context(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(socket, 0600); err != nil {
+		_ = listener.Close()
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() { done <- app.ServeRecoveryWitness(t.Context(), listener, source, trusted) }()
+	return socket, done
 }
