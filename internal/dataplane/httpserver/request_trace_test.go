@@ -11,12 +11,12 @@ import (
 func TestEnrichTerminalEventUsesNotApplicableWithoutCapturedUsage(t *testing.T) {
 	t.Parallel()
 	event := enrichTerminalEvent(observerEvent{kind: requestCompleted}, &requestTrace{
-		subject: "caller", endpointID: "endpoint-a",
+		endpointID: "endpoint-a",
 	}, requestCompleted)
 	if event.usage.Availability != meta.UsageNotApplicable {
 		t.Fatalf("usage = %#v, want not_applicable", event.usage)
 	}
-	if event.subject != "caller" || event.endpointID != "endpoint-a" {
+	if event.endpointID != "endpoint-a" {
 		t.Fatalf("event = %#v", event)
 	}
 	if !event.bounded() {
@@ -31,7 +31,7 @@ func TestBoundedRejectsOversizedAndInvalidFailureJSON(t *testing.T) {
 		t.Fatal("baseline terminal event must be bounded")
 	}
 	oversized := base
-	oversized.subject = strings.Repeat("x", maxObserverTextBytes+1)
+	oversized.endpointID = strings.Repeat("x", maxObserverTextBytes+1)
 	if oversized.bounded() {
 		t.Error("oversized field must drop the whole event")
 	}

@@ -299,6 +299,10 @@ func parseConfig(raw []byte) (mountConfig, error) {
 		if cfg.DecodeRole == "" {
 			cfg.DecodeRole = defaultDecodeRole
 		}
+		if (cfg.PrefillID == "" || cfg.DecodeID == "") && cfg.RoleAttr != defaultRoleAttr ||
+			cfg.PrefillID == "" && cfg.PrefillRole != defaultPrefillRole || cfg.DecodeID == "" && cfg.DecodeRole != defaultDecodeRole {
+			return mountConfig{}, errors.New("role selection requires pd_role with prefill/decode values or explicit endpoint IDs")
+		}
 	default:
 		return mountConfig{}, fmt.Errorf("unsupported picker mode %q (want %q or %q)", cfg.Mode, modeSingle, modePrefillDecode)
 	}
