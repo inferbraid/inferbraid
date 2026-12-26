@@ -154,6 +154,15 @@ jobs:
             --tag "$IMAGE:$VERSION" .
           docker save "$IMAGE:$VERSION" -o dist/core.tar
 
+      - name: Validate matching v1.0.0 sources and licenses before sealing
+        if: github.ref_name == 'v1.0.0'
+        run: |
+          curl -q --fail --show-error --silent --location --proto '=https' --retry 3 \
+            https://github.com/inferbraid/inferbraid/releases/download/v0.1.0-beta.2/inferbraid-v0.1.0-beta.2-third-party-source.tar.gz \
+            -o "$RUNNER_TEMP/sources.tar.gz"
+          python3 scripts/v1-materials.py "$RUNNER_TEMP/sources.tar.gz"
+          (cd dashboard && npm sbom --package-lock-only --sbom-format=cyclonedx) > dist/dashboard.cdx.json
+
       - id: seal
         run: python3 scripts/publish-core.py --prepare >> "$GITHUB_OUTPUT"
 
@@ -166,6 +175,9 @@ jobs:
           retention-days: 1
 
   publish:
+    outputs:
+      checksums: ${{ steps.create.outputs.checksums }}
+      identity: ${{ steps.create.outputs.identity }}
     needs: [pre-publish, package]
     if: >-
       needs.package.outputs.artifact != '' && needs.package.outputs.manifest != '' &&
@@ -192,6 +204,7 @@ jobs:
           path: dist
 
       - name: Verify live state and publish once
+        id: create
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGE_SHA256: ${{ needs.package.outputs.manifest }}
@@ -211,7 +224,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify every public v1.0.0 attachment and load the offline image
+        if: github.ref_name == 'v1.0.0'
+        env:
+          GH_TOKEN: ""
+          CHECKSUMS: ${{ needs.publish.outputs.checksums }}
+          IDENTITY: ${{ needs.publish.outputs.identity }}
+        run: python3 scripts/publish-core.py --verify-downloads
+
       - name: Verify anonymous binary download and digest-addressed image in a clean environment
+        if: github.ref_name != 'v1.0.0'
         env:
           GH_TOKEN: ""
           INFERBRAID_PUBLIC_DRILL_DIR: ${{ runner.temp }}/inferbraid-public-drill

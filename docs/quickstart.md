@@ -54,6 +54,12 @@ Start Core in the foreground. Use a second terminal to make requests:
 
 ## Option B: Docker
 
+For **v1.0.0** GHCR requires authorization. Without it, download all eleven
+release attachments to a clean directory, independently check the hash of
+`SHA256SUMS`, then run `sha256sum -c SHA256SUMS && docker load -i core.tar`
+in a clean Docker environment. Set `IMAGE=ghcr.io/inferbraid/inferbraid/core:v1.0.0`
+and skip the pull and build commands below. This version is unsigned.
+
 Use the Core image for the same tag from [Releases](https://github.com/inferbraid/inferbraid/releases). To pin the image, replace `:<tag>` with `@<digest>` from the release's `core-image-<tag>.digest` asset.
 
 ```bash

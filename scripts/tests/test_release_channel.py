@@ -53,6 +53,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", write)
         self.assertIn("permissions:\n  contents: read", (ROOT / ".github/workflows/ci.yml").read_text())
 
+    def test_offline_materials_and_notes(self):
+        spec = importlib.util.spec_from_file_location("materials", SCRIPTS / "v1-materials.py")
+        materials = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(materials)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "notes"
+            for version in ("v1.0.0", "v1.0.1"):
+                digest = "sha256:" + "1" * 64
+                subprocess.check_output([SCRIPTS / "render-release-notes.sh", version, digest, path])
+                self.assertIn(digest, path.read_text())
+                self.assertEqual("docker load -i core.tar" in path.read_text(), version == "v1.0.0")
+                self.assertEqual("免签" in path.read_text(), version == "v1.0.0")
+            with patch.dict(os.environ, GITHUB_REF_NAME="v1.0.0"), self.assertRaisesRegex(
+                    ValueError, "Unexpected source"):
+                materials.build(path)
+
     def test_local_aliases(self):
         for version in ("latest", "stable"):
             result = subprocess.run([SCRIPTS / "build-core-image.sh"], capture_output=True,
@@ -92,6 +108,7 @@ SPEC.loader.exec_module(publisher)
 class PublishTests(unittest.TestCase):
     def simulate(self, fault="", **overrides):
         version = overrides.get("GITHUB_REF_NAME", "v1.2.3")
+        build_version = version if version == publisher.OFFLINE else "v1.2.3"
         sha = "a" * 40
         manifest = b'{"schemaVersion":2}'
         digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
@@ -143,8 +160,12 @@ class PublishTests(unittest.TestCase):
             if args[0] == "docker" and args[-3:-1] == ("image", "inspect"):
                 if self.logins:
                     self.assertEqual(args[1], "--config")
-                self.assertEqual(args[-1], "ghcr.io/example/core-test/core:v1.2.3")
+                expected = env["IMAGE"] + ":" + build_version
+                if self.pushes:
+                    expected = env["IMAGE"] + "@" + digest
+                self.assertEqual(args[-1], expected)
                 mismatch = not building and (fault == "wrong image" or
+                                             (fault == "registry identity" and self.pushes) or
                                              (fault == "retagged" and self.logins))
                 arch = "arm64" if not building and fault == "wrong arch" else "amd64"
                 return json.dumps([dict(Os="linux", Architecture=arch,
@@ -160,6 +181,12 @@ class PublishTests(unittest.TestCase):
                                            else b"program")
             if args[0] == "docker" and "login" in args:
                 self.logins += 1
+            if args[0] == "docker" and "pull" in args:
+                self.assertEqual(args[1], "--config")
+                self.assertEqual(args[-1], env["IMAGE"] + "@" + digest)
+                self.assertEqual(self.logins, 1)
+                if fault == "pull":
+                    raise RuntimeError("Pull failed")
             if args[0] == "docker" and "push" in args:
                 self.pushes.append(args[-1])
                 return version + ": digest: " + digest + " size: 123"
@@ -173,24 +200,30 @@ class PublishTests(unittest.TestCase):
                 patch.object(publisher, "run", command), patch.object(publisher, "registry_get", registry):
             dist = Path("dist")
             dist.mkdir()
-            binary = dist / "inferbraid-v1.2.3-linux-amd64"
+            binary = dist / f"inferbraid-{build_version}-linux-amd64"
+            if build_version == publisher.OFFLINE:
+                os.environ["GITHUB_OUTPUT"] = str(Path(tmp) / "outputs")
+                for name in publisher.MATERIALS:
+                    (dist / name).write_bytes(b"material")
             info = dist / (binary.name + ".buildinfo")
             checksum = dist / (binary.name + ".sha256")
             archive = dist / "core.tar"
             seal = dist / "package.json"
             binary.write_bytes(b"program")
             archive.write_bytes(b"archive")
-            info.write_text(f"version=v1.2.3\ngo=go1.26.12\nplatform=linux/amd64\ncommit={sha}\n"
+            info.write_text(f"version={build_version}\ngo=go1.26.12\nplatform=linux/amd64\ncommit={sha}\n"
                             "node=v22.22.0\nnpm=10.9.4\n")
             if fault == "old toolchain":
                 info.write_text(info.read_text().replace("go1.26.12", "go1.26.0"))
             checksum.write_text(publisher.file_hash(binary) + "  " + binary.name + "\n")
             out = io.StringIO()
-            with patch.dict(os.environ, GITHUB_REF_NAME="v1.2.3", GITHUB_RUN_ATTEMPT="1"), \
+            with patch.dict(os.environ, GITHUB_REF_NAME=build_version, GITHUB_RUN_ATTEMPT="1"), \
                     redirect_stdout(out):
                 publisher.prepare()
             building = False
             os.environ["PACKAGE_SHA256"] = out.getvalue().strip().split("=")[1]
+            if fault == "material":
+                (dist / "LICENSE").write_bytes(b"altered")
             if fault == "missing":
                 archive.unlink()
             elif fault == "extra":
@@ -216,6 +249,60 @@ class PublishTests(unittest.TestCase):
             elif fault in ("commit", "platform", "version"):
                 info.write_text(info.read_text().replace(fault + "=", fault + "=wrong"))
             publisher.publish()
+
+    def test_offline_release(self):
+        self.simulate(GITHUB_REF_NAME=publisher.OFFLINE)
+        release, = self.releases
+        self.assertEqual(len(release[release.index("--notes-file") + 2:]), 11)
+        self.assertIn("dist/core.tar", release)
+        self.assertIn("dist/SHA256SUMS", release)
+        for name in publisher.MATERIALS:
+            self.assertIn("dist/" + name, release)
+        for fault in ("material", "pull", "registry identity", "replaced", "late move", "denied"):
+            with self.subTest(fault=fault), self.assertRaises(RuntimeError):
+                self.simulate(fault, GITHUB_REF_NAME=publisher.OFFLINE)
+            self.assertEqual(len(self.pushes), int(fault not in ("material", "denied")))
+            self.assertFalse(self.releases)
+
+    def test_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = dict(GITHUB_REF_NAME=publisher.OFFLINE, GH_TOKEN="", IDENTITY="known",
+                       GITHUB_REPOSITORY="example/core-test")
+            binary = "inferbraid-v1.0.0-linux-amd64"
+            digest = "core-image-v1.0.0.digest"
+            names = [binary, binary + ".sha256", binary + ".buildinfo", digest, digest + ".sha256",
+                     "core.tar", *publisher.MATERIALS]
+            for name in names:
+                (root / name).write_bytes(b"fixture")
+            sums = root / "SHA256SUMS"
+            sums.write_bytes(publisher.asset_manifest([root / n for n in names]))
+            env["CHECKSUMS"] = publisher.file_hash(sums)
+
+            def download(*args):
+                if args[0] == "curl":
+                    self.assertEqual(args[1], "-q")
+                    self.assertNotIn("-H", args)
+                    target = Path(args[-2])
+                    self.assertTrue(args[-1].endswith("/v1.0.0/" + target.name))
+                    data = (root / target.name).read_bytes()
+                    target.write_bytes(b"bad" if target.name == fault else data)
+                else:
+                    self.assertEqual(args[:2], ("docker", "load"))
+
+            for fault in ["", "identity", "SHA256SUMS", *names]:
+                identity = "wrong" if fault == "identity" else "known"
+                with self.subTest(fault=fault), patch.dict(os.environ, env, clear=True), \
+                        patch.object(publisher, "run", download), patch.object(publisher, "image_id", return_value=identity), \
+                        patch.object(publisher, "compare_program") as compare, patch.object(subprocess, "run") as drill:
+                    if fault:
+                        with self.assertRaises(RuntimeError):
+                            publisher.verify_downloads()
+                        drill.assert_not_called()
+                    else:
+                        publisher.verify_downloads()
+                        compare.assert_called_once()
+                        drill.assert_called_once()
 
     def test_package_rejection(self):
         for fault in ("old toolchain", "missing", "extra", "symlink", "other run", "no output", "archive",
@@ -254,6 +341,7 @@ class PublishTests(unittest.TestCase):
         self.simulate()
         self.assertEqual(self.pushes, ["ghcr.io/example/core-test/core:v1.2.3"])
         release, = self.releases
+        self.assertNotIn("dist/core.tar", release)
         self.assertEqual(release[3:6], ("v1.2.3", "--verify-tag", "--latest=false"))
 
 

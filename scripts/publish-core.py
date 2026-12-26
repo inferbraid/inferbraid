@@ -11,6 +11,11 @@ import sys
 import tempfile
 
 
+OFFLINE = "v1.0.0"
+MATERIALS = ("LICENSE", "THIRD-PARTY-NOTICES.txt", "dashboard.cdx.json",
+             "inferbraid-v1.0.0-third-party-source.tar.gz")
+
+
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
@@ -128,6 +133,8 @@ def package_manifest(image, identity, *, preparing):
     info = dist / (binary.name + ".buildinfo")
     checksum = dist / (binary.name + ".sha256")
     files = [binary, info, checksum, dist / "core.tar"]
+    if version == OFFLINE:
+        files.extend(dist / name for name in MATERIALS)
     expected = set(files)
     if not preparing:
         expected.add(dist / "package.json")
@@ -173,6 +180,35 @@ def verify_package(image, binary):
     return identity
 
 
+def asset_manifest(paths):
+    return "".join(f"{file_hash(Path(p))}  {Path(p).name}\n" for p in paths).encode()
+
+
+def verify_downloads():
+    env = os.environ
+    require(env["GITHUB_REF_NAME"] == OFFLINE and not env.get("GH_TOKEN"), "Invalid download job")
+    base = f"https://github.com/{env['GITHUB_REPOSITORY']}/releases/download/{OFFLINE}/"
+    binary = "inferbraid-v1.0.0-linux-amd64"
+    digest = "core-image-v1.0.0.digest"
+    files = [binary, binary + ".sha256", binary + ".buildinfo", digest, digest + ".sha256",
+             "core.tar", *MATERIALS]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        paths = [root / name for name in files]
+        sums = root / "SHA256SUMS"
+        for path in [sums, *paths]:
+            run("curl", "-q", "--fail", "--silent", "--show-error", "--location",
+                "--proto", "=https", "--output", str(path), base + path.name)
+        require(file_hash(sums) == env["CHECKSUMS"] and sums.read_bytes() == asset_manifest(paths),
+                "Public assets differ from published files")
+        run("docker", "load", "-i", str(root / "core.tar"))
+        identity = image_id("ghcr.io/" + env["GITHUB_REPOSITORY"].lower() + "/core:" + OFFLINE)
+        require(identity == env["IDENTITY"], "Public archive image mismatch")
+        compare_program(identity, root / binary)
+        subprocess.run(["./scripts/verify-public-release.sh"], check=True,
+                       env=dict(env, VERSION=OFFLINE, INFERBRAID_PUBLIC_DRILL_ARTIFACT_DIR=tmp))
+
+
 def publish():
     env = os.environ
     version = env["GITHUB_REF_NAME"]
@@ -196,23 +232,42 @@ def publish():
         check_github(version, sha)
         require(image_id(image, docker) == identity, "Push target changed")
         output = run(*docker, "push", image)
-    digest, = re.findall(r"\bdigest: (sha256:[0-9a-f]{64})\b", output)
+        digest, = re.findall(r"\bdigest: (sha256:[0-9a-f]{64})\b", output)
+        if version == OFFLINE:
+            ref = "ghcr.io/" + name + "@" + digest
+            run(*docker, "pull", "--platform=linux/amd64", ref)
+            require(image_id(ref, docker) == identity, "Registry image differs from package")
+            compare_program(identity, Path(binary))
     asset = Path("dist/core-image-" + version + ".digest")
     asset.write_text(digest + "\n")
     checksum = str(asset) + ".sha256"
     Path(checksum).write_text(hashlib.sha256(asset.read_bytes()).hexdigest() + "  " + asset.name + "\n")
     notes = "dist/RELEASE_NOTES.md"
     run("./scripts/render-release-notes.sh", version, digest, notes)
+    assets = [binary, binary + ".sha256", binary + ".buildinfo", str(asset), checksum]
+    if version == OFFLINE:
+        assets.extend(["dist/core.tar", *("dist/" + name for name in MATERIALS)])
+        sums = Path("dist/SHA256SUMS")
+        sums.write_bytes(asset_manifest(assets))
+        assets.append(str(sums))
+        manifest_hash = file_hash(sums)
+        with Path(notes).open("a") as description:
+            print("\nSHA256SUMS · SHA-256 `" + manifest_hash + "`", file=description)
+        with open(env["GITHUB_OUTPUT"], "a") as out:
+            print("checksums=" + manifest_hash, file=out)
+            print("identity=" + identity, file=out)
     check_image(name, version, digest)
     check_github(version, sha)
     run("gh", "release", "create", version, "--verify-tag", "--latest=false",
         "--title", "InferBraid Core " + version, "--notes-file", notes,
-        binary, binary + ".sha256", binary + ".buildinfo", str(asset), checksum)
+        *assets)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--prepare"]:
         prepare()
+    elif sys.argv[1:] == ["--verify-downloads"]:
+        verify_downloads()
     else:
         require(len(sys.argv) == 1, "Invalid arguments")
         publish()
