@@ -504,6 +504,21 @@ func (s *stagedPlan) discard() {
 	}
 }
 
+// DiscardPrepared retires only the named candidate in this session.
+// A committed plan and its existing request pins are owned by the holder.
+func (s *Session) DiscardPrepared(releaseID string) {
+	c := s.client
+	c.mu.Lock()
+	staged := c.staged
+	if c.currentSession != s.id || staged == nil || staged.command.ReleaseID != releaseID {
+		c.mu.Unlock()
+		return
+	}
+	c.staged = nil
+	c.mu.Unlock()
+	staged.discard()
+}
+
 // Activate atomically switches new request pins to the latest prepared plan.
 // The command is trusted as the control plane's committed-plan notification.
 func (s *Session) Activate(command syncv1.Activate) []syncv1.ControlMessage {

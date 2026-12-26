@@ -561,6 +561,14 @@ func (d *splitDataPlane) process(
 			}
 			d.recordPartition(message.Snapshot.Scope, message.Snapshot.Version)
 		case message.Nack != nil:
+			// A sibling can fail or commit the candidate while Prepared is in
+			// flight. Keep the session and process any co-delivered Activate
+			// before discarding an obsolete candidate.
+			if n := message.Nack; n.Stage == "prepare" && n.ReleaseID != "" &&
+				(n.Reason == "no_active_warming" || n.Reason == "release_id_mismatch") {
+				defer d.session.DiscardPrepared(n.ReleaseID)
+				continue
+			}
 			if message.Nack.Stage == "discovery" {
 				if d.discoveryBridge != nil {
 					if message.Nack.Reason == "writer_handoff" {
