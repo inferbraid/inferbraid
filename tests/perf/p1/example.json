@@ -1,0 +1,26 @@
+{
+  "protocol": "p1-v1", "driver": "fixture", "environment": "synthetic",
+  "anchor": "fixture-A", "parent": "fixture-P", "candidate": "fixture-C",
+  "signer": "fixture-only",
+  "cells": {
+    "pilot": {
+      "status": "measure", "against": "aa", "path": "G", "reference": "G",
+      "observer": "off", "refObserver": "off", "topology": "single-dp-synthetic",
+      "candidates": 8, "input": 128, "tokens": 32, "long": false, "longest": 4,
+      "model": "mock", "mode": "json", "multi": false, "engine": false, "load": 60,
+      "fault": "none", "probes": 0, "seed": 42, "rate": 12, "deadline": 5,
+      "concurrency": 64, "units": "iid", "design": "synthetic independent draws",
+      "slo": {"total": 4000, "total95": 3000, "minimum": 10},
+      "pilot": {
+        "drained": true,
+        "queue": [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+        "inflight": [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+        "latency": [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+        "errors": [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+      }
+    },
+    "E-uds": {"status":"pending","reason":"no isolated UDS run"},
+    "M-duplicate": {"status":"incomparable","reason":"mandatory filter already applied"},
+    "D-both": {"status":"na","reason":"direct reference has no gateway observers"}
+  }
+}

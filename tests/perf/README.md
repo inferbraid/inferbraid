@@ -113,3 +113,8 @@ bound is `1 - 0.05^(1/200)` (1.4867%), above 0.1%. With ten independent
 reset blocks of twenty it is 25.8866% for zero bad blocks. Twenty failures
 in one such block count as one bad block. Without established independence
 the bound remains pending.
+
+## Paired measurement
+
+See [P1 v1](p1/README.md) for the external replay driver, offline verdict,
+Linux smoke run and dedicated measurement requirements.
