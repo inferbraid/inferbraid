@@ -34,6 +34,8 @@ func TestValidateConfig(t *testing.T) {
 		{name: "empty defaults to single", input: "", valid: true},
 		{name: "empty object defaults to single", input: `{}`, valid: true},
 		{name: "single with fallback", input: `{"mode":"single","fallbackId":"first"}`, valid: true},
+		{name: "private role key", input: `{"mode":"prefill-decode","engineProtocol":"mock-pd/v1","roleAttr":"private"}`},
+		{name: "private role label", input: `{"mode":"prefill-decode","engineProtocol":"mock-pd/v1","decodeRole":"private"}`},
 		{name: "prefill-decode role mode", input: `{"mode":"prefill-decode","engineProtocol":"mock-pd/v1"}`, valid: true},
 		{name: "prefill-decode explicit ids", input: `{"mode":"prefill-decode","engineProtocol":"mock-pd/v1","prefillId":"pre-1","decodeId":"dec-1"}`, valid: true},
 		{name: "unknown mode", input: `{"mode":"unknown"}`},

@@ -26,11 +26,19 @@
 | GPU 和会话偏好 | 模拟验证 | `engine-load@builtin` 的 `gpu_percent` 使用同源单条 `DCGM_FI_DEV_GPU_UTIL`（0–100），多设备序列立即撤销对应端点代次的旧 GPU 值，直到所有候选恢复新鲜单序列才重新评分。可选 L2 Score `session-sticky@builtin` 仅允许 `{"sessionHeader":"X-InferBraid-Session"}`。评分插件只收到按命名空间、主体和路由隔离的摘要。忽略缺失、重复、凭证、不可打印或超过 128 字节的提示。会话亲和不授予状态所有权。 Admin Explain 没有在线会话摘要，会标记 `affinity_hint_absent`，选中端点可能与在线请求不同。 |
 | 可观测性与用量 | 已实现 | 查看指标和脱敏事件，收集上游报告的 Token 用量。Core 不做计费。 |
 | Dashboard 运维控制台 | 已实现 | 使用内嵌控制台的观测 / 接入 / 配置 / 运维四个分区、Schema 驱动的插件表单、厂商预设、上游测活与模型同步、发布历史与回滚、撤销管理；提供中英文界面和浅色 / 深色 / 跟随系统主题。 |
-| 内置请求遥测 | 已实现（可选开启） | 显式传入 `--enable-telemetry` 后，宿主持有的 `telemetry@builtin` 观察者将受大小限制的脱敏终态请求事实写入独立存储；Overview、请求日志与调用方 Key 统计均为只读 Admin API。默认关闭，也可由外部观察者替代。Core 仍不做计费。 |
+| 内置请求遥测 | 已实现（可选开启） | 显式传入 `--enable-telemetry` 后，宿主持有的 `telemetry@builtin` 观察者将受大小限制的脱敏终态请求事实写入独立存储；Overview、请求日志与调用方 Key 统计均为只读 Admin API。默认关闭，外置观察者不会填充这些查询。Core 仍不做计费。 |
 | 交互式调试 | 已实现 | 在抽屉中查看脱敏请求日志、路由与权威用量；在调试台发送流式或非流式请求；从模型目录复制模型对应的接入代码。 |
 | 部署 | 已实现 | 用 Linux 二进制或 OCI 镜像启动 SQLite 单机部署，也可用 PostgreSQL 和 mTLS 拆分控制面和数据面。见[快速部署](quickstart.zh-CN.md)。 |
 
 引擎采集每池最多 512 个静态端点，一页覆盖，8 路并发，单端点超时 1 秒，整轮 I/O 预算 4 秒。成功抓取后立即撤销缺失或重复的规范化序列（含别名）。抓取失败仅沿用原有效期。
+
+### v1 外置插件迁移
+
+协议字段编号与计划格式不变。升级 DP 前，逐项检查插件对旧属性表和终态事件的依赖。先升级插件，用相同合成请求验证新旧宿主，再排空旧宿主。混跑时旧宿主仍可能外发额外字段。配置、标识符与能力标签不得存放敏感数据。必需输入不受支持时停止上线，禁止静默改用匿名或默认配额桶。
+
+- 只有 RequestAdmit 接收认证后的主体 ID、认证域（各不超过 256 个 UTF-8 字节，禁用 NUL、CR、LF）及可信 Auth 可选的 `tier`，后者须匹配 `[A-Za-z0-9_.-]{1,64}`。身份或等级非法时在 RPC 前拒绝。禁止映射凭据或客户端可控标签。租约回调保留原租约身份。
+- Match 和两级 Filter 的候选只带 ID 与代次。Select 仅增加十进制 uint32 的 `cost_units`、`latency_ms`、`capacity`（1 至 10 位，规范化输出）。Score 不接收候选属性。只有 Pick 接收聚合分数和端点 `pd_role`（`prefill`、`decode`）。未知或非法提示省略。自定义角色迁移到上述值，或在选点示例中显式指定端点 ID。沿用 gRPC 消息 4 MiB 上限。
+- 入口观察者只接收宿主生成的关联 ID、有界路由与结果摘要、耗时和上游报告的用量，不接收主体、任意属性、原始头、凭据或正文。主体统计通过授权宿主遥测查询。RPC 错误仅保留宿主分类，移除对端消息。放量前复测拒绝、超时和部分用量。
 
 ## 路线图
 
@@ -41,7 +49,7 @@
 | 更多模型 API 与有状态推理 | 实验性 | 从 Chat 扩展至有状态的 OpenAI Responses 及其他供应商协议。 |
 | 分离式模型服务 | 实验性 | 在实际网关路径支持 Prefill/Decode 分离执行。 |
 | 缓存与会话感知路由 | 规划中 | 增加副本调度策略和按权限开放的路由信号。 |
-| 更开放的插件生态 | 实验性 / 规划中 | 当前外置 gRPC 阶段为 PluginInfo、L1 RequestAdmit/Match/Filter、L2 Filter/Score/Pick 与 Observer ConsumeEvents。继续探索 WASM、CEL 和远程 gRPC；宿主契约就绪后再开放认证、变换与其余准入阶段。 |
+| 更开放的插件生态 | 实验性 / 规划中 | 当前外置 gRPC 阶段为 PluginInfo、L1 RequestAdmit/Match/Filter/Select、L2 Filter/Score/Pick 与 Observer ConsumeEvents。继续探索 WASM、CEL 和远程 gRPC；宿主契约就绪后再开放认证、变换与其余准入阶段。 |
 | 更多管理与存储选项 | 实验性 / 规划中 | MySQL 仍处于实验阶段。PostgreSQL 遥测适配器为实验性，尚无生产验收证据。Admin gRPC 与拆分模式的路由解释仍在规划，预留 RPC 不提供服务。 |
 | Kubernetes Operator | 实验性 | 独立的 [Operator](../operator/) 模块可通过 Admin 同步受支持的 Kubernetes 资源。它不在 Core 发布产物中。真实集群检查 `make test-k8s-e2e` 是可选预览，不是 tag 发布门禁。 |
 | Gateway API 与 EPP | 规划中 | 对接 Kubernetes Gateway API，并支持委托选点。 |
