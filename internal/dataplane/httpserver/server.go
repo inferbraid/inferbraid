@@ -389,6 +389,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			}
 			rec := facts.Base
 			rec.EventID, rec.EventType, rec.AttemptID = event.id, event.kind, event.attemptID
+			rec.FailureKind = event.failureKind
 			rec.Phase, rec.Result, rec.PoolID, rec.EndpointID = "event", event.result, event.poolID, event.endpointID
 			facts.Publish(rec)
 		}

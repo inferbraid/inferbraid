@@ -116,26 +116,36 @@ func TestDashboardPublishContract(t *testing.T) {
 	duplicatePreview.Selections = replaceSelectionRevision(preview.Selections, "pool-b", duplicateID)
 	assertPreviewIssue(t, client, process.adminURL, duplicatePreview, "spec.staticEndpoints[1].id", "duplicate_endpoint")
 
-	jwtEntry := putDeclaration(t, client, process.adminURL+"/admin/v1/namespaces/default/entries/chat-jwt", "",
-		struct {
-			adminv1.EntrySpec
-			AuthMode string `json:"authMode"`
-		}{
-			EntrySpec: adminv1.EntrySpec{
-				ReleaseGroup: "configured-e2e", Listener: "data", Host: "jwt.example.test",
-				PathPrefix: "/", MatchMode: "by_model",
-				Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
-				PrimaryAuth: &adminv1.PluginMount{
-					Active: "jwt@builtin",
-					Config: json.RawMessage(`{"issuer":"https://issuer.example.test","audience":"inferbraid","algorithm":"HS256","hmacSecret":"dashboard-jwt-secret"}`),
-				},
+	authURL := process.adminURL + "/admin/v1/namespaces/default/entries/chat-auth"
+	authEntry := struct {
+		adminv1.EntrySpec
+		AuthMode string `json:"authMode"`
+	}{
+		EntrySpec: adminv1.EntrySpec{
+			ReleaseGroup: "configured-e2e", Listener: "data", Host: "auth.example.test",
+			PathPrefix: "/", MatchMode: "by_model",
+			Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+			PrimaryAuth: &adminv1.PluginMount{
+				Active: "jwt@builtin",
+				Config: json.RawMessage(`{"issuer":"https://issuer.example.test","audience":"inferbraid","algorithm":"HS256","hmacSecret":"dashboard-jwt-secret"}`),
 			},
-			AuthMode: "public",
-		})
+		},
+		AuthMode: "public",
+	}
+	invalid := adminRequest(t, client, http.MethodPut, authURL, "", authEntry)
+	raw, readErr := io.ReadAll(invalid.Body)
+	_ = invalid.Body.Close()
+	var failure adminv1.APIError
+	if readErr != nil || invalid.StatusCode != http.StatusBadRequest || json.Unmarshal(raw, &failure) != nil || failure.Code != adminv1.ErrorInvalidArgument || bytes.Contains(raw, []byte("dashboard-jwt-secret")) || mock.ChatRequests.Load() != 0 {
+		t.Fatalf("unsafe signing material rejection failed, status %d", invalid.StatusCode)
+	}
+	// A config-free auth declaration still exercises the compiler's capability gate.
+	authEntry.PrimaryAuth = &adminv1.PluginMount{Active: "forward-auth@builtin"}
+	authRevision := putDeclaration(t, client, authURL, "", authEntry)
 	assertPreviewIssue(t, client, process.adminURL, adminv1.PreviewRequest{
 		ReleaseGroup: preview.ReleaseGroup, BaseRevision: preview.BaseRevision,
 		Selections: []adminv1.ResourceSelection{{
-			Namespace: "default", Kind: "entry", Name: "chat-jwt", Revision: jwtEntry,
+			Namespace: "default", Kind: "entry", Name: "chat-auth", Revision: authRevision,
 		}},
 	}, "spec.primaryAuth", "unpublishable_capability")
 

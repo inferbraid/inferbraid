@@ -92,7 +92,7 @@ func resolveValidAdminToken(server *admin.Server, configuredToken, candidate str
 	if candidate == "" || (strict && candidate == localAdminToken) || crdSourceGrant(server, candidate).AllowCRDSource {
 		return "", false
 	}
-	if configuredToken != "" && configuredToken != localAdminToken {
+	if configuredToken != "" && configuredToken != localAdminToken && crdSourceGrant(server, candidate).Subject == "" {
 		if subtle.ConstantTimeCompare([]byte(candidate), []byte(configuredToken)) == 1 {
 			return configuredToken, true
 		}

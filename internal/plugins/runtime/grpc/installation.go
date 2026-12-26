@@ -81,7 +81,10 @@ func (f *ProtobufFactory) PlanIdentity() string {
 
 // ApprovesConfig checks the deployment allowlist against compiled bytes.
 func (f *ProtobufFactory) ApprovesConfig(scope registry.MountScope, config []byte) bool {
-	return f.installation == nil || slices.Contains(f.installation.Approvals, MountApproval{MountScope: scope, ConfigSHA256: sum(config)})
+	if f.installation == nil {
+		return len(f.developmentScopes) == 0 || slices.Contains(f.developmentScopes, scope)
+	}
+	return slices.Contains(f.installation.Approvals, MountApproval{MountScope: scope, ConfigSHA256: sum(config)})
 }
 
 // BindInstallation freezes the verified deployment record before registration.
@@ -137,4 +140,27 @@ func (a Installation) validate(f *ProtobufFactory) error {
 		return fmt.Errorf("installation does not match plugin endpoint or lacks approved configurations")
 	}
 	return nil
+}
+
+// BindDevelopmentScopes freezes explicit host catalog grants before registration.
+// Production uses independently signed installation records instead.
+func (f *ProtobufFactory) BindDevelopmentScopes(scopes []registry.MountScope) error {
+	if f.installation != nil || len(f.developmentScopes) != 0 || len(scopes) == 0 {
+		return fmt.Errorf("invalid development scope binding")
+	}
+	for _, s := range scopes {
+		if s.Namespace == "" || s.ReleaseGroup == "" || s.Resource == "" || s.MountID == "" || !slices.Contains(f.manifest.Stages, s.Stage) {
+			return fmt.Errorf("incomplete development configuration scope")
+		}
+	}
+	f.developmentScopes = slices.Clone(scopes)
+	return nil
+}
+
+// ApprovesDraft requires explicit host authority even for development carriers.
+func (f *ProtobufFactory) ApprovesDraft(scope registry.MountScope, config []byte) bool {
+	if f.installation != nil {
+		return f.installation.validate(f) == nil && f.ApprovesConfig(scope, config)
+	}
+	return slices.Contains(f.developmentScopes, scope)
 }

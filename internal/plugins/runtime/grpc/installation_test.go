@@ -38,7 +38,7 @@ func TestDeploymentApproval(t *testing.T) {
 	if err := f.BindInstallation(good); err != nil {
 		t.Fatal(err)
 	}
-	if !f.ApprovesConfig(scope, nil) {
+	if !f.ApprovesConfig(scope, nil) || !f.ApprovesDraft(scope, nil) || f.ApprovesDraft(scope, []byte("changed")) {
 		t.Fatal("approved mount rejected")
 	}
 	for _, change := range []func(*registry.MountScope){
@@ -50,7 +50,7 @@ func TestDeploymentApproval(t *testing.T) {
 	} {
 		bad := scope
 		change(&bad)
-		if f.ApprovesConfig(bad, nil) {
+		if f.ApprovesConfig(bad, nil) || f.ApprovesDraft(bad, nil) {
 			t.Fatalf("scope escaped: %+v", bad)
 		}
 	}

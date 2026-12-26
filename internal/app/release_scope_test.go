@@ -313,6 +313,12 @@ func testPublicationHTTP(t *testing.T, suite string) {
 					t.Fatal("rollback reused revision")
 				}
 				call("root", "DELETE", "namespaces/b/entries/chat", nil, b.Revision, 204)
+				const impact = "/plugins/openai-chat/versions/builtin/impact?releaseGroup=default"
+				call("limited", "GET", "namespaces/a"+impact, nil, "", 403)
+				delta := call("root", "GET", "namespaces/b"+impact, nil, "", 200)
+				if !strings.Contains(delta, `"change":"removed"`) || !strings.Contains(delta, coordinator.Snapshot().CommittedRevision) {
+					t.Fatal(delta)
+				}
 				cropped.BaseRevision = coordinator.Snapshot().CommittedRevision
 				cropped.Selections = next.Selections[:1]
 				call("limited", "POST", "releases", cropped, "", 403)

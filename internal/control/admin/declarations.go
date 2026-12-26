@@ -140,6 +140,10 @@ func (s *Server) handlePutEntry(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, invalidArgumentError(err.Error()))
 		return
 	}
+	if m := input.PrimaryAuth; m != nil && m.Active == "jwt@builtin" {
+		writeAPIError(w, invalidArgumentError(errConfig.Error()))
+		return
+	}
 	current := s.currentEntryAuthConfig(r.Context(), namespace, name)
 	spec := input.EntrySpec
 	normalized, err := normalizeEntryAuthConfig(spec.PrimaryAuth, current)
@@ -301,6 +305,11 @@ func (s *Server) currentEntryAuthConfig(ctx context.Context, namespace, name str
 func normalizeEntryAuthConfig(mount *adminv1.PluginMount, current entryAuthConfig) (*adminv1.PluginMount, error) {
 	if mount == nil {
 		return nil, nil
+	}
+	// Preserve an absent config on a config-free forward-auth declaration.
+	// Preview still rejects this unwired capability.
+	if mount.Active == "forward-auth@builtin" && len(mount.Config) == 0 {
+		return mount, nil
 	}
 	incoming := parseEntryAuthConfig(mount.Config)
 	out := incoming.schemaAuthConfig(mount.Active)
@@ -560,6 +569,9 @@ func sanitizedPrimaryAuth(mount *adminv1.PluginMount) *adminv1.PluginMount {
 }
 
 func mountWithConfig(mount *adminv1.PluginMount, config map[string]json.RawMessage) *adminv1.PluginMount {
+	if len(mount.Config) == 0 && len(config) == 0 {
+		return mount
+	}
 	encoded, err := json.Marshal(config)
 	if err != nil {
 		updated := *mount
@@ -944,6 +956,9 @@ func (s *Server) saveDeclaration(
 		if err != nil {
 			return err
 		}
+		if s.safeDeclaration(key, s.localGroup(), data) != nil {
+			return errConfig
+		}
 		expected := ""
 		if current.Revision != "" {
 			expected = current.Revision
@@ -966,6 +981,10 @@ func (s *Server) readDeclaration(w http.ResponseWriter, r *http.Request, key sto
 		return false
 	}
 	if !requestGrant(r.Context()).visible(key.Kind, object.Payload) {
+		denied(w)
+		return false
+	}
+	if s.safeDeclaration(key, s.localGroup(), object.Payload) != nil {
 		denied(w)
 		return false
 	}
@@ -1012,6 +1031,16 @@ func (s *Server) deleteAuthorizedDeclaration(w http.ResponseWriter, r *http.Requ
 		if err := GuardDeclaration(r.Context(), tx, key, current, adminv1.Source{}, "", nil); err != nil {
 			return err
 		}
+		if key.Kind == "PluginVersion" {
+			refs, err := draftRefs(r.Context(), tx, key, requestGrant(r.Context()), s.localGroup())
+			if err != nil {
+				return err
+			}
+			delete(refs, "permissions")
+			if len(refs) > 0 {
+				return errInUse
+			}
+		}
 		return tx.Delete(r.Context(), key, ifMatch)
 	})
 	if err != nil {
@@ -1023,6 +1052,10 @@ func (s *Server) deleteAuthorizedDeclaration(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errConfig):
+		writeAPIError(w, invalidArgumentError(errConfig.Error()))
+	case errors.Is(err, errInUse):
+		writeAPIError(w, &adminv1.APIError{Status: 409, Code: adminv1.ErrorConflict, Message: "plugin version in use"})
 	case errors.Is(err, errScope):
 		denied(w)
 	case errors.Is(err, errPreconditionMismatch), errors.Is(err, store.ErrConflict):

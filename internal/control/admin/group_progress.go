@@ -39,3 +39,32 @@ func groupSnapshot(ctx context.Context, reader ReleaseCoordinatorSnapshot) (rele
 	}
 	return reader.Snapshot(), nil
 }
+
+// groupConvergence distinguishes observed divergence from missing evidence.
+// A historical release can be Converged even with an empty gate.
+func (s *Server) groupConvergence(snap release.Snapshot) (converged, known bool) {
+	if snap.CommittedRevision == "" || snap.CommittedPlanDigest == "" || len(snap.Members) == 0 {
+		return false, false
+	}
+	unknown := false
+	for id, m := range snap.Members {
+		if id == "" || m.InstanceID != id || m.SessionGeneration == "" || m.State == release.MemberUnknown {
+			unknown = true
+			continue
+		}
+		if m.State == release.MemberDraining || m.State == release.MemberPending || m.AwaitingApply {
+			return false, true
+		}
+		if m.State != release.MemberReady || m.AppliedRevision == "" || m.AppliedPlanDigest == "" || m.AdmissionGeneration == "" || m.AdmissionRevision == "" {
+			unknown = true
+			continue
+		}
+		if m.AppliedRevision != snap.CommittedRevision || m.AppliedPlanDigest != snap.CommittedPlanDigest || m.AdmissionRevision != snap.CommittedRevision {
+			return false, true
+		}
+	}
+	if unknown || s.LiveAdmissions == nil || !s.LiveAdmissions(snap) {
+		return false, false
+	}
+	return true, true
+}

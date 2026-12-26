@@ -130,7 +130,19 @@ export interface BackendPool {
 
 export interface PluginVersion {
   meta: ResourceMeta
-  spec: { version: string }
+  spec: {
+    version: string
+    category?: string
+    carrier?: string
+    implementationId?: string
+    stages?: string[] | null
+    requiredCapabilities?: string[]
+    optionalCapabilities?: string[]
+    permissions?: string[]
+    configSchemaVersion?: string
+    carrierProtocol?: string
+    labels?: Record<string, string>
+  }
 }
 
 export interface BuiltinPluginInfo {
@@ -145,6 +157,8 @@ export interface BuiltinPluginInfo {
   note?: string
   displayName?: string
   description?: string
+  schemaStatus?: string
+  sensitivePolicy?: string
   configSchema?: Record<string, unknown>
   implementationId?: string
   carrierProtocol?: string
@@ -557,4 +571,24 @@ export interface ProbeUpstreamResponse {
   truncated?: boolean
   errorCode?: string
   message?: string
+}
+
+export interface ExecutionScope { namespace: string; releaseGroup: string; requestId: string; attemptId?: string }
+export interface ExecutionPage {
+  items: Array<ExecutionScope & {
+    revision?: string; stage?: string; phase?: string; implementation?: string; implementationId?: string
+    version?: string; result?: string; observedUnixMs: number; durationUs: number | null
+  }>
+  sourceVersion: string
+  asOfUnixMs: number
+  retentionMs: number
+  watermarkUnixMs: number | null
+  dropped: number | null
+  truncated: boolean
+  reason?: string
+}
+export interface PluginImpact {
+  baseline?: string
+  inUse: boolean
+  items: Array<{ kind: string; name: string; version: string; path: string; change: string }>
 }

@@ -58,8 +58,9 @@ type ServeOptions struct {
 	TLSCAFile              string
 	WrappingKeyFile        string
 	AdminToken             string
-	Production             bool   // reject development defaults and require explicit security
-	AllowInsecureAdmin     bool   // permits non-loopback Admin in merged development mode only
+	Production             bool // reject development defaults and require explicit security
+	AllowInsecureAdmin     bool // permits non-loopback Admin in merged development mode only
+	AdminGrantsFile        string
 	AdminTokenFile         string // read the Admin bearer token from this file
 	OperatorTokenFile      string // read the dedicated CRD sync bearer token from this file
 	DevelopmentPlugins     bool
@@ -277,6 +278,7 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 		}
 	}
 	adminSrv.Coordinator = merged.coordinator
+	adminSrv.LiveAdmissions = merged.liveAdmissions
 	adminSrv.Revocations = revocationAuthority
 	adminSrv.CallerKeys = callerKeyAuthority
 	adminSrv.DiscoveryAuthority = merged.discoveryAuthority
@@ -290,6 +292,9 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	adminSrv.AppliedPlan = appliedPlanProvider{runtime: merged}
 	adminSrv.Explainer = planExplainer{runtime: merged}
 
+	if err := bindRestricted(adminSrv, opt); err != nil {
+		return err
+	}
 	telRuntime, err := startTelemetryRuntime(ctx, opt, nil)
 	if err != nil {
 		return err
@@ -301,6 +306,9 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	}()
 	if telRuntime != nil {
 		adminSrv.TelemetryStore = telRuntime.store
+		if opt.Attribution == nil {
+			adminSrv.Executions = startEvidence(ctx, &opt, nil)
+		}
 	}
 
 	// A demo upstream is consulted only while no configured plan is serving.

@@ -68,7 +68,7 @@ func writeAPIError(w http.ResponseWriter, apiErr *adminv1.APIError) {
 // historical publication must never follow from read or create.
 const (
 	PermissionCatalog  = "catalog.read"
-	PermissionLogs     = "telemetry.logs.read"
+	PermissionLogs     = adminv1.PermissionTelemetryLogsRead
 	PermissionStats    = "telemetry.caller-keys.read"
 	PermissionExport   = "telemetry.export"
 	PermissionRollback = "release.rollback"

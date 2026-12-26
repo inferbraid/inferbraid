@@ -53,6 +53,7 @@ const (
 	PermissionDiagnosticsExplain = "diagnostics.explain"
 	PermissionDiagnosticsProbe   = "diagnostics.probe"
 	PermissionRevocationRead     = "revocations.read"
+	PermissionTelemetryLogsRead  = "telemetry.logs.read"
 	PermissionTelemetryRead      = "telemetry.read"
 )
 

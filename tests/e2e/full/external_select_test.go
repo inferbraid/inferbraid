@@ -97,7 +97,7 @@ func TestRestrictedSelect(t *testing.T) {
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
 	catalog := filepath.Join(dir, "plugins.json")
-	raw, err := json.Marshal([]map[string]any{{"name": "selector", "version": "v1", "implementationId": "example/selector/1", "category": "l1", "stages": []string{"Filter", "Select"}, "socket": socket}})
+	raw, err := developmentCatalog([]map[string]any{{"name": "selector", "version": "v1", "implementationId": "example/selector/1", "category": "l1", "stages": []string{"Filter", "Select"}, "socket": socket}})
 	if err != nil {
 		t.Fatal(err)
 	}

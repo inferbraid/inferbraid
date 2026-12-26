@@ -7,6 +7,8 @@ development. **Implemented** is scoped to the uses described. **Experimental**
 means some pieces exist but aren't supported in the Core release path.
 **Planned** indicates direction, not a release date.
 
+[Scoped Admin evidence and plugin impact](admin-evidence.md)
+
 [Governance evaluation and delivery counters](governance-evaluation.md)
 
 ## Available today
@@ -54,9 +56,13 @@ The wire numbers and plan format are unchanged. Before rolling out a new DP, inv
 
 Inference responses include a random host-generated `X-Request-ID` before the first write, including errors, unmatched routes and SSE. IDs grant no lookup rights. An optional internal host buffer records pinned execution, receiver and transport evidence separately. Dispatch can time out before a worker returns. Missing records or versions remain unknown. The buffer drops excess data and provides no durable delivery.
 
+[Node SDK and proxy checks](../examples/node/README.md) cover a local published Chat Entry. Dashboard execution and impact lookups require compatible Admin support.
+
 ### Admin release visibility
 
-`GET /admin/v1/capabilities` returns a short-lived, non-cacheable view of the caller's grants. The feature keys are action names except for `telemetry.overview`, `telemetry.logs`, `telemetry.callerKeyStats` and `observer.export`. A missing key grants nothing. Check the explicit all-scope flags before interpreting empty lists. Query availability describes the built-in reader. Application, time coverage, watermark and drops remain unknown (null) without evidence. The source version identifies the reader contract. Export is unsupported. Recheck access on every operation.
+`GET /admin/v1/capabilities` returns a short-lived, non-cacheable view of the caller's grants. The feature keys are action names except for `telemetry.overview`, `telemetry.logs`, `telemetry.executions`, `telemetry.callerKeyStats` and `observer.export`. A missing key grants nothing. Check the explicit all-scope flags before interpreting empty lists. Query availability describes the built-in reader. Application, time coverage, watermark and drops remain unknown (null) without evidence. The source version identifies the reader contract. For callers with `telemetry.export`, `observer.export` reports only authorized namespaces in the local group. A pinned external ConsumeEvents mount on a matching entry in the verified committed plan establishes enablement. Current matching admissions establish application. Neither implies delivery, storage or local query access. Recheck access on every operation.
+
+With group-scoped `status.read`, read `GET /admin/v1/release-groups/{group}/status`. Top-level `converged` is true only for a nonempty group whose current sessions all match the committed revision and digest and have valid admission. False indicates observed divergence. An absent field means unknown, including expired sessions or sessions this CP cannot verify. Global status still requires global access.
 
 Release detail, creation and replay omit per-instance records. Split status, diagnostics and group status report `memberSummary` counts. Applied members must match the committed revision and digest. Admitted members must also be ready and admitted for that revision. Missing evidence is never a count of zero. The bound Operator verifies the group, committed revision and digest and requires equal positive admitted and applied counts in `admission`. Raw session evidence stays in controlled acceptance tests. History and detail expose only permitted selection references. Preview keeps the v1 plan shape with execution data removed. Its digest identifies the internal candidate. Neither a projection nor a history page proves completeness. The server checks the durable baseline, the new compilation and any historical target, including implicit dependencies. A rollback requires both `releases.create` and `release.rollback` and must reproduce a committed plan under a new revision. A missing immutable copy blocks replacement. Machine credentials cannot use the capability view, preview, history list or rollback.
 

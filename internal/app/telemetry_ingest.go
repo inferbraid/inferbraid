@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	api "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/internal/control/telemetry"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -24,7 +25,8 @@ const (
 )
 
 type telemetryIngestRequest struct {
-	Events []plugin.Event `json:"events"`
+	Facts  []api.ExecutionFact `json:"facts,omitempty"`
+	Events []plugin.Event      `json:"events"`
 }
 
 func handleTelemetryIngest(
@@ -59,6 +61,20 @@ func handleTelemetryIngest(
 	}
 	if len(request.Events) > maxTelemetryIngestEvents {
 		writeAppJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "batch_too_large"})
+		return
+	}
+	if len(request.Facts) > 0 {
+		if runtime.evidence == nil || len(request.Facts) > 64 {
+			w.WriteHeader(400)
+			return
+		}
+		for _, f := range request.Facts {
+			f.ReleaseGroup, f.InstanceID = identity.ReleaseGroup, identity.InstanceID
+			if raw, _ := json.Marshal(f); len(raw) <= 8192 {
+				runtime.evidence.Append(f)
+			}
+		}
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	rows := telemetry.RowsFromEvents(request.Events)
@@ -98,6 +114,9 @@ func (s *splitTelemetrySink) WriteBatch(ctx context.Context, events []plugin.Eve
 		s.dropped.Add(int64(len(rows)))
 		return err
 	}
+	return s.post(ctx, payload, len(rows))
+}
+func (s *splitTelemetrySink) post(ctx context.Context, payload []byte, count int) error {
 	ingestCtx, cancel := context.WithTimeout(ctx, telemetryIngestTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(
@@ -107,23 +126,23 @@ func (s *splitTelemetrySink) WriteBatch(ctx context.Context, events []plugin.Eve
 		bytes.NewReader(payload),
 	)
 	if err != nil {
-		s.dropped.Add(int64(len(rows)))
+		s.dropped.Add(int64(count))
 		return err
 	}
 	s.plane.addRuntimeHeaders(request)
 	client, err := s.plane.newControlHTTPClient()
 	if err != nil {
-		s.dropped.Add(int64(len(rows)))
+		s.dropped.Add(int64(count))
 		return err
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		s.dropped.Add(int64(len(rows)))
+		s.dropped.Add(int64(count))
 		return fmt.Errorf("telemetry ingest: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusAccepted {
-		s.dropped.Add(int64(len(rows)))
+		s.dropped.Add(int64(count))
 		return fmt.Errorf("telemetry ingest returned %s", response.Status)
 	}
 	return nil

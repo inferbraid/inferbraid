@@ -86,6 +86,9 @@ func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
 	if _, err := operatorKube.Resource(secretResource).Namespace(namespace).List(ctx, metav1.ListOptions{}); !apierrors.IsForbidden(err) {
 		t.Fatalf("Operator must not be able to list Secrets: %v", err)
 	}
+	if _, err := operatorKube.Resource(secretResource).Namespace(namespace).Get(ctx, "inferbraid-operator-control-plane-identity", metav1.GetOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatal("Operator must not read the identity Secret via Kubernetes")
+	}
 	exerciseCore(t, binary, namespace, kube, operatorKube, false, false)
 }
 
@@ -277,7 +280,7 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { _, err := admin.GetReleaseGroup(ctx, namespace); return err == nil })
-	control := newController(config{watchNamespace: namespace, releaseGroup: namespace}, operatorKube, admin, 100*time.Millisecond)
+	control := newController(config{grants: testGrants(), watchNamespace: namespace, releaseGroup: namespace}, operatorKube, admin, 100*time.Millisecond)
 	done := make(chan struct{})
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -378,6 +381,19 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 	}); err != nil {
 		t.Fatalf("new Secret did not reach the mock upstream: %v", err)
 	}
+	cred, err := operatorKube.Resource(v1alpha1.GroupVersion.WithResource("credentials")).Namespace(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil || len(cred.Items) != 1 {
+		t.Fatal("expected one Credential")
+	}
+	encoded, err := json.Marshal(cred.Items[0].Object["status"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, material := range []string{"Bearer fake-old", "Bearer fake-new", operatorToken} {
+		if strings.Contains(string(encoded), material) || strings.Contains(string(encoded), base64.StdEncoding.EncodeToString([]byte(material))) {
+			t.Fatal("Credential status leaked material")
+		}
+	}
 	previous, err := admin.GetReleaseGroup(ctx, namespace)
 	if err != nil {
 		t.Fatal(err)
@@ -406,6 +422,15 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 		}
 		// Reopen the same test-owned database with no process-local state.
 		stopCore()
+		oldAdmin := admin
+		const rotated = "fixture-rotated-operator-token"
+		if err := os.WriteFile(tokenPath, []byte(rotated), 0600); err != nil {
+			t.Fatal(err)
+		}
+		admin, err = adminclient.New(adminclient.Config{Endpoint: endpoint, BearerToken: rotated, HTTPClient: client})
+		if err != nil {
+			t.Fatal(err)
+		}
 		stopCore = launch(args)
 		waitFor(t, func() bool {
 			found, err := admin.GetReleaseByRequest(ctx, namespace, removal.RequestID)
@@ -415,8 +440,25 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 			inventory, err := admin.GetReleaseInventory(ctx, namespace)
 			return err == nil && inventory.BaseRevision == original.CandidateRevision && len(inventory.Objects) == 5
 		})
+		_, err = oldAdmin.GetReleaseInventory(ctx, namespace)
+		var denied *adminv1.APIError
+		if !errors.As(err, &denied) || (denied.Status != 401 && denied.Status != 403) {
+			t.Fatalf("old token not denied: %v", err)
+		}
+		draft, err := admin.GetEntry(ctx, namespace, "chat")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = oldAdmin.PutEntryWithAuthMode(adminclient.WithCRDSource(ctx, "fixture-chat", "2"), namespace, "chat", draft.Meta.Revision, draft.Spec, draft.AuthMode)
+		if !errors.As(err, &denied) || (denied.Status != 401 && denied.Status != 403) {
+			t.Fatal("old writer was not rejected")
+		}
+		current, err := admin.GetEntry(ctx, namespace, "chat")
+		if err != nil || current.Meta.Revision != draft.Meta.Revision {
+			t.Fatal("revoked writer changed draft")
+		}
 		waitReady()
-		restarted := newController(config{watchNamespace: namespace, releaseGroup: namespace}, operatorKube, admin, 100*time.Millisecond)
+		restarted := newController(config{grants: testGrants(), watchNamespace: namespace, releaseGroup: namespace}, operatorKube, admin, 100*time.Millisecond)
 		restartCtx, halt := context.WithCancel(ctx)
 		stopped := make(chan struct{})
 		go func() { defer close(stopped); restarted.Run(restartCtx) }()
@@ -466,6 +508,11 @@ func checkRejectedChanges(t *testing.T, ctx context.Context, admin *adminclient.
 			t.Fatalf("%s: expected HTTP 403, got %v", operation, err)
 		}
 	}
+	_, err = admin.GetReleaseInventory(ctx, "outside")
+	forbidden("outside group", err)
+	_, err = admin.GetEntry(ctx, "outside", "chat")
+	forbidden("outside namespace", err)
+	forbidden("delete", admin.DeleteEntry(ctx, ns, "chat", draft.Meta.Revision))
 	inventory, err := admin.GetReleaseInventory(ctx, ns)
 	if err != nil || len(inventory.Objects) != 5 {
 		t.Fatalf("expected all five registered drafts after restart: %v", err)
@@ -605,4 +652,53 @@ func reserveLoopback(t *testing.T) string {
 	}
 	defer listener.Close()
 	return listener.Addr().String()
+}
+
+func TestOperatorRoleBoundary(t *testing.T) {
+	var roles int
+	installLocalRBAC(t, "default", func(_, resource string, obj *unstructured.Unstructured) {
+		if resource != "roles" {
+			return
+		}
+		roles++
+		rules, ok, err := unstructured.NestedSlice(obj.Object, "rules")
+		if !ok || err != nil {
+			t.Fatal("missing Role rules")
+		}
+		var secrets, status int
+		for _, raw := range rules {
+			rule := raw.(map[string]any)
+			resources, _, _ := unstructured.NestedStringSlice(rule, "resources")
+			verbs, _, _ := unstructured.NestedStringSlice(rule, "verbs")
+			for _, r := range resources {
+				switch r {
+				case "secrets":
+					secrets++
+					names, _, _ := unstructured.NestedStringSlice(rule, "resourceNames")
+					if len(names) != 1 || names[0] != "token" || len(verbs) != 1 || verbs[0] != "get" {
+						t.Fatal("Secret grant widened")
+					}
+				case "entries/status", "modelroutes/status", "backendpools/status", "pluginversions/status", "credentials/status":
+					status++
+					if len(verbs) != 1 || verbs[0] != "update" {
+						t.Fatal("unexpected status privileges")
+					}
+				case "entries", "modelroutes", "backendpools", "pluginversions", "credentials", "pods":
+					for _, v := range verbs {
+						if v != "list" && v != "watch" {
+							t.Fatal("Operator may mutate declarations or workloads")
+						}
+					}
+				default:
+					t.Fatalf("unexpected Operator resource %s", r)
+				}
+			}
+		}
+		if secrets != 1 || status != 5 {
+			t.Fatal("incomplete Role")
+		}
+	})
+	if roles != 1 {
+		t.Fatal("expected one Operator role")
+	}
 }

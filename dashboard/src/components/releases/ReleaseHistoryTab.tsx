@@ -9,16 +9,17 @@ import { denied, managed, ReleaseIntentContext, releaseError, selectionKey, useR
 
 export interface ReleaseHistoryTabProps {
   client: AdminClient
+  initialGroup?: string
   status: Status
   /** Current draft declarations used for comparison with a historical selection. */
   currentSelections?: ResourceSelection[] | ((releaseGroup: string) => ResourceSelection[])
   onPublished?: (release: Release) => void
 }
 
-export function ReleaseHistoryTab({ client, status, currentSelections, onPublished }: ReleaseHistoryTabProps) {
+export function ReleaseHistoryTab({ client, status, initialGroup, currentSelections, onPublished }: ReleaseHistoryTabProps) {
   const groups = getReleaseGroups(status).filter(group => group.releaseGroup)
-  const [selected, setGroup] = useState<string>()
-  const group = groups.some(g => g.releaseGroup === selected) ? selected! : groups[0]?.releaseGroup ?? ''
+  const [selected, setGroup] = useState(initialGroup)
+  const group = selected || groups[0]?.releaseGroup || ''
   const liveGroup = groups.find(g => g.releaseGroup === group)
   const baseRevision = liveGroup?.desiredRevision ?? ''
   const [items, setItems] = useState<ReleaseHistoryItem[]>([])

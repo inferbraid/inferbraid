@@ -85,7 +85,7 @@ export function L2StageEditor({ pipeline, builtinPlugins, disabled, onChange }: 
                       <input
                         type="checkbox"
                         checked={checked}
-                        disabled={disabled || option.retained}
+                        disabled={disabled || option.retained || !schemaForPlugin(builtinPlugins, option.active)}
                         data-testid={`l2-${stage}-${option.active}`}
                         onChange={(event) => {
                           onChange(toggleL2Mount(
@@ -112,7 +112,7 @@ export function L2StageEditor({ pipeline, builtinPlugins, disabled, onChange }: 
                   const mount = (pipeline[stage] ?? []).find((item) => item.active === option.active)
                   if (!mount || option.retained) return null
                   const schema = schemaForPlugin(builtinPlugins, option.active)
-                  if (!option.plugin && !schema && mount.config === undefined) return null
+                  if (!schema) return null
                   return (
                     <div key={`${stage}-${option.active}-config`} className="mt-2 rounded-lg border border-slate-200 p-3">
                       <p className="muted mb-2 text-xs"><code>{option.active}</code> configuration</p>

@@ -29,6 +29,7 @@ rules:
     verbs: ["update"]
   - apiGroups: [""]
     resources: ["secrets"]
+    resourceNames: ["token"]
     verbs: ["get"]
   - apiGroups: [""]
     resources: ["pods"]

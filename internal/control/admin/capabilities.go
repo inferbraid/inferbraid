@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -73,9 +74,32 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if action == PermissionExport {
-			f["supported"], f["reason"] = false, "unsupported"
+			f["queryable"] = false
+			if g.Allows(action, "", s.localGroup()) {
+				grant, allowed := s.authorize(w, r, action, "", s.localGroup())
+				if !allowed {
+					return
+				}
+				s.exportEvidence(r.Context(), grant, f)
+				if !grant.live() {
+					denied(w)
+					return
+				}
+			}
 		}
 		features[key] = f
+		if action == PermissionLogs {
+			x := maps.Clone(f)
+			x["filters"] = []string{"namespace", "releaseGroup", "requestId", "attemptId"}
+			x["enabled"], x["queryable"] = s.Executions != nil, s.Executions != nil
+			x["sourceVersion"] = nil
+			x["reason"] = "telemetry_disabled"
+			if s.Executions != nil {
+				x["sourceVersion"] = "host/attribution/v1"
+				x["reason"] = "loss_unknown"
+			}
+			features["telemetry.executions"] = x
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"asOf": now, "expiresAt": now.Add(30 * time.Second), "features": features})
 }

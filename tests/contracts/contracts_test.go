@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inferbraid/inferbraid/internal/control/admin"
+	"github.com/inferbraid/inferbraid/internal/control/telemetry"
+
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
@@ -247,7 +250,10 @@ func TestAdminErrorCompatibility(t *testing.T) {
 func TestAdminPathsDeclarePermissions(t *testing.T) {
 	t.Parallel()
 	spec := readText(t, "../../api/admin/v1/openapi.yaml")
+	const impact = "/admin/v1/namespaces/{ns}/plugins/{name}/versions/{ver}/impact"
+	const executions = "/admin/v1/telemetry/executions"
 	required := []string{
+		impact, executions,
 		"/admin/v1/namespaces/{ns}/credentials/{name}",
 		"/admin/v1/namespaces/{ns}/plugins/{name}/versions/{ver}",
 		"/admin/v1/namespaces/{ns}/pools/{name}",
@@ -300,7 +306,36 @@ func TestAdminPathsDeclarePermissions(t *testing.T) {
 	// Derive the permission-bearing paths from the loaded spec so a newly
 	// documented operation cannot bypass the explicit enumeration above.
 	declared := map[string]bool{}
-	for path, item := range loadAdminOpenAPI(t).Paths.Map() {
+	doc := loadAdminOpenAPI(t)
+	for path, permission := range map[string]string{impact: adminv1.PermissionPluginRead, executions: adminv1.PermissionTelemetryLogsRead} {
+		item := doc.Paths.Find(path)
+		if item == nil || item.Get == nil || operationPermission(item.Get) != permission {
+			t.Errorf("GET %s must require %s", path, permission)
+		}
+	}
+	server := newAdminContractServer(t)
+	server.Executions = &telemetry.ExecutionStore{}
+	const impactURL = "/admin/v1/namespaces/default/plugins/demo/versions/v1/impact?releaseGroup=default"
+	const executionURL = executions + "?namespace=default&releaseGroup=default&requestId=host-id"
+	for _, tc := range []struct {
+		path        string
+		permissions []string
+		status      int
+	}{
+		{impactURL, []string{adminv1.PermissionPluginRead}, 403},
+		{impactURL, []string{adminv1.PermissionReleaseRead}, 403},
+		{impactURL, []string{adminv1.PermissionPluginRead, adminv1.PermissionReleaseRead}, 200},
+		{executionURL, []string{adminv1.PermissionTelemetryRead}, 403},
+		{executionURL, []string{adminv1.PermissionTelemetryLogsRead}, 200},
+	} {
+		grant := admin.TokenGrant{Subject: "reader", Namespaces: map[string]bool{"default": true}, ReleaseGroups: map[string]bool{"default": true}, Permissions: map[string]bool{}}
+		for _, perm := range tc.permissions {
+			grant.Permissions[perm] = true
+		}
+		server.Tokens["limited"] = grant
+		backendCallWithToken(t, server.Handler(), "GET", tc.path, "limited", "", tc.status)
+	}
+	for path, item := range doc.Paths.Map() {
 		for _, op := range item.Operations() {
 			if operationPermission(op) != "" {
 				declared[path] = true
