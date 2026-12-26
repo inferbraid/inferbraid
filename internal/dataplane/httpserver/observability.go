@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	maxObserverDeliveries   = 64
 	maxObserverTextBytes    = 256
 	maxAttemptFailures      = 8
 	maxAttemptFailuresBytes = 2048
@@ -56,46 +55,15 @@ func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[
 // protects bookkeeping; observer code and waiters never hold it.
 type observerDelivery struct {
 	mu            sync.Mutex
-	active        int
-	byTarget      map[string]int
+	lanes         map[string]*observerLane
+	hosts         int
+	accepted      atomic.Uint64
 	idle          chan struct{}
 	dropped       atomic.Uint64 // host-side, before the plugin is called
 	pluginDropped atomic.Uint64 // reported by a valid EventAck
 	invalidAcks   atomic.Uint64 // negative or non-matching ack counts
 	timeouts      atomic.Uint64
 	errors        atomic.Uint64 // plugin/transport failures
-}
-
-func (d *observerDelivery) tryStart(id string) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.active >= maxObserverDeliveries || d.byTarget[id] >= maxObserverDeliveries/2 {
-		d.dropped.Add(1)
-		return false
-	}
-	if d.active == 0 {
-		d.idle = make(chan struct{})
-	}
-	if d.byTarget == nil {
-		d.byTarget = make(map[string]int)
-	}
-	d.byTarget[id]++
-	d.active++
-	return true
-}
-
-func (d *observerDelivery) done(id string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.byTarget[id]--
-	if d.byTarget[id] == 0 {
-		delete(d.byTarget, id)
-	}
-	d.active--
-	if d.active == 0 {
-		close(d.idle)
-		d.idle = nil
-	}
 }
 
 // WaitObservers waits for the current deliveries to reach zero. To drain an
@@ -126,6 +94,7 @@ func (s *Server) DroppedObserverDeliveries() uint64 {
 // the request path. The first release does not replay batches whose ack is
 // unknown or invalid, so loss stays observable instead of being retried.
 type ObserverAckStats struct {
+	Accepted      uint64
 	LocalDropped  uint64
 	PluginDropped uint64
 	InvalidAcks   uint64
@@ -135,6 +104,7 @@ type ObserverAckStats struct {
 
 func (s *Server) ObserverAckStats() ObserverAckStats {
 	return ObserverAckStats{
+		Accepted:      s.observerDelivery.accepted.Load(),
 		LocalDropped:  s.observerDelivery.dropped.Load(),
 		PluginDropped: s.observerDelivery.pluginDropped.Load(),
 		InvalidAcks:   s.observerDelivery.invalidAcks.Load(),
@@ -167,30 +137,10 @@ func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []observerTarg
 	}
 	var id string
 	for _, observer := range observers {
-		if !s.observerDelivery.tryStart(observer.id) {
-			continue
-		}
-		release := pinned.RetainRuntime()
-		if release == nil {
-			s.observerDelivery.dropped.Add(1)
-			s.observerDelivery.done(observer.id)
-			continue
-		}
 		if id == "" {
 			id = newHostRequestID()
 		}
-		go func(id string) {
-			defer s.observerDelivery.done(observer.id)
-			defer release()
-			ctx, cancel := context.WithTimeout(context.Background(), observerTimeout)
-			defer cancel()
-			ctx = plugin.WithCall(ctx, plugin.CallContext{
-				RequestID: event.requestID, AttemptID: event.attemptID, Mode: plugin.CallModeLive,
-			})
-			batch := plugin.EventBatch{Events: []plugin.Event{event.project(id)}}
-			ack, err := observer.ConsumeEvents(ctx, batch)
-			s.observerDelivery.recordAck(ack, len(batch.Events), err)
-		}(id)
+		s.observerDelivery.enqueue(pinned, observer, event, id)
 	}
 }
 
@@ -409,6 +359,7 @@ func (d *observerDelivery) recordAck(ack plugin.EventAck, count int, err error) 
 	case ack.Accepted < 0 || ack.Dropped < 0 || ack.Accepted > count || ack.Dropped != count-ack.Accepted:
 		d.invalidAcks.Add(1)
 	default:
+		d.accepted.Add(uint64(ack.Accepted))     //nolint:gosec // checked above
 		d.pluginDropped.Add(uint64(ack.Dropped)) //nolint:gosec // checked non-negative above
 	}
 }

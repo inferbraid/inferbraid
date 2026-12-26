@@ -328,11 +328,13 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	if normalized.Category == "" {
 		normalized.Category = manifest.Category
 	}
+	g := newGovernor(spec.Limits)
+	g.observer = normalized.Stage == plugin.StageConsumeEvents
 	s.mounts[spec.ID] = &mount{
 		spec:       normalized,
 		manifest:   manifest,
 		instance:   instance,
-		governor:   newGovernor(spec.Limits),
+		governor:   g,
 		projection: projection,
 	}
 	return nil

@@ -142,7 +142,7 @@ func (r *Registry) HandlerWithHostDrops(hostDrops func() uint64) http.Handler {
 
 // DeliveryStats uses process-wide counters without high-cardinality labels.
 type DeliveryStats struct {
-	LocalDropped, PluginDropped, InvalidAcks, Timeouts, Errors uint64
+	Accepted, LocalDropped, PluginDropped, InvalidAcks, Timeouts, Errors uint64
 }
 
 // HandlerWithDeliveryStats exposes the host and plugin outcomes separately.
@@ -165,6 +165,7 @@ func (r *Registry) HandlerWithDeliveryStats(snapshot func() DeliveryStats) http.
 				name, help string
 				value      uint64
 			}{
+				{"accepted", "Event deliveries accepted with a valid acknowledgement.", stats.Accepted},
 				{"plugin_dropped", "Event deliveries dropped by a plugin with a valid acknowledgement.", stats.PluginDropped},
 				{"invalid_ack", "Observer batches with invalid acknowledgement counts.", stats.InvalidAcks},
 				{"timeout", "Observer batches with an expired deadline.", stats.Timeouts},

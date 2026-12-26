@@ -35,6 +35,14 @@ means some pieces exist but aren't supported in the Core release path.
 
 Engine collection supports up to 512 static endpoints per pool in one page, with eight workers, a 1 s endpoint timeout and a 4 s I/O budget. A successful scrape withdraws missing or duplicate normalized series (including aliases) immediately. Scrape failures retain samples only until their original expiry.
 
+### Observer delivery limits
+
+Each HTTP server reserves 12 simultaneous plugin mount IDs and four independent host observer positions. Each active target has four workers and 28 FIFO waiting slots. The server therefore admits at most 64 running and 448 waiting deliveries. A slot reserves 8 KiB for bounded input text, including correlation IDs and failure history (256 KiB per target, 4 MiB total). This excludes runtime snapshots, encoded output, plugin memory and transport buffers.
+
+A full queue, an excess target or an oversized event causes a local drop without waiting for capacity. Revisions of the same mount share its quota. Each job pins its original runtime through callback return. Idle targets are removed immediately. The two-second delivery deadline starts on dequeue. Cancellation cannot free a running slot until the local callback returns. A remote process may continue after RPC cancellation. Stop ingress and finish handlers before waiting for drain. A canceled wait does not prove drain.
+
+After drain, count each event/target pair once as locally dropped, accepted, plugin-dropped, invalid acknowledgement, timeout or other error. Late outcomes are counted as timeouts on return. Unknown outcomes are never replayed.
+
 ## Roadmap
 
 The [iteration plan](iterations.md) lists dependencies and acceptance cases. The table above defines current support.
