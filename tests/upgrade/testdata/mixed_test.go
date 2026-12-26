@@ -70,13 +70,15 @@ type mixedProof struct {
 // Observe the DP's own minimum watermark on refresh. Terminate both TLS
 // legs with disposable identities and drop exchanges during the partition.
 type mixedLink struct {
-	legacyHello atomic.Bool
-	denied      atomic.Bool
-	granted     atomic.Bool
-	offline     atomic.Bool
-	proof       atomic.Pointer[mixedProof]
-	dropped     atomic.Int64
-	refresh     chan syncv1.Refresh
+	wrongAppliedSession bool
+	staleApplied        atomic.Bool
+	legacyHello         atomic.Bool
+	denied              atomic.Bool
+	granted             atomic.Bool
+	offline             atomic.Bool
+	proof               atomic.Pointer[mixedProof]
+	dropped             atomic.Int64
+	refresh             chan syncv1.Refresh
 }
 
 const mixedDP = "mixed-dp"
@@ -111,6 +113,9 @@ func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, contro
 			l.granted.Store(true)
 		}
 		for _, m := range msg.Messages {
+			if n := m.Nack; n != nil && n.Stage == "applied" && n.Reason == "stale_session" {
+				l.staleApplied.Store(true)
+			}
 			if m.AdmissionGranted != nil {
 				l.granted.Store(true)
 			}
@@ -142,6 +147,29 @@ func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, contro
 			}
 			r.Body = io.NopCloser(io.MultiReader(&body, r.Body))
 			for _, message := range exchange.Messages {
+				if l.wrongAppliedSession && message.Applied != nil {
+					// Fault only the ACK generation. Keep admission requests and CP responses intact.
+					var fields map[string]json.RawMessage
+					if err := json.Unmarshal(body.Bytes(), &fields); err != nil {
+						t.Error(err)
+						return
+					}
+					message.Applied.SessionGeneration = "stale-session"
+					messages, err := json.Marshal(exchange.Messages)
+					fields["messages"] = messages
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					edited, marshalErr := json.Marshal(fields)
+					if marshalErr != nil {
+						t.Error(marshalErr)
+						return
+					}
+					r.Body = io.NopCloser(bytes.NewReader(edited))
+					r.ContentLength = int64(len(edited))
+					r.Header.Del("Content-Length")
+				}
 				if h := message.Hello; h != nil && h.InstanceID == mixedDP && !slices.Contains(h.Capabilities, "split-ingress@v1") {
 					l.legacyHello.Store(true)
 				}
