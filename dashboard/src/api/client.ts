@@ -1,3 +1,4 @@
+import { parseConfigJson } from '../lib/configJson'
 import type {
   APIError,
   BackendPool,
@@ -133,7 +134,7 @@ export class AdminClient {
   }
 
   async listBuiltinPlugins(): Promise<BuiltinPluginInfo[]> {
-    const res = await this.request<{ plugins?: BuiltinPluginInfo[] }>('GET', '/admin/v1/plugins')
+    const res = await this.request<{ plugins?: BuiltinPluginInfo[] }>('GET', '/admin/v1/plugins', { preserveConfig: true })
     if (!Array.isArray(res.plugins) || res.plugins.some((plugin) => !plugin?.name)) {
       throw new Error('Invalid plugin catalog')
     }
@@ -141,11 +142,12 @@ export class AdminClient {
   }
 
   async getEntry(ns: string, id: string): Promise<Entry> {
-    return this.request<Entry>('GET', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(id)}`)
+    return this.request<Entry>('GET', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(id)}`, { preserveConfig: true })
   }
 
   async putEntry(ns: string, id: string, spec: EntrySpec & { authMode?: 'public' | 'trusted' }, ifMatch?: string): Promise<Entry> {
     return this.request<Entry>('PUT', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(id)}`, {
+      preserveConfig: true,
       body: spec,
       ifMatch,
     })
@@ -159,11 +161,12 @@ export class AdminClient {
   }
 
   async getRoute(ns: string, entryId: string, name: string): Promise<ModelRoute> {
-    return this.request<ModelRoute>('GET', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(entryId)}/routes/${enc(name)}`)
+    return this.request<ModelRoute>('GET', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(entryId)}/routes/${enc(name)}`, { preserveConfig: true })
   }
 
   async putRoute(ns: string, entryId: string, name: string, spec: ModelRouteSpec, ifMatch?: string): Promise<ModelRoute> {
     return this.request<ModelRoute>('PUT', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(entryId)}/routes/${enc(name)}`, {
+      preserveConfig: true,
       body: spec,
       ifMatch,
     })
@@ -177,11 +180,12 @@ export class AdminClient {
   }
 
   async getPool(ns: string, name: string): Promise<BackendPool> {
-    return this.request<BackendPool>('GET', `/admin/v1/namespaces/${enc(ns)}/pools/${enc(name)}`)
+    return this.request<BackendPool>('GET', `/admin/v1/namespaces/${enc(ns)}/pools/${enc(name)}`, { preserveConfig: true })
   }
 
   async putPool(ns: string, name: string, spec: BackendPoolSpec, ifMatch?: string): Promise<BackendPool> {
     return this.request<BackendPool>('PUT', `/admin/v1/namespaces/${enc(ns)}/pools/${enc(name)}`, {
+      preserveConfig: true,
       body: spec,
       ifMatch,
     })
@@ -391,6 +395,7 @@ export class AdminClient {
       ifMatch?: string
       expectEmpty?: boolean
       acceptStatuses?: number[]
+      preserveConfig?: boolean
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {
@@ -435,7 +440,7 @@ export class AdminClient {
     if (!text) {
       return undefined as T
     }
-    return JSON.parse(text) as T
+    return (opts.preserveConfig ? parseConfigJson(text) : JSON.parse(text)) as T
   }
 }
 

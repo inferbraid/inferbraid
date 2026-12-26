@@ -1,3 +1,4 @@
+import { ConfigPrecisionError } from './configJson'
 import { AdminAPIError } from '../api/client'
 import { ErrorCodes, type TelemetryStatus } from '../api/types'
 
@@ -5,6 +6,7 @@ export const denied = 'Access denied. Request permission from your administrator
 export const disabled = 'Built-in request telemetry is off (telemetry_disabled). Request volume is unknown. Contact your administrator. External exports do not supply this query.'
 
 export function queryFailure(error: unknown): string {
+  if (error instanceof ConfigPrecisionError) return error.message
   if (error instanceof AdminAPIError) {
     if (error.status === 401 || error.status === 403 ||
         error.code === ErrorCodes.Forbidden || error.code === ErrorCodes.Unauthorized) return denied

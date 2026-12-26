@@ -59,6 +59,11 @@ export function RouteForm({
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     if (locked) return
+    if (l1Preset === 'weights-failover' &&
+        (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > maxEditableL1FailoverAttempts)) {
+      setFormError(`Failover attempts must be an integer from 1 to ${maxEditableL1FailoverAttempts}.`)
+      return
+    }
     if (!draft.operationId?.trim()) {
       setFormError('operationId is required')
       return
