@@ -10,7 +10,7 @@ export function getReleaseGroups(status?: Status | null): ReleaseGroupStatus[] {
   return [{
     releaseGroup: status.releaseGroup,
     desiredRevision: status.committedRevision,
-    converged: status.converged === true,
+    converged: status.converged,
   }]
 }
 
@@ -29,7 +29,9 @@ export function describePublishReadiness(release: Release | undefined, status: S
   if (isReleaseConverged(release)) {
     return { ready: true, reason: `Release ${release.id} is Converged.` }
   }
-  const groupOk = releaseGroupConverged(status, release.releaseGroup)
+  const group = getReleaseGroups(status).find((item) => item.releaseGroup === release.releaseGroup)
+  if (group?.converged == null) return { ready: false, reason: 'Application status unknown. Check the original release.' }
+  const groupOk = group.converged
   if (!groupOk) {
     return {
       ready: false,
@@ -44,7 +46,8 @@ export function describePublishReadiness(release: Release | undefined, status: S
 
 export function memberApplySummary(members: ReleaseMemberStatus[] | undefined): string {
   if (!members?.length) return 'No member status reported.'
-  const prepared = members.filter((m) => m.prepared).length
-  const applied = members.filter((m) => Boolean(m.appliedRevision)).length
-  return `${prepared}/${members.length} prepared, ${applied}/${members.length} reporting appliedRevision`
+  const prepared = members.every((m) => typeof m?.prepared === 'boolean')
+    ? `${members.filter((m) => m.prepared).length}/${members.length} prepared` : 'Preparation unknown'
+  const applied = members.filter((m) => Boolean(m?.appliedRevision)).length
+  return applied ? `${prepared}, ${applied}/${members.length} reporting appliedRevision` : `${prepared}, application unknown`
 }

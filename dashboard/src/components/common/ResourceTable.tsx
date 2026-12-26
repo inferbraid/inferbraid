@@ -10,7 +10,7 @@ export interface ResourceTableProps {
   /** When true, hide the type column (already filtered by a type tab). */
   hideKind?: boolean
   onSelect: (resource: ListedResource) => void
-  onDeleteRequest: (resource: ListedResource) => void
+  onDeleteRequest?: (resource: ListedResource) => void
   /** Inline per-row actions (probe, sync, add route, badges…). */
   rowExtras?: (resource: ListedResource) => ReactNode
   extraColumnLabel?: string
@@ -92,7 +92,7 @@ export function ResourceTable({
                       <Pencil size={15} aria-hidden="true" />
                     </button>
                   ) : null}
-                  {deletable ? (
+                  {deletable && onDeleteRequest ? (
                     <button
                       type="button"
                       className="icon-btn"

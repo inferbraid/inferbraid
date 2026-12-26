@@ -300,7 +300,7 @@ describe('Request log drawer', () => {
     expect(card).toHaveTextContent(input)
     expect(card).toHaveTextContent(/never billed/i)
     expect(screen.getByTestId('request-lifecycle')).toBeInTheDocument()
-    expect(screen.getByTestId('request-meta')).toHaveTextContent('dp-1')
+    expect(screen.getByTestId('request-meta')).not.toHaveTextContent('dp-1')
     expect(screen.getByTestId('request-meta')).toHaveTextContent('http')
     expect(screen.queryByText('Authorization')).not.toBeInTheDocument()
   })
@@ -377,7 +377,6 @@ describe('Fixture demo data and client contract', () => {
     const page = await client.listTelemetryLogs({ limit: 50 })
     expect(page.items.length).toBeGreaterThanOrEqual(6)
     expect(page.items.find((row) => row.id === 106)).toMatchObject({
-      instanceId: 'dp-1',
       listener: 'http',
       usageSemantics: 'cumulative',
       usageAvailability: 'reported',

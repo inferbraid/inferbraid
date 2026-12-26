@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { queryFailure } from '../../lib/availability'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { LoaderCircle, RotateCcw, Send } from 'lucide-react'
 import type { AdminClient } from '../../api/client'
 import { AdminAPIError } from '../../api/client'
@@ -23,16 +24,22 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
   const [expanded, setExpanded] = useState<string | null>(null)
   const [rollback, setRollback] = useState<{ id: string; preview?: PreviewResponse; busy: boolean; error?: string; published?: string } | null>(null)
 
+  const sequence = useRef(0)
+  const canRollback = ['release.rollback', 'releases.preview', 'releases.create'].every((action) =>
+    client.can?.(action, undefined, group) !== false)
   const refresh = useCallback(async () => {
+    const id = ++sequence.current
+    setItems([])
+    setRollback((previous) => previous?.published ? previous : null)
     setLoading(true)
     setError(null)
     try {
       const list = await client.listReleaseHistory({ releaseGroup: group, limit: 50 })
-      setItems(list.items ?? [])
+      if (id === sequence.current) setItems(list.items ?? [])
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load release history.')
+      if (id === sequence.current) setError(queryFailure(err))
     } finally {
-      setLoading(false)
+      if (id === sequence.current) setLoading(false)
     }
   }, [client, group])
 
@@ -47,7 +54,8 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
     : currentSelections ?? null
 
   async function previewRollback(item: ReleaseHistoryItem) {
-    if (!item.selections?.length) return
+    if (!canRollback || !item.selections?.length) return
+    const id = sequence.current
     setRollback({ id: item.id, busy: true })
     try {
       const preview = await client.previewRelease({
@@ -55,11 +63,13 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
         baseRevision,
         selections: item.selections,
       })
+      if (id !== sequence.current) return
       const issues = blockingIssues(preview.issues)
       setRollback(issues.length
         ? { id: item.id, busy: false, error: `Preview found blocking issues: ${formatIssues(issues).join(' ')}` }
         : { id: item.id, busy: false, preview })
     } catch (err) {
+      if (id !== sequence.current) return
       if (err instanceof AdminAPIError && (err.status === 422 || err.code === 'dependency_unsatisfied')) {
         const issues = formatIssues(err.api.issues ?? [])
         setRollback({
@@ -77,6 +87,7 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
 
   async function publishRollback(item: ReleaseHistoryItem) {
     if (rollback?.id !== item.id || !rollback.preview || !item.selections?.length) return
+    const id = sequence.current
     setRollback({ ...rollback, busy: true })
     try {
       const created = await client.createRelease({
@@ -85,10 +96,12 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
         baseRevision,
         selections: item.selections,
       })
+      if (id !== sequence.current) return
       setRollback({ id: item.id, busy: false, published: created.id })
       onPublished?.(created)
       await refresh()
     } catch (err) {
+      if (id !== sequence.current) return
       setRollback({
         id: item.id,
         busy: false,
@@ -104,7 +117,7 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
       <div className="flex flex-wrap items-end justify-between gap-3">
         <label className="stack gap-1 text-sm">
           <span className="font-medium text-slate-700">Release group</span>
-          <select className="input" value={group} onChange={(event) => { setGroup(event.target.value); setExpanded(null); setRollback(null) }}>
+          <select className="input" value={group} onChange={(event) => { sequence.current++; setItems([]); setGroup(event.target.value); setExpanded(null); setRollback(null) }}>
             {(groups.length ? groups.map((g) => g.releaseGroup) : [group]).map((name) => (
               <option key={name} value={name}>{name}</option>
             ))}
@@ -112,8 +125,9 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
         </label>
         <button type="button" className="btn" onClick={() => void refresh()} disabled={loading}>Refresh history</button>
       </div>
+      <p className="muted text-xs">This page shows up to 50 releases. Earlier records may be omitted.</p>
       <p className="muted text-xs" data-testid="release-current-plan">
-        Current plan: revision <code>{baseRevision || '(none)'}</code> · {liveGroup?.converged ? 'converged' : 'not converged'}
+        Current plan: revision <code>{baseRevision || 'unknown'}</code> · {liveGroup?.converged == null ? 'application unknown' : liveGroup.converged ? 'converged' : 'not converged'}
         {current ? ` · ${current.length} declaration(s) in the current selection` : ''}.
       </p>
       {error ? <p className="banner banner-error" role="alert">{error}</p> : null}
@@ -143,7 +157,8 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
                     expanded={isExpanded}
                     current={current}
                     baseRevision={baseRevision}
-                    converged={liveGroup?.converged === true}
+                    converged={liveGroup?.converged}
+                    canRollback={canRollback}
                     rollback={state}
                     onToggle={() => setExpanded(isExpanded ? null : item.id)}
                     onPreview={() => void previewRollback(item)}
@@ -153,7 +168,7 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
               })}
             </tbody>
           </table>
-          {items.length === 0 ? <p className="muted mt-3 text-sm">No releases recorded for this group yet.</p> : null}
+          {!error && items.length === 0 ? <p className="muted mt-3 text-sm">No releases returned on this page.</p> : null}
         </div>
       )}
     </div>
@@ -163,13 +178,14 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
 type RollbackState = { id: string; preview?: PreviewResponse; busy: boolean; error?: string; published?: string } | null
 
 function ReleaseRow({
-  item, expanded, current, baseRevision, converged, rollback, onToggle, onPreview, onPublish,
+  item, canRollback, expanded, current, baseRevision, converged, rollback, onToggle, onPreview, onPublish,
 }: {
   item: ReleaseHistoryItem
+  canRollback: boolean
   expanded: boolean
   current: ResourceSelection[] | null
   baseRevision: string
-  converged: boolean
+  converged?: boolean
   rollback: RollbackState
   onToggle: () => void
   onPreview: () => void
@@ -193,7 +209,7 @@ function ReleaseRow({
               type="button"
               className="btn btn-ghost text-xs"
               data-testid={`rollback-${item.id}`}
-              disabled={!selections.length || rollback?.busy}
+              disabled={!canRollback || !selections.length || rollback?.busy}
               title={selections.length ? undefined : 'No selection projection in this release record'}
               onClick={onPreview}
             >
@@ -221,7 +237,7 @@ function ReleaseRow({
               <div data-testid={`release-compare-${item.id}`}>
                 <p className="font-semibold">Compare with current state / plan</p>
                 <p className="muted">
-                  Live revision <code>{baseRevision || '(none)'}</code> · {converged ? 'converged' : 'not converged'} ·
+                  Live revision <code>{baseRevision || 'unknown'}</code> · {converged == null ? 'application unknown' : converged ? 'converged' : 'not converged'} ·
                   this release <code>{item.candidateRevision}</code> · digest <code>{item.planDigest}</code>
                 </p>
                 {current ? <SelectionComparison history={selections} current={current} /> : <p className="muted">Current selection is not available in this view.</p>}

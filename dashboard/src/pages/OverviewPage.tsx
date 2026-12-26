@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, LoaderCircle, RefreshCw, WandSparkles } from 'lucide-react'
 import type { AdminClient } from '../api/client'
 import type {
@@ -8,7 +8,8 @@ import type {
   TelemetryOverview,
   TelemetryTopEntry,
 } from '../api/types'
-import { queryFailure, telemetryIssue } from '../lib/availability'
+import { queryFailure } from '../lib/availability'
+import { current, expired, telemetryState } from '../lib/capabilities'
 import type { WorkspaceView } from '../components/SideNav'
 import { HorizontalBarList, type HorizontalBarItem } from '../components/charts/HorizontalBarList'
 import { TimeSeriesChart } from '../components/charts/TimeSeriesChart'
@@ -40,11 +41,14 @@ const setupSteps: { view: WorkspaceView; title: string; body: string; kind?: Res
 
 export interface OverviewPageProps {
   client: AdminClient
+  inventoryKnown?: boolean
+  statusKnown?: boolean
   resources: ListedResource[]
   status: Status
   onOpenView: (view: WorkspaceView, filter?: LogsDeepLinkFilter) => void
   onWizard?: () => void
   /** Shared namespace context; App keeps it in sync with Request Logs. */
+  initialGroup?: string
   namespace?: string
   /** Applied namespace change, mirrored by App into the hash route. */
   onNamespaceChange?: (value: string) => void
@@ -53,10 +57,13 @@ export interface OverviewPageProps {
 export function OverviewPage({
   client,
   resources,
+  inventoryKnown = true,
+  statusKnown = true,
   status,
   onOpenView,
   onWizard,
   namespace,
+  initialGroup = '',
   onNamespaceChange,
 }: OverviewPageProps) {
   const groups = getReleaseGroups(status)
@@ -64,6 +71,10 @@ export function OverviewPage({
   const [timeWindow, setTimeWindow] = useState<TelemetryWindow>('24h')
   const [namespaceDraft, setNamespaceDraft] = useState(namespace ?? '')
   const [appliedNamespace, setAppliedNamespace] = useState(namespace ?? '')
+  const [group, setGroup] = useState(initialGroup)
+  const [groupDraft, setGroupDraft] = useState(initialGroup)
+  const [coverage, setCoverage] = useState('')
+  const [canOpenLogs, setCanOpenLogs] = useState(false)
   const [autoRefresh, setAutoRefresh] = useState(false)
   const [overview, setOverview] = useState<TelemetryOverview | null>(null)
   const [telemetryNote, setTelemetryNote] = useState<string | null>(null)
@@ -71,7 +82,7 @@ export function OverviewPage({
   const [loading, setLoading] = useState(true)
   const requestSeq = useRef(0)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const next = namespace ?? ''
     setNamespaceDraft(next)
     setAppliedNamespace(next)
@@ -81,12 +92,15 @@ export function OverviewPage({
     const id = ++requestSeq.current
     setLoading(true)
     setOverview(null)
+    setCoverage('')
+    setCanOpenLogs(false)
     setTelemetryNote(null)
     setError(null)
     try {
-      const telemStatus = await client.getTelemetryStatus()
+      const access = await client.getCapabilities()
       if (id !== requestSeq.current) return
-      const issue = telemetryIssue(telemStatus)
+      const scope = { namespace: appliedNamespace, releaseGroup: group }
+      const { issue, note, complete } = telemetryState(access, 'telemetry.overview', scope)
       if (issue) {
         setTelemetryNote(issue)
         return
@@ -96,9 +110,18 @@ export function OverviewPage({
       const data = await client.getTelemetryOverview({
         from: bounds.from,
         to: bounds.to,
+        releaseGroup: group || undefined,
         namespace: appliedNamespace.trim() || undefined,
       })
       if (id !== requestSeq.current) return
+      if (!current(access)) { setError(expired); return }
+      setCanOpenLogs(!telemetryState(access, 'telemetry.logs', scope).issue)
+      setCoverage(note ?? '')
+      if (!data?.summary || !Number.isFinite(data.summary.totalRequests)) throw new Error('Invalid traffic summary')
+      if (!complete && data.summary.totalRequests === 0) {
+        setTelemetryNote('No records returned. Request volume is unknown. Verify collection and the reporting window.')
+        return
+      }
       setOverview(data)
     } catch (err) {
       if (id !== requestSeq.current) return
@@ -106,9 +129,9 @@ export function OverviewPage({
     } finally {
       if (id === requestSeq.current) setLoading(false)
     }
-  }, [client, timeWindow, appliedNamespace])
+  }, [client, timeWindow, appliedNamespace, group])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const seq = requestSeq
     void load()
     return () => { seq.current++ }
@@ -124,19 +147,21 @@ export function OverviewPage({
     const next = value.trim()
     setNamespaceDraft(next)
     setAppliedNamespace(next)
+    setGroup(groupDraft.trim())
     onNamespaceChange?.(next)
   }
 
   function openLogs(field: LogsFilterField, value: string) {
-    onOpenView('logs', { ...logsDeepLinkFilter(field, value), ...(appliedNamespace ? { namespace: appliedNamespace } : {}) })
+    if (!canOpenLogs) return
+    onOpenView('logs', { ...(group ? { releaseGroup: group } : {}), ...logsDeepLinkFilter(field, value), ...(appliedNamespace ? { namespace: appliedNamespace } : {}) })
   }
 
-  const convergence = (
+  const convergence = statusKnown ? (
     <ConvergenceCard
       groups={groups.map((group) => ({ name: group.releaseGroup, converged: group.converged, desiredRevision: group.desiredRevision }))}
-      draftCount={resources.length}
+      draftCount={inventoryKnown ? resources.length : undefined}
     />
-  )
+  ) : null
 
   const guidance = (
     <>
@@ -166,7 +191,7 @@ export function OverviewPage({
                 <ChevronRight size={16} className="text-slate-400" aria-hidden="true" />
               </span>
               <span className="muted mt-1 block text-sm">{step.body}</span>
-              {step.kind ? (
+              {step.kind && inventoryKnown ? (
                 <span className="mt-3 inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 tabular-nums">
                   {count(step.kind)} saved
                 </span>
@@ -181,8 +206,8 @@ export function OverviewPage({
         <ol className="mt-3 grid gap-3 md:grid-cols-3">
           <li className="rounded-lg border border-slate-200 p-3">
             <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Drafts</p>
-            <p className="mt-1 font-medium">{resources.length} declaration{resources.length === 1 ? '' : 's'}</p>
-            <p className="muted mt-1 text-xs">Stored by Admin. Callers still hit the previous live plan. Only an Observer mounted on an Entry emits access logs asynchronously; with no Observer there is no access log.</p>
+            <p className="mt-1 font-medium">{inventoryKnown ? resources.length : '—'} declaration{resources.length === 1 ? '' : 's'}</p>
+            <p className="muted mt-1 text-xs">Stored by Admin. Callers still hit the previous live plan. Built-in request queries and external Observer exports are independent.</p>
           </li>
           <li className="rounded-lg border border-slate-200 p-3">
             <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Candidate</p>
@@ -191,10 +216,10 @@ export function OverviewPage({
           </li>
           <li className="rounded-lg border border-slate-200 p-3">
             <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Live plan</p>
-            {groups.length === 0 ? <p className="muted mt-1 text-sm">No release group reported yet.</p> : groups.map((group) => (
+            {!statusKnown ? <p>Release status unknown.</p> : groups.length === 0 ? <p className="muted mt-1 text-sm">No release group reported yet.</p> : groups.map((group) => (
               <p className="mt-1 text-sm" key={group.releaseGroup}>
                 <span className="font-medium">{group.releaseGroup}</span>{' '}
-                <span className={`badge ${group.converged ? 'badge-ready' : 'badge-pending'}`}>{group.converged ? 'Converged' : 'Not converged'}</span>
+                <span className={`badge ${group.converged ? 'badge-ready' : 'badge-pending'}`}>{group.converged == null ? 'Unknown' : group.converged ? 'Converged' : 'Not converged'}</span>
                 <span className="muted mt-1 block text-xs">
                   Desired {group.desiredRevision ? <code>{group.desiredRevision}</code> : 'none yet'}
                 </span>
@@ -228,6 +253,11 @@ export function OverviewPage({
             </div>
           </div>
           <label className="stack min-w-[10rem] gap-1 text-sm">
+            Release group
+            <input className="input" data-testid="overview-group" value={groupDraft} placeholder="All groups"
+              onChange={(event) => setGroupDraft(event.target.value)} />
+          </label>
+          <label className="stack min-w-[10rem] gap-1 text-sm">
             <span className="font-medium text-slate-700">Namespace</span>
             <span className="flex gap-2">
               <input
@@ -259,11 +289,13 @@ export function OverviewPage({
           </button>
         </div>
         <p className="muted mt-2 text-xs">
+          {group && `Release group: ${group} · `}
           {appliedNamespace ? `Namespace: ${appliedNamespace} · ` : 'All namespaces · '}
           {autoRefresh ? 'Refreshing every 30s' : 'Manual refresh'}. Percentiles are exact only for windows of 24h or less.
         </p>
       </div>
 
+      {coverage && <p className="muted text-sm">{coverage}</p>}
       {error ? <p className="banner banner-error" role="alert">{error}</p> : null}
       {loading ? (
         <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> Loading traffic summary…</p>
@@ -274,7 +306,7 @@ export function OverviewPage({
           <p className="eyebrow text-accent">Observe · degraded</p>
           <h2 className="mt-1">Built-in request telemetry</h2>
           <p className="mt-1 text-sm text-slate-700">{telemetryNote}</p>
-          <p className="muted mt-2 text-xs">Gateway convergence and configuration remain available.</p>
+
         </section>
       ) : null}
 
@@ -301,13 +333,13 @@ export function OverviewPage({
                 <p className="muted">Only upstream-reported usage is recorded; estimates are for scheduling, never billed.</p>
               </KpiCard>
               <LatencyCard window={timeWindow} overview={overview} />
-              <ConvergenceCard
+              {statusKnown && <ConvergenceCard
                 groups={groups.map((group) => ({ name: group.releaseGroup, converged: group.converged, desiredRevision: group.desiredRevision }))}
-                draftCount={resources.length}
+                draftCount={inventoryKnown ? resources.length : undefined}
                 compact
-              />
+              />}
             </div>
-            <button type="button" className="btn btn-secondary mt-4" onClick={() => onOpenView('logs')}>
+            <button type="button" className="btn btn-secondary mt-4" disabled={!canOpenLogs} onClick={() => onOpenView('logs', group ? { releaseGroup: group } : undefined)}>
               Open request logs
             </button>
           </section>
@@ -338,19 +370,19 @@ export function OverviewPage({
               title="Top models"
               testId="top-models"
               items={toBarItems(overview.topModels)}
-              onSelect={(item) => openLogs('routeKey', item.label)}
+              onSelect={canOpenLogs ? (item) => openLogs('routeKey', item.label) : undefined}
             />
             <HorizontalBarList
               title="Top caller subjects"
               testId="top-subjects"
               items={toBarItems(overview.topSubjects)}
-              onSelect={(item) => openLogs('subject', item.label)}
+              onSelect={canOpenLogs ? (item) => openLogs('subject', item.label) : undefined}
             />
             <HorizontalBarList
               title="Top pools"
               testId="top-pools"
               items={toBarItems(overview.topPools)}
-              onSelect={(item) => openLogs('poolId', item.label)}
+              onSelect={canOpenLogs ? (item) => openLogs('poolId', item.label) : undefined}
             />
           </section>
         </>
@@ -427,8 +459,8 @@ function ConvergenceCard({
   draftCount,
   compact,
 }: {
-  groups: { name: string; converged: boolean; desiredRevision?: string }[]
-  draftCount: number
+  groups: { name: string; converged?: boolean; desiredRevision?: string }[]
+  draftCount?: number
   compact?: boolean
 }) {
   const converged = groups.filter((group) => group.converged).length
@@ -436,18 +468,18 @@ function ConvergenceCard({
     <div className={compact ? 'rounded-lg border border-slate-200 p-3' : 'panel panel-body'} data-testid="overview-convergence">
       <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Gateway Convergence</p>
       <p className="mt-1 text-xl font-semibold tabular-nums text-slate-950">
-        {groups.length ? `${converged} / ${groups.length} converged` : 'No release group reported'}
+        {groups.some((group) => group.converged == null) ? 'Convergence unknown' : groups.length ? `${converged} / ${groups.length} converged` : 'No release group reported'}
       </p>
       <div className="mt-1 flex flex-wrap gap-2">
         {groups.map((group) => (
           <span key={group.name} className={`badge ${group.converged ? 'badge-ready' : 'badge-pending'}`}>
-            {group.name}: {group.converged ? 'Converged' : 'Not converged'}
+            {group.name}: {group.converged == null ? 'Unknown' : group.converged ? 'Converged' : 'Not converged'}
           </span>
         ))}
-        <span className="badge badge-neutral" data-testid="overview-drafts-badge">{draftCount} drafts · unpublished</span>
+        {draftCount != null && <span className="badge badge-neutral" data-testid="overview-drafts-badge">{draftCount} drafts · unpublished</span>}
       </div>
       <p className="muted mt-2 text-xs">
-        Online DP: — (Admin status reports release group convergence, not instance counts; check Releases for members).
+        Release groups report gateway convergence. Check Releases for application evidence.
       </p>
       {compact ? null : (
         <p className="muted mt-1 text-xs">

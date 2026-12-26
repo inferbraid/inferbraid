@@ -1,3 +1,4 @@
+import { telemetryActions, type Capabilities, type Feature } from '../lib/capabilities'
 import { parseConfigJson } from '../lib/configJson'
 import type {
   APIError,
@@ -30,6 +31,7 @@ import { bucketMs, statusClassOf, windowDurationMs, type TelemetryWindow } from 
  * Mirrors the same paths and error codes as api/admin/v1.
  */
 export interface FixtureState {
+  capabilities?: Capabilities
   tokenRequired: boolean
   allowedToken: string
   entries: Record<string, Entry>
@@ -402,10 +404,13 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
       }
       const token = auth.slice('Bearer '.length)
       if (token !== state.allowedToken) {
-        return errorResponse(403, ErrorCodes.Forbidden, 'caller is not authorized for this Admin action')
+        return errorResponse(401, ErrorCodes.Unauthorized, 'caller is not authorized for this Admin action')
       }
     }
 
+    if (path === '/admin/v1/capabilities' && method === 'GET') {
+      return jsonResponse(200, state.capabilities ?? fixtureCapabilities(state.telemetryEnabled !== false))
+    }
     if (path === '/admin/v1/status' && method === 'GET') {
       return jsonResponse(200, state.status)
     }
@@ -828,4 +833,30 @@ function bumpRevision(rev: string): string {
   const m = rev.match(/(\d+)$/)
   if (!m) return `${rev}-2`
   return rev.slice(0, -m[1].length) + String(Number(m[1]) + 1)
+}
+
+export function fixtureCapabilities(enabled = true): Capabilities {
+  const features: Record<string, Feature> = {}
+  const actions = [
+    'status.read', 'snapshot.read', 'catalog.read', 'diagnostics.explain', 'diagnostics.probe',
+    'releases.preview', 'releases.create', 'releases.read', 'release.rollback', 'revocations.read', 'revocations.create',
+    ...['entries', 'pools', 'routes', 'credentials', 'plugins', 'callerKeys'].flatMap((kind) =>
+      ['read', 'write', 'delete'].map((verb) => `${kind}.${verb}`)),
+    ...Object.keys(telemetryActions),
+  ]
+  for (const key of actions) {
+    const query = key.startsWith('telemetry.')
+    const on = query ? enabled : null
+    features[key] = {
+      actions: [telemetryActions[key as keyof typeof telemetryActions] ?? key],
+      allNamespaces: true, allReleaseGroups: true, namespaces: [], releaseGroups: [],
+      filters: !query ? [] : key === 'telemetry.callerKeyStats' ? ['namespace', 'releaseGroup', 'window']
+        : ['namespace', 'releaseGroup', 'from', 'to', ...(key === 'telemetry.logs'
+          ? ['operationId', 'routeKey', 'poolId', 'subject', 'statusClass', 'requestId', 'cursor', 'limit'] : [])],
+      supported: key !== 'observer.export', enabled: on, applied: null, queryable: on,
+      sourceVersion: on ? 'builtin/admin/v1' : null, coverage: null, watermark: null, dropped: null,
+      reason: key === 'observer.export' ? 'unsupported' : on === false ? 'telemetry_disabled' : 'evidence_unavailable',
+    }
+  }
+  return { asOf: new Date().toISOString(), expiresAt: new Date(Date.now() + 30_000).toISOString(), features }
 }

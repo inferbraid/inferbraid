@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { denied, queryFailure } from '../../lib/availability'
+import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { LoaderCircle, ShieldAlert } from 'lucide-react'
 import type { AdminClient } from '../../api/client'
 import type { RevocationRecord, RevocationRequest, Status } from '../../api/types'
@@ -25,11 +26,12 @@ export function RevocationsPanel({
 }: RevocationsPanelProps) {
   const groups = getReleaseGroups(status)
   const [group, setGroup] = useState(groups[0]?.releaseGroup ?? 'default')
-  const [watermark, setWatermark] = useState(0)
+  const canCreate = client.can?.('revocations.create', undefined, group) !== false
+  const [watermark, setWatermark] = useState<number>()
   const [records, setRecords] = useState<RevocationRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [creating, setCreating] = useState(Boolean(initialVersionId))
+  const [creating, setCreating] = useState(canCreate && Boolean(initialVersionId))
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [versionId, setVersionId] = useState(initialVersionId ?? versionOptions?.[0] ?? '')
@@ -37,22 +39,29 @@ export function RevocationsPanel({
   const [reason, setReason] = useState('')
   const [cancelInFlight, setCancelInFlight] = useState(false)
 
+  const sequence = useRef(0)
   const refresh = useCallback(async () => {
+    const id = ++sequence.current
     setLoading(true)
+    setRecords([])
+    setWatermark(undefined)
     setError(null)
     try {
       const list = await client.listRevocations(group)
+      if (id !== sequence.current) return
       setWatermark(list.watermark)
       setRecords(list.records ?? [])
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load revocations.')
+      if (id === sequence.current) setError(queryFailure(err))
     } finally {
-      setLoading(false)
+      if (id === sequence.current) setLoading(false)
     }
   }, [client, group])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const generation = sequence
     void refresh()
+    return () => { generation.current++ }
   }, [refresh])
 
   function openCreate(nextVersionId?: string) {
@@ -68,7 +77,7 @@ export function RevocationsPanel({
 
   async function submitCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy) return
+    if (busy || !canCreate) return
     setFormError(null)
     const trimmed = versionId.trim()
     if (!trimmed) {
@@ -101,7 +110,7 @@ export function RevocationsPanel({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="muted text-sm">
           Active credential and plugin version revocations for release group <strong>{group}</strong>. Watermark:{' '}
-          <span data-testid="revocation-watermark">{watermark}</span>.
+          <span data-testid="revocation-watermark">{watermark ?? '—'}</span>.
           <br />
           <span className="text-xs">Created by is derived from the authorized session subject; only version IDs and reasons are shown.</span>
         </p>
@@ -114,13 +123,13 @@ export function RevocationsPanel({
               ))}
             </select>
           </label>
-          <button type="button" className="btn btn-danger" data-testid="open-revocation-dialog" onClick={() => openCreate()}>
+          <button type="button" className="btn btn-danger" disabled={!canCreate} data-testid="open-revocation-dialog" onClick={() => openCreate()}>
             <ShieldAlert size={15} aria-hidden="true" /> Create revocation
           </button>
         </div>
       </div>
 
-      {versionOptions?.length ? (
+      {canCreate && versionOptions?.length ? (
         <section className="panel panel-body" data-testid="credential-revocation-entry">
           <h2 className="text-sm font-semibold">Quick revoke a known version</h2>
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -146,7 +155,9 @@ export function RevocationsPanel({
         </section>
       ) : null}
 
-      {error ? <p className="banner banner-error" role="alert">{error}</p> : null}
+      {error && <p className="banner banner-error" role="alert">{error}
+        {error !== denied && <button className="btn" onClick={() => void refresh()}>Retry revocations</button>}
+      </p>}
       {loading ? (
         <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> Loading…</p>
       ) : (
@@ -179,7 +190,7 @@ export function RevocationsPanel({
               ))}
             </tbody>
           </table>
-          {records.length === 0 ? <p className="muted mt-3 text-sm">No revocations in effect.</p> : null}
+          {!error && watermark != null && records.length === 0 ? <p className="muted mt-3 text-sm">No records returned at this watermark.</p> : null}
         </div>
       )}
 
@@ -205,7 +216,7 @@ export function RevocationsPanel({
           </label>
           <label className="stack gap-1 text-sm">
             <span className="font-medium">Version ID</span>
-            {versionOptions?.length ? (
+            {canCreate && versionOptions?.length ? (
               <select
                 className="input font-mono text-xs"
                 data-testid="field-revocation-version-id"

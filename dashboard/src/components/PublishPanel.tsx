@@ -26,6 +26,7 @@ export interface PublishPanelProps {
     selections: ResourceSelection[]
   }) => Promise<Release>
   onRefreshRelease: (id: string) => Promise<Release>
+  publishAllowed?: boolean
   previewOnly?: (releaseGroup: string) => boolean
   buildSelections: (releaseGroup: string) => ResourceSelection[]
   /** True after a draft write in this session that has not been published yet. */
@@ -48,6 +49,7 @@ export function PublishPanel({
   onPublish,
   onRefreshRelease,
   buildSelections,
+  publishAllowed = true,
   previewOnly,
   unpublishedEdits = false,
   onOpenView,
@@ -125,7 +127,7 @@ export function PublishPanel({
     currentSignature = 'unavailable'
   }
   const previewStale = lockSignature !== undefined && lockSignature !== currentSignature
-  const restricted = previewOnly?.(releaseGroup)
+  const restricted = !publishAllowed || previewOnly?.(releaseGroup)
   const canPublish = Boolean(!restricted && group && lockedSelections && !previewStale)
 
   function clearPreviewLock() {
@@ -153,7 +155,7 @@ export function PublishPanel({
         return
       }
       if (restricted) {
-        setMessage({ text: 'Preview only. Publishing explicit L1 Select mounts is unavailable.', tone: 'warn' })
+        setMessage({ text: publishAllowed ? 'Preview only. Publishing explicit L1 Select mounts is unavailable.' : 'Preview only. Request publish permission from your administrator.', tone: 'warn' })
         return
       }
       setLockedSelections(selections)

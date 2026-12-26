@@ -293,7 +293,10 @@ export function QuickSetupWizard({
       await onRefreshInventory?.()
       setStep('done')
     } catch (err) {
-      if (err instanceof AdminAPIError && err.status === 412) {
+      if (labels.length) {
+        setMaterial('')
+        setError(`Drafts written: ${labels.join(', ')}. Setup stopped. Review the drafts before retrying.`)
+      } else if (err instanceof AdminAPIError && err.status === 412) {
         setError('A resource with that name already exists. Choose a different name.')
       } else {
         setError(err instanceof Error ? err.message : 'Could not write the drafts.')

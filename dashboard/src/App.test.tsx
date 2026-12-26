@@ -50,7 +50,7 @@ describe('Dashboard Admin flows', () => {
     const pending = new Promise<void>((resolve) => { finish = resolve })
     let statusRequests = 0
     render(<App useFixture fetchImpl={async (input, init) => {
-      if (String(input).endsWith('/status')) {
+      if (String(input).endsWith('/capabilities')) {
         statusRequests++
         await pending
       }
@@ -68,13 +68,11 @@ describe('Dashboard Admin flows', () => {
     await screen.findByTestId('overview')
   })
 
-  it('explains that access logs require an entry observer', async () => {
+  it('distinguishes Admin telemetry from external observers', async () => {
     const user = userEvent.setup()
     render(<App useFixture />)
     await signIn(user)
-    expect(await screen.findByText(/Only an Observer mounted on an Entry/i)).toHaveTextContent(
-      /asynchronously.*no access log/i,
-    )
+    expect(await screen.findByText(/Built-in request queries and external Observer exports are independent/i)).toBeInTheDocument()
     expect(screen.queryByText(/Each data-plane request is printed/i)).not.toBeInTheDocument()
   })
 

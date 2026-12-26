@@ -1,3 +1,4 @@
+import { fixtureCapabilities } from './api/fixture'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
@@ -72,6 +73,7 @@ function setup(readStatus: () => unknown, publishStatuses: number[] = [], snapsh
   const requests: ReleaseRequest[] = []
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = new URL(String(input), 'http://dashboard.local')
+    if (url.pathname === '/admin/v1/capabilities') return Response.json(fixtureCapabilities())
     if (url.pathname === '/admin/v1/status') return Response.json(readStatus())
     if (url.pathname === '/admin/v1/snapshot') {
       return Response.json({ version: 'dev', redacted: false, resources: snapshot })
