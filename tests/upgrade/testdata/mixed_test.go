@@ -43,11 +43,16 @@ func TestMixedUpgrade(t *testing.T) {
 
 func mixedProcess(t *testing.T, bin string, opt app.ServeOptions, listeners ...net.Listener) *processHandle {
 	t.Helper()
+	return runControlledChild(context.Background(), t, bin, opt, listeners...)
+}
+
+func runControlledChild(ctx context.Context, t *testing.T, bin string, opt app.ServeOptions, listeners ...net.Listener) *processHandle {
+	t.Helper()
 	payload, err := json.Marshal(opt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := testutil.NewControlledProcess(context.Background(), t, bin, "-test.run=^TestInferBraidProcess$")
+	p := testutil.NewControlledProcess(ctx, t, bin, "-test.run=^TestInferBraidProcess$")
 	p.SetEnv([]string{helperEnvironment + "=1", optionsEnvironment + "=" + string(payload), "TMPDIR=" + t.TempDir()})
 	output := new(bytes.Buffer)
 	p.SetOutput(output, output)
@@ -70,6 +75,7 @@ type mixedProof struct {
 // Observe the DP's own minimum watermark on refresh. Terminate both TLS
 // legs with disposable identities and drop exchanges during the partition.
 type mixedLink struct {
+	observe              func([]byte, []syncv1.ControlMessage)
 	wrongAppliedSession  bool
 	expectExchangeDenied bool
 	exchangeStatus       atomic.Int64
@@ -86,11 +92,15 @@ type mixedLink struct {
 const mixedDP = "mixed-dp"
 
 func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, control string) string {
+	return l.startFor(t, certs, control, mixedDP)
+}
+
+func (l *mixedLink) startFor(t *testing.T, certs *testutil.TestCertificates, control, id string) string {
 	target, err := url.Parse(control)
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := dpPeerURI(integrationGroup, mixedDP)
+	identity := dpPeerURI(integrationGroup, id)
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	transport := &http.Transport{TLSClientConfig: certs.ClientTLSConfigWithURIs(t, identity)}
 	proxy.Transport = transport
@@ -154,6 +164,9 @@ func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, contro
 				w.WriteHeader(400)
 				return
 			}
+			if l.observe != nil {
+				l.observe(body.Bytes(), exchange.Messages)
+			}
 			r.Body = io.NopCloser(io.MultiReader(&body, r.Body))
 			for _, message := range exchange.Messages {
 				if l.wrongAppliedSession && message.Applied != nil {
@@ -179,7 +192,7 @@ func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, contro
 					r.ContentLength = int64(len(edited))
 					r.Header.Del("Content-Length")
 				}
-				if h := message.Hello; h != nil && h.InstanceID == mixedDP && !slices.Contains(h.Capabilities, "split-ingress@v1") {
+				if h := message.Hello; h != nil && h.InstanceID == id && !slices.Contains(h.Capabilities, "split-ingress@v1") {
 					l.legacyHello.Store(true)
 				}
 				if f := message.Refresh; f != nil && f.Scope.Kind == syncv1.StreamRevocations {
@@ -199,7 +212,7 @@ func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, contro
 	return server.URL
 }
 
-func (l *mixedLink) waitFloor(t *testing.T, session string, min, want uint64) {
+func (l *mixedLink) waitFloor(t *testing.T, session string, minimum, want uint64) {
 	t.Helper()
 	timeout := time.NewTimer(10 * time.Second)
 	defer timeout.Stop()
@@ -207,8 +220,8 @@ func (l *mixedLink) waitFloor(t *testing.T, session string, min, want uint64) {
 		select {
 		case f := <-l.refresh:
 			v, err := strconv.ParseUint(f.Version, 10, 64)
-			if err != nil || f.Scope.ReleaseGroup != integrationGroup || v < min || v > want {
-				t.Fatalf("invalid DP refresh floor %q, range [%d,%d]", f.Version, min, want)
+			if err != nil || f.Scope.ReleaseGroup != integrationGroup || v < minimum || v > want {
+				t.Fatalf("invalid DP refresh floor %q, range [%d,%d]", f.Version, minimum, want)
 			}
 			if f.SessionGeneration == session {
 				t.Logf("DP session=%s refresh minimum=%d", session, v)
@@ -270,7 +283,7 @@ func runMixed(t *testing.T, cpBin, dpBin string, expectRejection bool) {
 	}
 
 	check := func(phase string, expected int) {
-		ready, err := data.Get(dataURL + "/readyz")
+		ready, err := probeGET(t, data, dataURL+"/readyz")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -377,4 +390,13 @@ func runMixed(t *testing.T, cpBin, dpBin string, expectRejection bool) {
 	link.waitFloor(t, final.SessionGeneration, 2, 2)
 	validate(next, final, 2)
 	check("second reconnect", 200)
+}
+
+func probeGET(t *testing.T, client *http.Client, target string) (*http.Response, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(req)
 }

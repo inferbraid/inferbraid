@@ -21,7 +21,7 @@ COVERPROFILE              ?= coverage.out
 	test test-e2e test-contract test-store test-store-pg \
 	test-integration test-integration-pg test-compat test-operator \
 	test-k8s-e2e test-dashboard dashboard-build test-upgrade \
-	test-upgrade-required test-perf race vet lint fmt fmt-check deps-check \
+	test-upgrade-required test-backup-required test-perf race vet lint fmt fmt-check deps-check \
 	tidy generate check-generated check-api proto-lint check-toolchain \
 	check-core check-operator clean check ci version
 
@@ -113,8 +113,15 @@ test-upgrade: ## Run upgrade suites when implemented
 	@./scripts/run-future-suite.sh test-upgrade tests/upgrade "$(GO) test $(GOTESTFLAGS) ./tests/upgrade/..."
 
 test-upgrade-required: ## Required local drain + PostgreSQL recovery gate; skips fail
-	@REQUIRE_ENV=INFERBRAID_TEST_POSTGRES_DSN GO="$(GO)" ./scripts/run-required-go-test.sh \
-		upgrade-recovery ./tests/upgrade -skip '^TestRealL7HTTP2NewStreamAfterBarrier$$'
+	@REQUIRED_CASES="TestConcurrentLongShortStreamsDualDPWithBarrier TestForceCancelCountedSeparately \
+		TestControlDisconnectAndSIGTERMAreNotLosslessProof TestIncompleteIngressCoveragePausesReplace \
+		TestUpgradeStateRecoveryPostgres TestRecoveredWithdrawalRequiresExactAcknowledgement" \
+		REQUIRE_ENV=INFERBRAID_TEST_POSTGRES_DSN GO="$(GO)" ./scripts/run-required-go-test.sh \
+		upgrade-recovery ./tests/upgrade -skip '^Test(RealL7HTTP2NewStreamAfterBarrier|PostgresBackupRevocationReplay)$$'
+
+test-backup-required: ## Required disposable local PG16 backup and replay gate
+	@./tests/upgrade/check-gates.sh
+	@GO="$(GO)" ./tests/upgrade/recovery-admission.sh --backup
 
 test-perf: ## Run repeatable performance suites when implemented
 	@./scripts/run-future-suite.sh test-perf tests/perf "$(GO) test $(GOTESTFLAGS) ./tests/perf/..."

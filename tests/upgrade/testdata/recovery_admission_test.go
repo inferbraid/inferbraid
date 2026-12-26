@@ -32,31 +32,7 @@ import (
 // TestRecoveryAdmission probes actual split processes even when offline import
 // rejects evidence. All listeners, identities and database copies are disposable.
 func TestRecoveryAdmission(t *testing.T) {
-	id := os.Getenv("INFERBRAID_TEST_RECOVERY_CONTAINER")
-	base := os.Getenv(postgresDSNEnv)
-	if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(id) {
-		t.Fatal("run recovery-admission.sh")
-	}
-	docker := func(input []byte, args ...string) []byte {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "docker", args...)
-		cmd.Stdin = bytes.NewReader(input)
-		cmd.Stderr = os.Stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	addr := strings.TrimSpace(string(docker(nil, "port", id, "5432/tcp")))
-	label := strings.TrimSpace(string(docker(nil, "inspect", "--format", `{{index .Config.Labels "inferbraid.recovery"}}`, id)))
-	if label != "b2" || !regexp.MustCompile(`^127\.0\.0\.1:\d+$`).MatchString(addr) || base != "postgres://drill@"+addr+"/b2_source?sslmode=disable" {
-		t.Fatal("expected dedicated loopback container")
-	}
-	version := strings.TrimSpace(string(docker(nil, "exec", id, "psql", "-U", "drill", "-d", "b2_source", "-Atc", "SHOW server_version_num")))
-	if !strings.HasPrefix(version, "16") {
-		t.Fatal("expected PostgreSQL 16")
-	}
+	id, base, version, docker := drillPostgres(t)
 	dsn := isolatedPostgresDSN(t, base)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
@@ -98,16 +74,7 @@ func TestRecoveryAdmission(t *testing.T) {
 	}
 	revoke(1)
 	mock := mockopenai.New()
-	writer := machineClient(t, old)
-	refs := putDeclarations(t, writer, adminURL, startMock(t, mock))
-	refs.Entry = putDeclaration(t, writer, adminURL+"/admin/v1/namespaces/default/entries/chat", refs.Entry, struct {
-		adminv1.EntrySpec
-		AuthMode string `json:"authMode"`
-	}{AuthMode: "public", EntrySpec: adminv1.EntrySpec{
-		ReleaseGroup: integrationGroup, Listener: "data", Host: "chat.example.test", PathPrefix: "/", MatchMode: "by_model", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
-		PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin", Config: json.RawMessage(`{"useGlobalKeys":true,"keys":{"fixture-split-caller-key":"second-user"}}`)}}})
-	rev := publish(t, writer, adminURL, "before-backup", "", refs).CandidateRevision
-	waitAdminJSON(t, admin, adminURL+"/admin/v1/status", "committed before backup", func(s controlStatus) bool { return rev != "" && s.CommittedRevision == rev })
+	rev := publishRecoveryPlan(t, old, admin, adminURL, startMock(t, mock))
 	dump := docker(nil, "exec", id, "pg_dump", "-U", "drill", "-d", "b2_source", "-Fc", "-n", parsed.Query().Get("search_path"))
 	data := &http.Client{Timeout: 3 * time.Second}
 	probe := func(t *testing.T, endpoint, name, token string, want int) {
@@ -280,7 +247,7 @@ func TestRecoveryAdmission(t *testing.T) {
 			if blocked {
 				wantReady = http.StatusServiceUnavailable
 			}
-			cpReady, err := cpProbe.Get(recoveredAdmin + "/readyz")
+			cpReady, err := probeGET(t, cpProbe, recoveredAdmin+"/readyz")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -302,7 +269,7 @@ func TestRecoveryAdmission(t *testing.T) {
 			}
 			time.Sleep(250 * time.Millisecond)
 			m := sessionEvidenceReader(t, uri)().Members[mixedDP]
-			ready, err := data.Get(endpoint + "/readyz")
+			ready, err := probeGET(t, data, endpoint+"/readyz")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -367,13 +334,13 @@ func recoverySocketDir(t *testing.T) string {
 		}
 	})
 
-	if err := os.Chmod(witnessDir, 0700); err != nil {
+	if err := os.Chmod(witnessDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return witnessDir
 }
 
-func startRecoveryWitness(t *testing.T, source *postgres.Store, trusted app.RecoveryCheckpoint) (string, <-chan error) {
+func startRecoveryWitness(t *testing.T, source *postgres.Store, trusted app.RecoveryCheckpoint) (path string, result <-chan error) {
 	t.Helper()
 	witnessDir := recoverySocketDir(t)
 	socket := filepath.Join(witnessDir, "source.sock")
@@ -382,7 +349,7 @@ func startRecoveryWitness(t *testing.T, source *postgres.Store, trusted app.Reco
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(socket, 0600); err != nil {
+	if err := os.Chmod(socket, 0o600); err != nil {
 		_ = listener.Close()
 		t.Fatal(err)
 	}
@@ -390,4 +357,54 @@ func startRecoveryWitness(t *testing.T, source *postgres.Store, trusted app.Reco
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() { done <- app.ServeRecoveryWitness(t.Context(), listener, source, trusted) }()
 	return socket, done
+}
+
+func drillPostgres(t *testing.T) (containerID, dsn, serverVersion string, runDocker func([]byte, ...string) []byte) {
+	t.Helper()
+	id := os.Getenv("INFERBRAID_TEST_RECOVERY_CONTAINER")
+	base := os.Getenv(postgresDSNEnv)
+	if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(id) {
+		t.Fatal("run recovery-admission.sh")
+	}
+	docker := func(input []byte, args ...string) []byte {
+		t.Helper()
+		switch args[0] {
+		case "port", "inspect", "exec":
+		default:
+			t.Fatalf("invalid Docker operation %q", args[0])
+		}
+		cmd := exec.CommandContext(t.Context(), "docker", args...) // #nosec G702 -- Fixed drill operations, validated hex IDs and generated database names passed as argv.
+		cmd.Stdin = bytes.NewReader(input)
+		cmd.Stderr = os.Stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	addr := strings.TrimSpace(string(docker(nil, "port", id, "5432/tcp")))
+	label := strings.TrimSpace(string(docker(nil, "inspect", "--format", `{{index .Config.Labels "inferbraid.recovery"}}`, id)))
+	if label != "b2" || !regexp.MustCompile(`^127\.0\.0\.1:\d+$`).MatchString(addr) || base != "postgres://drill@"+addr+"/b2_source?sslmode=disable" {
+		t.Fatal("expected dedicated loopback container")
+	}
+	version := strings.TrimSpace(string(docker(nil, "exec", id, "psql", "-U", "drill", "-d", "b2_source", "-Atc", "SHOW server_version_num")))
+	if !strings.HasPrefix(version, "16") {
+		t.Fatal("expected PostgreSQL 16")
+	}
+	return id, base, version, docker
+}
+
+func publishRecoveryPlan(t *testing.T, cert *testutil.TestCertificates, admin *http.Client, adminURL, upstream string) string {
+	t.Helper()
+	writer := machineClient(t, cert)
+	refs := putDeclarations(t, writer, adminURL, upstream)
+	refs.Entry = putDeclaration(t, writer, adminURL+"/admin/v1/namespaces/default/entries/chat", refs.Entry, struct {
+		adminv1.EntrySpec
+		AuthMode string `json:"authMode"`
+	}{AuthMode: "public", EntrySpec: adminv1.EntrySpec{
+		ReleaseGroup: integrationGroup, Listener: "data", Host: "chat.example.test", PathPrefix: "/", MatchMode: "by_model", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+		PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin", Config: json.RawMessage(`{"useGlobalKeys":true,"keys":{"fixture-split-caller-key":"second-user"}}`)}}})
+	rev := publish(t, writer, adminURL, "before-backup", "", refs).CandidateRevision
+	waitAdminJSON(t, admin, adminURL+"/admin/v1/status", "committed before backup", func(s controlStatus) bool { return rev != "" && s.CommittedRevision == rev })
+	return rev
 }

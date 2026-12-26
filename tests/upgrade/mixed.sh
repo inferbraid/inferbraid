@@ -47,4 +47,11 @@ with open(sys.argv[1], "w") as f:
                            str(root/"tests/upgrade/testdata/mixed_test.go")}}, f)
 PY
 go test -mod=readonly -overlay="$dir/overlay.json" ./tests/integration \
-  -run '^TestMixedUpgrade$' -count=1 -timeout=2m -v
+  -run '^TestMixedUpgrade$' -count=1 -timeout=2m -v 2>&1 | tee "$dir/results"
+expected=(TestMixedUpgrade)
+if [[ $MIXED_EXPECT_REJECTION == 1 ]]; then
+  expected+=(TestMixedUpgrade/CP_A_DP_B_rejection)
+else
+  expected+=(TestMixedUpgrade/CP_A_DP_B TestMixedUpgrade/CP_B_DP_A)
+fi
+scripts/check-test-passes.sh "$dir/results" "${expected[@]}"

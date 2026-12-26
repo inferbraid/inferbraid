@@ -4,25 +4,14 @@
 
 在仓库根目录运行，使用本机 Docker 和已缓存的 postgres:16 镜像。仅限回环临时实例和合成数据。跳过测试不计入验收。
 
+CI、发布与生产候选验证均要求以下两项通过。第一项仅需普通临时测试库的 `INFERBRAID_TEST_POSTGRES_DSN`，运行原有六项排空与恢复检查。第二项独立启动专属 PG16，忽略传入的 DSN 和 PG 连接设置，强制验证备份恢复严格相等。无需手工提供容器 ID。
+
 ```sh
-(
-  set -eu
-  id=$(docker run --pull=never --rm -d --label inferbraid.recovery=b2 \
-    -e POSTGRES_USER=drill -e POSTGRES_DB=b2_source -e POSTGRES_HOST_AUTH_METHOD=trust \
-    -p 127.0.0.1::5432 postgres:16)
-  trap 'docker stop "$id" >/dev/null' EXIT
-  for i in $(seq 1 30); do
-    docker exec "$id" pg_isready -h 127.0.0.1 -U drill -d b2_source && break
-    sleep 1
-  done
-  export INFERBRAID_TEST_RECOVERY_CONTAINER="$id"
-  export INFERBRAID_TEST_POSTGRES_DSN="postgres://drill@$(docker port "$id" 5432/tcp)/b2_source?sslmode=disable"
-  go test ./tests/upgrade -run '^TestPostgresBackupRevocationReplay$' -count=2 -v
-  INFERBRAID_REQUIRE_EXACT_RECOVERY=1 go test ./tests/upgrade -run '^TestPostgresBackupRevocationReplay$' -count=1 -v
-)
+make test-upgrade-required
+make test-backup-required
 ```
 
-两条命令默认均要求严格相等。设置环境标记后，缺少专属容器也会失败。用 `go test ./internal/control/revocations -count=1` 验证过旧、分叉、缺证与错代拒绝。
+专属入口与下方恢复演练只接受本机 Docker Unix 套接字（含 Desktop），拒绝远端上下文及同时指定主机和上下文。请预先缓存镜像及 Go 依赖。脚本校验指定测试和子项的实际 PASS，跳过、零命中或缺项均失败。第二项包含离线负例，也可单跑 `tests/upgrade/check-gates.sh`。用 `go test ./internal/control/revocations -count=1` 验证过旧、分叉、缺证与错代拒绝。
 
 容器在 K0 撤销后（水位 1）备份独立 schema。存活权威源随后两次撤销 K1（水位 2 和 3），后一次较弱的命令保留原取消期限。新库还原备份后，最低水位为 0 时 Refresh 返回备份，指定 3 时拒绝。应用 View 快照不会恢复请求历史或续期。
 

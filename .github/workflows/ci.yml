@@ -188,7 +188,7 @@ jobs:
         run: make test-integration-pg
 
       - name: Upgrade and drain recovery gate
-        run: make test-upgrade-required
+        run: make test-upgrade-required test-backup-required
 
       - name: Record gate context
         run: |
