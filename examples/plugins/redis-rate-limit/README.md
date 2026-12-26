@@ -86,6 +86,30 @@ The policy key binds RPM and concurrency until both the active set and RPM
 window expire. Conflicting limits fail closed. Earlier binaries ignore it,
 so keep identical limits and TTL throughout a same-format rolling upgrade.
 
+### B2.2 drain drill
+
+[简体中文](migration.zh-CN.md)
+
+From this module, with local `redis-server` and `redis-cli` on PATH, run
+
+```bash
+INFERBRAID_TEST_REDIS_MIGRATION=1 go test -run '^TestRedisMigrationWindow$' -count=1 -timeout=120s -v .
+```
+
+The test launches a disposable Redis and two sequential processes of the
+same build. After two admissions three seconds apart, the outgoing process
+renews and releases one lease. The other expires naturally. RPM stays at 2.
+Redis starts its fixed window on the first admission, so even an empty
+keyspace can be too early. The driver waits at least 60 seconds from the
+last response and checks all keys are gone before starting the successor.
+It verifies four outgoing and two incoming Redis EVAL calls. On Redis 8.4.0
+the keyspace was empty at +57.54 s. Cutover occurred at +60.14 s. The new
+request finished with zero active leases and RPM 1.
+
+Stopping admissions and delaying cutover are operator actions modeled by the
+driver. The test covers neither legacy binaries nor ingress drain. Never mix
+incompatible key formats or clear keys to accelerate migration.
+
 ## Build and test
 
 ```bash
