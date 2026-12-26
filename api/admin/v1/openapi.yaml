@@ -105,7 +105,7 @@ paths:
   /admin/v1/release-groups/{group}/status:
     get:
       summary: Read the status summary for a release group
-      description: Use memberSummary for aggregate progress and authorized release operations for history. Bound Operators receive aggregate admission counts.
+      description: For group readers, optional converged reflects current admission and application evidence. Use memberSummary for aggregate progress and authorized release operations for history. Bound Operators receive aggregate admission counts.
       x-inferbraid-permission: status.read
       parameters:
         - in: path
@@ -2515,7 +2515,7 @@ components:
         at: { type: string, format: date-time }
         reason: { type: string }
     ReleaseGroupSnapshot:
-      description: Exclusive writers receive this projection on both status paths. Missing admission means unknown.
+      description: Group readers receive aggregate progress. Exclusive writers retain their admission projection on both status paths. Missing admission means unknown.
       type: object
       required: [releaseGroup, committedRevision, committedPlanDigest, revocationWatermark, memberSummary, releases, commitRecords, planReferences]
       properties:
@@ -2525,6 +2525,9 @@ components:
         revocationWatermark: { type: integer, minimum: 0 }
         memberSummary:
           $ref: "#/components/schemas/MemberSummary"
+        converged:
+          type: boolean
+          description: True requires a nonempty membership with current sessions, matching committed revision and digest, and valid admission for every member. False indicates observed divergence. Omitted when evidence is unavailable, stale or incomplete.
         admission:
           type: object
           required: [admittedMembers, appliedMembers]

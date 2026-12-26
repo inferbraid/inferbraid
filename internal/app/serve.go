@@ -278,6 +278,7 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 		}
 	}
 	adminSrv.Coordinator = merged.coordinator
+	adminSrv.LiveAdmissions = merged.liveAdmissions
 	adminSrv.Revocations = revocationAuthority
 	adminSrv.CallerKeys = callerKeyAuthority
 	adminSrv.DiscoveryAuthority = merged.discoveryAuthority

@@ -57,6 +57,8 @@
 
 `GET /admin/v1/capabilities` 返回短时有效、不可缓存的当前授权视图。除 `telemetry.overview`、`telemetry.logs`、`telemetry.executions`、`telemetry.callerKeyStats`、`observer.export` 外，功能键使用动作名。缺少功能键不授予权限，空范围列表需配合全域标志判断。查询能力指内置读取接口，来源版本标识该接口的契约版本。缺少证据时，实际应用、时间覆盖、水位和丢弃数返回 null。暂不支持导出。每次请求均重新鉴权。
 
+持有组级 `status.read` 时可查询 `GET /admin/v1/release-groups/{group}/status`。组内至少有一个成员，且所有当前会话均已应用相同的提交版本与计划摘要、准入有效时，顶层 `converged` 才为 true。明确未收敛时返回 false。字段缺失表示未知，包括会话过期或本 CP 无法验证会话。全局状态仍需全局权限。
+
 发布详情、创建和重放省略逐实例记录。拆分状态、诊断和发布组状态以 `memberSummary` 返回聚合数。已应用要求匹配已提交版本和摘要，已准入还须就绪且准入同一版本。缺失证据不能当作零。绑定的 Operator 核对组、提交版本和摘要，并要求 `admission` 中准入数与已应用数相等且大于零。原始会话证据仅用于受控验收。历史列表和详情仅投影允许读取的选择项。预览保留 v1 结构，去除执行数据，摘要指向内部候选。投影和历史分页均不能证明完整性。服务端核对持久化基线、新编译的候选、历史目标及其隐式依赖。回滚需同时拥有 `releases.create` 和 `release.rollback`，以新 revision 复现已提交计划。不可变副本缺失时拒绝替换。机器凭据不能访问能力视图、预览、历史列表或回滚。
 
 人工发布和回滚须在预览时固定 requestId，确认时原样提交输入和签发进程的 `previewRef`。CLI、Admin API 和 Dashboard 均已接入。Dashboard 固定链接绑定组和发布 ID，分别展示该次目标、当前期望和本地应用版本，缺证据时显示未知。响应丢失时按组和 requestId 调用 `GET /admin/v1/release-requests`，得到发布 ID 后查详情。独占写者可通过 `GET /admin/v1/release-inventory` 查询登记清单，按写者代次提交非空完整批次并显式列出移除项。草稿仍受保护，Operator 已接入该清单。详见 [Admin 契约](../api/admin/v1/README.md)。

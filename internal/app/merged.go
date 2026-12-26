@@ -1284,3 +1284,11 @@ type runtimeL2PostScheduler struct{ runtimeLeaseOwner }
 func (s runtimeL2PostScheduler) PostSchedule(ctx context.Context, input plugin.PostScheduleInput) (plugin.AdmitResult, error) {
 	return s.ref.PostSchedule(ctx, runtimeCall(ctx), input)
 }
+
+func (m *mergedRuntime) liveAdmissions(s release.Snapshot) bool {
+	member, ok := s.Members[mergedInstanceID]
+	return ok && len(s.Members) == 1 && m.dp.MatchesAdmission(mergedInstanceID, s.ReleaseGroup, syncv1.AdmissionGranted{
+		SessionGeneration: member.SessionGeneration, AdmissionGeneration: member.AdmissionGeneration,
+		Revision: s.CommittedRevision, PlanDigest: s.CommittedPlanDigest,
+	})
+}

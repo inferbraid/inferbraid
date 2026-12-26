@@ -11,6 +11,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/control/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
 	"github.com/inferbraid/inferbraid/internal/control/discovery"
+	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/control/telemetry"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
@@ -24,7 +25,9 @@ type Server struct {
 	Registry *registry.Registry
 	// Coordinator is retained for foundation wiring compatibility. C-02 should
 	// replace it with a narrow status interface during I-01 integration.
-	Coordinator         any
+	Coordinator any
+	// LiveAdmissions verifies the snapshot against local runtime evidence.
+	LiveAdmissions      func(release.Snapshot) bool
 	Compiler            DeclarationCompiler
 	DeclarationVersions DeclarationVersionReader
 	HostCapabilities    map[string]string
@@ -307,6 +310,9 @@ func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request
 		"committedPlanDigest": snap.CommittedPlanDigest, "revocationWatermark": snap.RevocationWatermark,
 		"memberSummary": GroupProgress(snap),
 		"releases":      map[string]any{}, "commitRecords": []any{}, "planReferences": map[string]any{},
+	}
+	if converged, known := s.groupConvergence(snap); known {
+		out["converged"] = converged
 	}
 	writeJSON(w, http.StatusOK, out)
 }
