@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.26 AS build
+FROM golang:1.26.12 AS build
 WORKDIR /workspace
 COPY go.mod go.sum ./
 COPY operator/go.mod operator/go.sum ./operator/

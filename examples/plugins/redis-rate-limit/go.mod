@@ -1,6 +1,6 @@
 module github.com/inferbraid/inferbraid/examples/plugins/redis-rate-limit
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/inferbraid/inferbraid v0.0.0

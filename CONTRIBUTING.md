@@ -2,7 +2,7 @@
 
 ## Development setup
 
-- Go 1.26.0
+- Go 1.26.12
 - `make`
 - golangci-lint 2.13.2
 - The pinned [API tools](#api-and-generated-artifacts) for `make check`
