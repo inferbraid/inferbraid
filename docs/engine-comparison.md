@@ -1,0 +1,28 @@
+# Queue routing comparison
+
+English | [简体中文](engine-comparison.zh-CN.md)
+
+## Offline contract
+
+The [vLLM 0.10.2 metrics reference](https://docs.vllm.ai/en/v0.10.2/design/metrics.html) defines `vllm:num_requests_waiting` as a gauge of waiting requests. This version anchors the synthetic format only. No engine image has been qualified. Use one nonnegative integer series per replica. Zero is valid. The adapter also accepts the underscore alias. Ambiguous series withdraw the metric.
+
+The default collector samples every 5 s. Age starts at host batch start, independent of arrival or engine refresh cadence. Expiry is exclusive at 15 s. Each lookup requires the same pool view, endpoint ID and generation. A completed vLLM round withdraws mapped samples for failed or timed-out scrapes. A canceled round publishes nothing and prior samples retain their original expiry.
+
+Run from the repository root with Go 1.26.12.
+
+```sh
+go test -count=1 ./internal/dataplane/pipeline -run '^TestOfflineEngineComparison$'
+go test -count=1 ./tests/e2e/full -run '^Test(EngineLoadGateway|ExternalProtobufScorerThroughAdminRelease)$'
+```
+
+The fixture holds L1, two endpoints, 64 request IDs and weighted Pick constant. Compare equal weights, optional queue Score (1 / (1 + waiting)) and a static equal-score stub. A backlog of 99 on A shifts picks toward B. Equal queues, missing series, timeout, expiry, generation replacement and fractional counts must reproduce baseline picks exactly. The separate mock gateway tests cover engine selection and external protobuf Score independently. Required capability gaps reject preparation. Required scorer failures close the request.
+
+## Host evidence
+
+Join private attribution records by revision, request, attempt and mount where applicable. One `engine_lookup` summarizes the oldest fresh sample or first failed lookup, with metric, source, endpoint, generation and age in milliseconds when known. Withdrawal age dates the withdrawal. Missing means no matching key. Neither fact proves a timeout. `score_skipped` records an empty or degraded optional stage. Other stages may still contribute. `target_selected` identifies the chosen generation before transport. Keep plugin claims separate. Never infer fallback from scores or dropped records.
+
+The host checks two source keys per candidate (maximum 512) under one read lock. Publication uses the existing bounded nonblocking buffer after unlocking. No dynamic candidate fields or external signal protocol.
+
+## Pending real experiment
+
+Use [TestP1Replay](../tests/perf/p1_driver_test.go) with [frozen jobs](../tests/perf/p1/README.md) against each separately configured gateway. The driver does not provision replicas. Pin two identical GPUs, engine image digest, model revision, verified metric units and cadence, L1 and candidate generations. Replace the stub with an independently built static scorer. Compare balanced and one-sided backlog at 60% and 90% of common sustainable capacity. Repeat fault cases. Archive raw latency, throughput, errors, queue skew, GPU utilization and attribution drops. No performance or production claim until paired runs and guardrails pass. Restore static routing with a new revision.

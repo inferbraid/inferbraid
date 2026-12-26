@@ -618,6 +618,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		if facts != nil {
 			rec := facts.Base
 			rec.AttemptID = fmt.Sprintf("%s/attempt/%d", requestID, decision.Attempt+1)
+			rec.EndpointGeneration = decision.Endpoint.Generation
 			rec.Phase, rec.PoolID, rec.EndpointID = "target_selected", decision.Pool.ID, decision.Endpoint.ID
 			facts.Publish(rec)
 		}

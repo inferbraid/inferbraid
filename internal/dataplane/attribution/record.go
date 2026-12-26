@@ -18,6 +18,9 @@ type Record struct {
 	MountID, Stage, Implementation, Version, Carrier                         string
 	ReceiverMount, ReceiverStage, Receiver, ReceiverVersion, ReceiverCarrier string
 	Phase, Result, PoolID, EndpointID                                        string
+	EndpointGeneration, SignalName, SignalSource                             string
+	SignalAgeMillis                                                          int64
+	SignalAgeKnown                                                           bool
 }
 
 // Buffer is a process-private, best-effort feed. Only a trusted host collector
@@ -48,7 +51,7 @@ func (t *Trace) Publish(r Record) {
 		r.ImplementationID, r.ReceiverImplementationID, r.Namespace, r.ReleaseGroup, r.InstanceID, r.SessionGeneration, r.Revision, r.Digest,
 		r.RequestID, r.AttemptID, r.EventID, r.EventType, r.MountID, r.Stage, r.Implementation, r.Version, r.Carrier,
 		r.ReceiverMount, r.ReceiverStage, r.Receiver, r.ReceiverVersion, r.ReceiverCarrier,
-		r.Phase, r.Result, r.PoolID, r.EndpointID,
+		r.Phase, r.Result, r.PoolID, r.EndpointID, r.EndpointGeneration, r.SignalName, r.SignalSource,
 	} {
 		if len(v) > 256 {
 			t.Buffer.dropped.Add(1)

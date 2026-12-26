@@ -144,8 +144,13 @@ func TestUnavailableScrapeDoesNotFailBatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("scrape failure must not fail CollectSignals: %v", err)
 	}
-	if len(batch.Signals) != 1 || batch.Signals[0].Name != common.SignalHealthModelReady {
-		t.Fatalf("expected health-only signals, got %#v", batch.Signals)
+	for _, sig := range batch.Signals {
+		if sig.Name != common.SignalHealthModelReady && !sig.SampledAt.Equal(sig.ExpiresAt) {
+			t.Fatal(sig)
+		}
+	}
+	if len(batch.Signals) < 2 || batch.Signals[len(batch.Signals)-1].Name != common.SignalHealthModelReady {
+		t.Fatalf("expected withdrawals and health, got %#v", batch.Signals)
 	}
 }
 
@@ -168,7 +173,14 @@ func TestSlowFirstEndpoint(t *testing.T) {
 	in := plugin.CollectSignalsInput{Endpoints: []plugin.Candidate{{ID: "slow", Attrs: map[string]string{common.AttrMetricsURL: "slow"}}, {ID: "fast", Attrs: map[string]string{common.AttrMetricsURL: "fast"}}}}
 	collector := inst.(plugin.MetricsCollector)
 	batch, err := collector.CollectSignals(ctx, in)
-	if err != nil || len(batch.Signals) == 0 || batch.Signals[0].EndpointID != "fast" || batch.Signals[0].Value != 3 {
+	queues := map[string]plugin.Signal{}
+	for _, sig := range batch.Signals {
+		if sig.Name == common.SignalLoadWaitingRequests {
+			queues[sig.EndpointID] = sig
+		}
+	}
+	slow := queues["slow"]
+	if err != nil || slow.SampledAt.IsZero() || !slow.SampledAt.Equal(slow.ExpiresAt) || queues["fast"].Value != 3 {
 		t.Fatalf("batch %+v err %v", batch, err)
 	}
 	cancel()
