@@ -180,7 +180,7 @@ class PublishTests(unittest.TestCase):
             seal = dist / "package.json"
             binary.write_bytes(b"program")
             archive.write_bytes(b"archive")
-            info.write_text(f"version=v1.2.3\ngo=go1.26.0\nplatform=linux/amd64\ncommit={sha}\n"
+            info.write_text(f"version=v1.2.3\ngo=go1.26.12\nplatform=linux/amd64\ncommit={sha}\n"
                             "node=v22.22.0\nnpm=10.9.4\n")
             checksum.write_text(publisher.file_hash(binary) + "  " + binary.name + "\n")
             out = io.StringIO()

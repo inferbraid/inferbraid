@@ -38,7 +38,7 @@ case "${CMD}" in
     cat >"${DIR}/go.mod" <<EOF
 module github.com/inferbraid/inferbraid-examples/${NAME}
 
-go 1.26.0
+go 1.26.12
 
 require (
 \tgithub.com/inferbraid/inferbraid v0.0.0

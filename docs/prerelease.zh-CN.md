@@ -18,7 +18,7 @@ GitHub 与 GHCR 无法联合加锁，外部并发写入仍可能发生在检查�
 
 ## 本地待签制品
 
-使用核准提交的全新干净检出、隔离 Docker 和 Linux amd64 主机。要求 Go 1.26.0、Node 22.22.0、npm 10.9.4、Syft 1.38.0、Python 3.11+、curl、sha256sum、Docker Buildx，docker save 需包含 OCI index。记录构建器、基础镜像、软件包来源和工具校验值。Alpine 标签及包可能变化，批准前独立重建比对，审查许可与漏洞。另跑[发布门禁](../CONTRIBUTING.md#public-core-releases)，包括 API 双基线。本演练不能单独证明可发布。
+使用核准提交的全新干净检出、隔离 Docker 和 Linux amd64 主机。要求 Go 1.26.12、Node 22.22.0、npm 10.9.4、Syft 1.38.0、Python 3.11+、curl、sha256sum、Docker Buildx，docker save 需包含 OCI index。记录构建器、基础镜像、软件包来源和工具校验值。Alpine 标签及包可能变化，批准前独立重建比对，审查许可与漏洞。另跑[发布门禁](../CONTRIBUTING.md#public-core-releases)，包括 API 双基线。本演练不能单独证明可发布。
 
 ```bash
 set -eu

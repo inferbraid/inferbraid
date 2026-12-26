@@ -50,7 +50,7 @@ supply-chain approval before tagging.
 ## Local signing request
 
 Use a fresh clean checkout of the approved commit, isolated Docker and a
-Linux amd64 host. Require Go 1.26.0, Node 22.22.0, npm 10.9.4, Syft 1.38.0,
+Linux amd64 host. Require Go 1.26.12, Node 22.22.0, npm 10.9.4, Syft 1.38.0,
 Python 3.11+, curl, sha256sum and Docker Buildx with OCI index support in
 docker save. Record exact builder, base image, package sources and tool
 checksums. The Alpine tag and packages can change. Compare independent
