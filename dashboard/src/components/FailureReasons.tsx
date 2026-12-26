@@ -1,10 +1,13 @@
+import { useFormCopy } from './formCopy'
 import type { Issue } from '../api/types'
 import { formatIssues } from '../lib/validation'
 
-export function FailureReasons({ issues, title = 'Failure reasons' }: { issues?: Issue[]; title?: string }) {
+export function FailureReasons({ issues, title: providedTitle }: { issues?: Issue[]; title?: string }) {
+  const { copy } = useFormCopy()
+  const title = providedTitle ?? copy('Failure reasons')
   const lines = formatIssues(issues)
   if (!lines.length) {
-    return <p className="muted">No failure reasons.</p>
+    return <p className="muted">{copy('No failure reasons.')}</p>
   }
   return (
     <section className="warn space-y-2" aria-label={title}>

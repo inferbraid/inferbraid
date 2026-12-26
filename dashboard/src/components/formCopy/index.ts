@@ -1,10 +1,11 @@
 import { useI18n } from '../../i18n'
+import { shared } from './shared'
 import { pools } from './pools'
 import { resources } from './resources'
 import { routing } from './routing'
 import { governance } from './governance'
 
-const messages = { ...resources, ...pools, ...routing, ...governance }
+const messages = { ...shared, ...resources, ...pools, ...routing, ...governance }
 type Message = keyof typeof messages
 
 function createCopy(zh: boolean) {

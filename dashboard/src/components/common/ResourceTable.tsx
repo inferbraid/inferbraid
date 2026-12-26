@@ -1,3 +1,4 @@
+import { useFormCopy } from '../formCopy'
 import type { ReactNode } from 'react'
 import { ChevronRight, Pencil, Trash2 } from 'lucide-react'
 import type { ListedResource } from '../../api/types'
@@ -23,14 +24,15 @@ export interface ResourceTableProps {
 export function ResourceTable({
   resources, selectedKey, hideKind, onSelect, onDeleteRequest, rowExtras, extraColumnLabel,
 }: ResourceTableProps) {
+  const { copy, known } = useFormCopy()
   return (
-    <table className="data-table table-fixed" data-testid="resource-table" aria-label="Configuration inventory">
+    <table className="data-table table-fixed" data-testid="resource-table" aria-label={copy('Configuration inventory')}>
       <thead>
         <tr>
-          <th scope="col">Resource</th>
-          {!hideKind ? <th scope="col" className="w-[28%] sm:w-36">Type / source</th> : <th scope="col" className="w-[22%] sm:w-28">Source</th>}
-          {rowExtras ? <th scope="col" className="w-[26%] sm:w-52">{extraColumnLabel ?? 'Related'}</th> : null}
-          <th scope="col" className="w-20 sm:w-24"><span className="sr-only">Actions</span></th>
+          <th scope="col">{copy('Resource')}</th>
+          {!hideKind ? <th scope="col" className="w-[28%] sm:w-36">{copy('Type / source')}</th> : <th scope="col" className="w-[22%] sm:w-28">{copy('Source')}</th>}
+          {rowExtras ? <th scope="col" className="w-[26%] sm:w-52">{extraColumnLabel ?? copy('Related')}</th> : null}
+          <th scope="col" className="w-20 sm:w-24"><span className="sr-only">{copy('Actions')}</span></th>
         </tr>
       </thead>
       <tbody>
@@ -53,7 +55,7 @@ export function ResourceTable({
                   <button
                     type="button"
                     className="resource-link"
-                    aria-label={`Edit ${path}`}
+                    aria-label={copy('Edit {0}', path)}
                     aria-controls="resource-inspector"
                     aria-pressed={selected}
                     onClick={(event) => { event.stopPropagation(); onSelect(r) }}
@@ -67,7 +69,7 @@ export function ResourceTable({
                 <p className="mt-1 truncate font-mono text-xs text-slate-500" title={r.meta.revision}>{r.meta.revision}</p>
               </td>
               <td>
-                {!hideKind ? <p className="mb-1.5 text-xs font-medium text-slate-700">{resourceKindLabels[r.kind]}</p> : null}
+                {!hideKind ? <p className="mb-1.5 text-xs font-medium text-inherit">{known(resourceKindLabels[r.kind])}</p> : null}
                 <SourceBadge source={r.meta.source} />
               </td>
               {rowExtras ? (
@@ -81,8 +83,8 @@ export function ResourceTable({
                     <button
                       type="button"
                       className="icon-btn hover:bg-indigo-50 hover:text-accent"
-                      aria-label={`Open editor for ${path}`}
-                      title={`Edit ${path}`}
+                      aria-label={copy('Open editor for {0}', path)}
+                      title={copy('Edit {0}', path)}
                       onClick={(ev) => {
                         ev.stopPropagation()
                         onSelect(r)
@@ -96,8 +98,8 @@ export function ResourceTable({
                     <button
                       type="button"
                       className="icon-btn"
-                      aria-label={`Delete ${path}`}
-                      title={`Delete ${path}`}
+                      aria-label={copy('Delete {0}', path)}
+                      title={copy('Delete {0}', path)}
                       onClick={(ev) => {
                         ev.stopPropagation()
                         onDeleteRequest(r)

@@ -1,3 +1,4 @@
+import { useFormCopy } from '../formCopy'
 import { useState, type FormEvent } from 'react'
 import type { AdminClient } from '../../api/client'
 import { AdminAPIError } from '../../api/client'
@@ -34,6 +35,7 @@ export interface ModelSyncDialogProps {
 export function ModelSyncDialog({
   namespace, poolName, models, entries, routes = [], client, onSyncModels, onOpenView, onClose,
 }: ModelSyncDialogProps) {
+  const { copy } = useFormCopy()
   const [entryId, setEntryId] = useState(entries[0] ?? '')
   const [weight, setWeight] = useState(100)
   const [selected, setSelected] = useState<Record<string, boolean>>(() =>
@@ -56,11 +58,11 @@ export function ModelSyncDialog({
     if (busy) return
     setError(null)
     if (!entryId) {
-      setError('Select a target entry.')
+      setError(copy('Select a target entry.'))
       return
     }
     if (!chosen.length) {
-      setError('Select at least one upstream model.')
+      setError(copy('Select at least one upstream model.'))
       return
     }
     const drafts: ModelSyncDraft[] = chosen.map((model) => {
@@ -79,7 +81,7 @@ export function ModelSyncDialog({
     })
     const keys = new Set(drafts.map((draft) => draft.routeKey))
     if (keys.size !== drafts.length) {
-      setError('Public model names must be unique in one batch.')
+      setError(copy('Public model names must be unique in one batch.'))
       return
     }
     setBusy(true)
@@ -87,7 +89,7 @@ export function ModelSyncDialog({
       await writeDrafts(drafts)
       setDone(true)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Route draft write failed.')
+      setError(err instanceof Error ? err.message : copy('Route draft write failed.'))
     } finally {
       setBusy(false)
     }
@@ -98,7 +100,7 @@ export function ModelSyncDialog({
       await onSyncModels(drafts)
       return
     }
-    if (!client) throw new Error('Admin client is not available for model sync.')
+    if (!client) throw new Error(copy('Admin client is not available for model sync.'))
     for (const draft of drafts) {
       let spec = draft.spec
       let ifMatch: string | undefined
@@ -119,41 +121,41 @@ export function ModelSyncDialog({
       open
       wide
       busy={busy}
-      title="Sync models → route drafts"
-      subtitle={`${poolName} · ${namespace} · ${models.length} model(s) returned by the control-plane probe.`}
-      step="Step 2 of 2 · map upstream models to public model names"
+      title={copy('Sync models → route drafts')}
+      subtitle={copy('{0} · {1} · {2} model(s) returned by the control-plane probe.', poolName, namespace, models.length)}
+      step={copy('Step 2 of 2 · map upstream models to public model names')}
       titleId="model-sync-title"
       testId="model-sync-dialog"
       onSubmit={submit}
-      primaryLabel="Write route drafts"
+      primaryLabel={copy('Write route drafts')}
       primaryDisabled={!chosen.length || !entries.length}
-      secondaryLabel="Cancel"
-      footerNote="Writes use PUT /entries/{id}/routes/{key} with If-Match on existing revisions. Drafts are not live until published."
+      secondaryLabel={copy('Cancel')}
+      footerNote={copy('Writes use PUT /entries/{id}/routes/{key} with If-Match on existing revisions. Drafts are not live until published.')}
       onClose={onClose}
     >
       <fieldset className="stack gap-4" disabled={busy} data-testid="model-sync-form">
         <div className="grid-2">
           <label>
-            Target entry
+            {copy('Target entry')}
             <select value={entryId} onChange={(event) => setEntryId(event.target.value)} data-testid="field-sync-entry" required>
-              <option value="">{entries.length ? 'Select an entry' : 'Create an entry first'}</option>
+              <option value="">{entries.length ? copy('Select an entry') : copy('Create an entry first')}</option>
               {entries.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
             </select>
           </label>
           <label>
-            Default weight
+            {copy('Default weight')}
             <input type="number" min={0} value={weight} onChange={(event) => setWeight(Number(event.target.value))} data-testid="field-sync-weight" />
           </label>
         </div>
-        <p className="hint">Upstream model → public model name. The pool is fixed to <code>{poolName}</code>; weight 0 is failover-only.</p>
+        <p className="hint">{copy('Upstream model → public model name. The pool is fixed to')} <code>{poolName}</code>{copy('; weight 0 is failover-only.')}</p>
         {models.length ? (
           <div className="overflow-x-auto rounded-lg border border-slate-200">
             <table className="data-table" data-testid="model-sync-mapping">
               <thead>
                 <tr>
-                  <th scope="col">Select</th>
-                  <th scope="col">Upstream model</th>
-                  <th scope="col">Public model name</th>
+                  <th scope="col">{copy('Select')}</th>
+                  <th scope="col">{copy('Upstream model')}</th>
+                  <th scope="col">{copy('Public model name')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -163,7 +165,7 @@ export function ModelSyncDialog({
                       <input
                         type="checkbox"
                         checked={Boolean(selected[model])}
-                        aria-label={`Select ${model}`}
+                        aria-label={copy('Select {0}', model)}
                         data-testid={`sync-model-${index}`}
                         onChange={(event) => toggle(model, event.target.checked)}
                       />
@@ -172,7 +174,7 @@ export function ModelSyncDialog({
                     <td>
                       <input
                         value={mapping[model] ?? model}
-                        aria-label={`Public name for ${model}`}
+                        aria-label={copy('Public name for {0}', model)}
                         data-testid={`sync-model-name-${index}`}
                         onChange={(event) => setMapping((prev) => ({ ...prev, [model]: event.target.value }))}
                       />
@@ -183,15 +185,15 @@ export function ModelSyncDialog({
             </table>
           </div>
         ) : (
-          <p className="warn" role="status">The probe returned no model IDs. Save the pool and try the probe again.</p>
+          <p className="warn" role="status">{copy('The probe returned no model IDs. Save the pool and try the probe again.')}</p>
         )}
         {error ? <p className="error" role="alert">{error}</p> : null}
         {done ? (
           <div className="ok stack gap-2" role="status" data-testid="model-sync-done">
-            <p>Drafts written. Go to Releases to preview and publish; nothing is live yet.</p>
+            <p>{copy('Drafts written. Go to Releases to preview and publish; nothing is live yet.')}</p>
             {onOpenView ? (
               <button type="button" className="btn" data-testid="model-sync-go-releases" onClick={() => { onClose(); onOpenView('publish') }}>
-                Go to Releases
+                {copy('Go to Releases')}
               </button>
             ) : null}
           </div>
