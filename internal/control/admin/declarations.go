@@ -1056,7 +1056,7 @@ func decodeMountDeclaration(w http.ResponseWriter, r *http.Request, output any) 
 		writeAPIError(w, invalidArgumentError("invalid JSON request body"))
 		return false
 	}
-	if err := configjson.Validate(raw); err != nil {
+	if err := configjson.ValidateFor(raw, output); err != nil {
 		writeAPIError(w, invalidArgumentError(err.Error()))
 		return false
 	}

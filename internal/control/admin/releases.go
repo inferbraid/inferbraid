@@ -277,27 +277,35 @@ func (s *Server) compileSelections(
 		StrictEntryAuth:  s.StrictEntryAuth,
 		HostCapabilities: maps.Clone(s.HostCapabilities),
 	}
-	for _, selection := range selections {
-		namespace := normalizedNamespace(selection.Namespace)
-		if len(grant.Namespaces) != 0 && !grant.Namespaces[namespace] {
-			return planv1.Plan{}, nil, &adminv1.APIError{
-				Code: adminv1.ErrorForbidden, Message: "selected namespace is outside token scope",
-				Status: http.StatusForbidden,
-			}
+	// Authorize the whole batch before reporting historical config errors.
+	// Keep the exact Entry bytes checked by the existing group policy.
+	entries := make(map[int][]byte)
+	for i, selection := range selections {
+		key := selectionKey(selection)
+		if len(grant.Namespaces) != 0 && !grant.Namespaces[key.Namespace] {
+			return planv1.Plan{}, nil, errScope
 		}
 		if selection.Name == "" || selection.Revision == "" {
 			return planv1.Plan{}, nil, invalidArgumentError("selection name and revision are required")
 		}
+		if key.Kind == "Entry" {
+			raw, err := s.readSelection(ctx, key, selection.Revision)
+			if err != nil {
+				return planv1.Plan{}, nil, err
+			}
+			if !grant.visible(key.Kind, raw) {
+				return planv1.Plan{}, nil, errScope
+			}
+			entries[i] = raw
+		}
+	}
+	for i, selection := range selections {
+		namespace := normalizedNamespace(selection.Namespace)
 		switch strings.ToLower(selection.Kind) {
 		case "entry":
 			var value adminv1.Entry
-			if err := s.loadSelection(ctx, store.Key{
-				Namespace: namespace, Kind: "Entry", Name: selection.Name,
-			}, selection.Revision, &value); err != nil {
+			if err := decodeSelection(selectionKey(selection), entries[i], &value); err != nil {
 				return planv1.Plan{}, nil, err
-			}
-			if !grant.allowsEntry(value.Spec.ReleaseGroup) {
-				return planv1.Plan{}, nil, errScope
 			}
 			input.Entries = append(input.Entries, value)
 		case "modelroute", "model_route", "route":
@@ -350,8 +358,16 @@ func (s *Server) loadSelection(
 	revision string,
 	output any,
 ) error {
+	raw, err := s.readSelection(ctx, key, revision)
+	if err != nil {
+		return err
+	}
+	return decodeSelection(key, raw, output)
+}
+
+func (s *Server) readSelection(ctx context.Context, key store.Key, revision string) ([]byte, error) {
 	if s.DeclarationVersions == nil && s.Store == nil {
-		return unavailableError("store is not configured")
+		return nil, unavailableError("store is not configured")
 	}
 	var object store.Object
 	var err error
@@ -362,29 +378,33 @@ func (s *Server) loadSelection(
 	}
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return &adminv1.APIError{
+			return nil, &adminv1.APIError{
 				Code:    adminv1.ErrorDependencyUnsatisfied,
 				Message: fmt.Sprintf("selected %s %q is unavailable", key.Kind, key.Name),
 				Status:  http.StatusUnprocessableEntity,
 			}
 		}
-		return err
+		return nil, err
 	}
 	if object.Revision != revision {
-		return &adminv1.APIError{
+		return nil, &adminv1.APIError{
 			Code:    adminv1.ErrorDependencyUnsatisfied,
 			Message: fmt.Sprintf("selected %s %q revision is unavailable", key.Kind, key.Name),
 			Status:  http.StatusUnprocessableEntity,
 		}
 	}
+	return object.Payload, nil
+}
+
+func decodeSelection(key store.Key, raw []byte, output any) error {
 	// Older immutable revisions may predate validation on PUT.
 	switch key.Kind {
 	case "Entry", "ModelRoute", "BackendPool":
-		if err := configjson.Validate(object.Payload); err != nil {
+		if err := configjson.ValidateFor(raw, output); err != nil {
 			return invalidArgumentError(err.Error())
 		}
 	}
-	if err := json.Unmarshal(object.Payload, output); err != nil {
+	if err := json.Unmarshal(raw, output); err != nil {
 		return fmt.Errorf("decode selected %s %q: %w", key.Kind, key.Name, err)
 	}
 	return nil

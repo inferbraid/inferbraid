@@ -28,7 +28,7 @@ func DecodeJSON(data []byte) (Plan, error) {
 	}
 	// Check the original bytes as duplicate stage/config containers are no
 	// longer visible on the decoded struct.
-	if err := configjson.Validate(data); err != nil {
+	if err := configjson.ValidateFor(data, plan); err != nil {
 		return Plan{}, fmt.Errorf("decode execution plan: %w", err)
 	}
 	return *plan, nil

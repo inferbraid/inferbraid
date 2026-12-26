@@ -21,6 +21,7 @@ func TestDecodeJSONRejectsUnknownPlanFieldsButKeepsPluginConfig(t *testing.T) {
 	}{
 		{"top level field", `{"schemaVersion":"plan/v1","futureMode":true}`, "futureMode"},
 		{"stage field", `{"schemaVersion":"plan/v1","stages":[{"futureMode":true}]}`, "futureMode"},
+		{"stage aliases", `{"stages":[{"config":{},"Config":{}}]}`, "duplicate JSON"},
 		{"trailing payload", valid + `{}`, "trailing"},
 		{"null", `null`, "object"},
 	} {

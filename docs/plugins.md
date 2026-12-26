@@ -60,8 +60,10 @@ extensions or silently use a weaker policy.
 ### JSON configuration compatibility
 
 Entry, ModelRoute and BackendPool writes require unique member names in each
-JSON object, including objects in arrays. Names are case-sensitive after JSON
-escape decoding. The same name in separate objects is valid. Admin returns
+JSON object, including objects in arrays. After JSON escape decoding,
+aliases of the same host struct field (such as `config` and `Config`) count as
+duplicates. Plugin-defined JSON and map keys
+remain case-sensitive. The same name in separate objects is valid. Admin returns
 HTTP 400 before saving an ambiguous draft. Correct the source and submit a
 new revision if an older selection fails this check during preview or release.
 The CLI checks these declarations before decoding the input file.
