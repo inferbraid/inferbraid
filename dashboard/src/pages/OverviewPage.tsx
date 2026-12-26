@@ -163,7 +163,7 @@ export function OverviewPage({
   const convergence = statusKnown ? (
     <ConvergenceCard
       groups={groups.map((group) => ({ name: group.releaseGroup, converged: group.converged, desiredRevision: group.desiredRevision }))}
-      draftCount={inventoryKnown ? resources.length : undefined}
+      resourceCount={inventoryKnown ? resources.length : undefined}
     />
   ) : null
 
@@ -273,7 +273,7 @@ export function OverviewPage({
                   if (event.key === 'Enter') applyNamespace(namespaceDraft)
                 }}
               />
-              <button type="button" className="btn btn-secondary text-xs" data-testid="overview-apply-namespace" onClick={() => applyNamespace(namespaceDraft)}>
+              <button type="button" className="btn btn-secondary shrink-0 text-xs" data-testid="overview-apply-namespace" onClick={() => applyNamespace(namespaceDraft)}>
                 {copy.apply}
               </button>
             </span>
@@ -338,7 +338,7 @@ export function OverviewPage({
               <LatencyCard window={timeWindow} overview={overview} />
               {statusKnown && <ConvergenceCard
                 groups={groups.map((group) => ({ name: group.releaseGroup, converged: group.converged, desiredRevision: group.desiredRevision }))}
-                draftCount={inventoryKnown ? resources.length : undefined}
+                resourceCount={inventoryKnown ? resources.length : undefined}
                 compact
               />}
             </div>
@@ -460,11 +460,11 @@ function LatencyCard({ window, overview }: { window: TelemetryWindow; overview: 
 
 function ConvergenceCard({
   groups,
-  draftCount,
+  resourceCount,
   compact,
 }: {
   groups: { name: string; converged?: boolean; desiredRevision?: string }[]
-  draftCount?: number
+  resourceCount?: number
   compact?: boolean
 }) {
   const copy = observeCopy[useI18n().locale]
@@ -481,14 +481,14 @@ function ConvergenceCard({
             {group.name}: {group.converged == null ? copy.unknown : group.converged ? copy.converged : copy.notConverged}
           </span>
         ))}
-        {draftCount != null && <span className="badge badge-neutral" data-testid="overview-drafts-badge">{draftCount} {copy.draftsUnpublished}</span>}
+        {resourceCount != null && <span className="badge badge-neutral" data-testid="overview-drafts-badge">{resourceCount} {copy.resourceCount}</span>}
       </div>
       <p className="muted mt-2 text-xs">
         {copy.releaseGroupsReportGatewayConvergenceCheck}
       </p>
-      {compact ? null : (
+      {compact || groups.length !== 1 ? null : (
         <p className="muted mt-1 text-xs">
-          {copy.desiredRevision} {groups[0]?.desiredRevision ? <code>{groups[0].desiredRevision}</code> : copy.none}.
+          {copy.desiredRevision} {groups[0].desiredRevision ? <code>{groups[0].desiredRevision}</code> : copy.none}
         </p>
       )}
     </div>

@@ -1,6 +1,7 @@
 import { useI18n } from '../../i18n'
 
 const en = {
+  catalogNote: 'Catalog note (original)',
   search: 'Search by name, category or stage', statusFilter: 'Filter by status', allStates: 'All states',
   technical: 'View Admin API request', summary: 'Version status', presence: 'Catalog', declaration: 'Declaration',
   references: 'References', runtimeCheck: 'Runtime', found: 'Listed', unavailableVersion: 'No unique match',
@@ -45,6 +46,7 @@ const en = {
 }
 
 const zh: typeof en = {
+  catalogNote: '目录备注（原文）',
   search: '搜索名称、类别或阶段', statusFilter: '按状态筛选', allStates: '全部状态',
   technical: '查看 Admin API 请求', summary: '版本状态', presence: '目录', declaration: '版本声明',
   references: '挂载引用', runtimeCheck: '运行状态', found: '目录可见', unavailableVersion: '未唯一匹配',

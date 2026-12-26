@@ -85,6 +85,9 @@ describe('Overview telemetry dashboard', () => {
     expect(within(kpis).getByTestId('kpi-latency')).toHaveTextContent(/sampleSize/)
     expect(within(kpis).getByTestId('overview-convergence')).toHaveTextContent(/1 \/ 1 converged/)
 
+    expect(within(kpis).getByTestId('overview-drafts-badge')).toHaveTextContent('configuration resources')
+    expect(kpis).not.toHaveTextContent(/drafts · unpublished/)
+
     expect(screen.getByTestId('overview-requests-chart').querySelector('svg')).toBeTruthy()
     expect(screen.getByTestId('overview-tokens-chart').querySelector('svg')).toBeTruthy()
     expect(screen.getAllByTestId(/^top-models-row-/)).toHaveLength(3)

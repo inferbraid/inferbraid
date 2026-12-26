@@ -117,7 +117,10 @@ export function PluginCenterPanel({ plugins, registeredCount, canRead = true, ca
                   {t.runtime} <code>{plugin.runtime}</code> · {t.state} <code>{plugin.state ?? t.unknown}</code> · {t.stages} · {pluginStages(plugin).join(', ') || '—'}
                 </p>
                 {plugin.description ? <p className="mt-2 text-sm">{plugin.description}</p> : null}
-                {plugin.note ? <p className="muted mt-2 text-xs">{plugin.note}</p> : null}
+                {plugin.note && <details className="muted mt-2 text-xs">
+                  <summary className="cursor-pointer">{t.catalogNote}</summary>
+                  <p className="mt-1">{plugin.note}</p>
+                </details>}
                 {state !== 'Publishable' ? (
                   <p className="warn mt-2 text-xs" data-testid={`plugin-readonly-${pluginKey(plugin)}`}>
                     {state === 'Host-Managed'
