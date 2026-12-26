@@ -59,7 +59,7 @@ func TestOfflineEngineComparison(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var endpoints []plugin.Candidate
+				endpoints := make([]plugin.Candidate, 0, len(eps))
 				for _, ep := range eps {
 					endpoints = append(endpoints, plugin.Candidate{ID: ep.ID, Generation: ep.Generation, Attrs: map[string]string{common.AttrMetricsURL: ep.ID}})
 				}
