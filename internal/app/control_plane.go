@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -271,12 +272,29 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 		adminHTTP.Handler = recoveryReadOnly(adminHTTP.Handler)
 		controlHTTP.Handler = recoveryReadOnly(controlHTTP.Handler)
 	} else {
-		expiryCtx, stopExpiry := context.WithCancel(ctx)
-		go func() { _ = coordinator.RunExpiryLoop(expiryCtx, time.Second) }()
-		go func() { _ = withdrawalSvc.RunExpiryLoop(expiryCtx, time.Second) }()
+		stopExpiry := startExpiryLoops(ctx, coordinator, withdrawalSvc)
 		defer stopExpiry()
 	}
 	return serveHTTPSWithMetrics(ctx, opt, releaseMetricsHandler(runtime), adminHTTP, controlHTTP)
+}
+
+// Both process modes cancel and join their deadline workers before closing the Store.
+func startExpiryLoops(ctx context.Context, coordinator *release.Coordinator, withdrawals *withdrawal.Service) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	start := func(name string, run func(context.Context, time.Duration) error) {
+		workers.Go(func() {
+			if err := run(ctx, time.Second); !errors.Is(err, ctx.Err()) {
+				slog.ErrorContext(ctx, "expiry loop stopped unexpectedly", "scan", name)
+			}
+		})
+	}
+	start("release", coordinator.RunExpiryLoop)
+	start("withdrawal", withdrawals.RunExpiryLoop)
+	return func() {
+		cancel()
+		workers.Wait()
+	}
 }
 
 func setSplitDefaults(opt *ServeOptions) {
