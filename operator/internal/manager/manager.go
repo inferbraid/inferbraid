@@ -387,6 +387,6 @@ func releaseFacts(generation int64, revision string, release adminv1.Release, vi
 			facts.AppliedMembers++
 		}
 	}
-	facts.EmptyGroupCommit = facts.AdmittedMembers == 0
+	facts.EmptyGroupCommit = len(view.Members) > 0 && facts.AdmittedMembers == 0
 	return facts
 }

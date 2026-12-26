@@ -70,12 +70,17 @@ func inventoryChange(live []adminv1.ResourceSelection, inventory adminclient.Rel
 	}
 	remaining := make(map[key]adminv1.ResourceSelection, len(inventory.Objects))
 	for _, obj := range inventory.Objects {
-		switch obj.Kind {
+		kind := obj.Kind
+		// The public inventory uses the credential registry kind.
+		if kind == "credential" {
+			kind = KindCredential
+		}
+		switch kind {
 		case KindEntry, KindModelRoute, KindBackendPool, KindPluginVersion, KindCredential:
 		default:
 			return change, fmt.Errorf("unsupported inventory kind %q", obj.Kind)
 		}
-		k := key{obj.Kind, obj.Name}
+		k := key{kind, obj.Name}
 		if obj.Namespace == "" || obj.Namespace != live[0].Namespace || obj.Name == "" || obj.Revision == "" || remaining[k].Revision != "" {
 			return change, fmt.Errorf("invalid or duplicate inventory identity")
 		}
@@ -83,7 +88,7 @@ func inventoryChange(live []adminv1.ResourceSelection, inventory adminclient.Rel
 	}
 	for _, obj := range live {
 		k := key{obj.Kind, obj.Name}
-		if stored, ok := remaining[k]; !ok || stored != obj {
+		if stored, ok := remaining[k]; !ok || stored.Namespace != obj.Namespace || stored.Revision != obj.Revision {
 			return change, fmt.Errorf("inventory does not match accepted %s %s", obj.Kind, obj.Name)
 		}
 		delete(remaining, k)

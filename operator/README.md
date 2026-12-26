@@ -86,10 +86,12 @@ temporary SQLite database, fake Kubernetes watches and a mock inference server.
 INFERBRAID_TEST_CORE_BINARY=/path/to/compatible/inferbraid go test ./cmd/operator -run '^TestOfflineCore$' -count=1
 ```
 
-The merged-mode test drops the first successful release response, checks
-recovery without a duplicate POST, rotates a Secret, removes an unused plugin
-and restarts the controller. Older servers without the inventory API block
-publication. Split-mode verification is a separate gate.
+Both merged and split mTLS tests drop the initial and removal responses,
+check recovery without duplicate POSTs, rotate a Secret, remove an unused
+plugin and restart Core and the controller. A scoped group view with no
+visible members cannot prove admission. In that case `Programmed` stays
+false and the test verifies serving independently through the gateway.
+Older servers without the inventory API block publication.
 
 To exercise the real API server and local Core together, point
 `INFERBRAID_TEST_KUBECONFIG` to a fresh loopback envtest instance and

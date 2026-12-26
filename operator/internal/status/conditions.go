@@ -117,7 +117,7 @@ func Evaluate(facts Facts) Evaluation {
 		programmedMessage = "release committed with an empty admitted member set"
 	case facts.AdmittedMembers == 0:
 		programmedReason = ReasonReleasePending
-		programmedMessage = "target release group has no admitted traffic members"
+		programmedMessage = "waiting for evidence of admitted traffic members"
 	case facts.AppliedMembers < facts.AdmittedMembers:
 		programmedReason = ReasonPartialApply
 		programmedMessage = "not all admitted members have applied this declaration generation"

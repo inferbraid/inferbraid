@@ -84,7 +84,7 @@ func (f *suiteAdmin) GetCredential(context.Context, string, string) (adminv1.Cre
 func (f *suiteAdmin) DeleteCredential(context.Context, string, string, string) error { return nil }
 
 func (f *suiteAdmin) GetReleaseInventory(context.Context, string) (adminclient.ReleaseInventory, error) {
-	return adminclient.ReleaseInventory{WriterGeneration: []byte("1"), Objects: []adminv1.ResourceSelection{{Namespace: "demo", Kind: "Entry", Name: "edge", Revision: "rev-1"}}}, nil
+	return adminclient.ReleaseInventory{WriterGeneration: 1, Objects: []adminv1.ResourceSelection{{Namespace: "demo", Kind: "Entry", Name: "edge", Revision: "rev-1"}}}, nil
 }
 func (f *suiteAdmin) GetReleaseByRequest(ctx context.Context, group, id string) (adminv1.Release, error) {
 	return f.GetRelease(ctx, "rel-"+id)

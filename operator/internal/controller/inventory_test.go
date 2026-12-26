@@ -56,7 +56,7 @@ func TestInventoryFencesAndRecovery(t *testing.T) {
 	}
 	fence := func() error { return nil }
 	fresh := func() *inventoryAdmin {
-		return &inventoryAdmin{inventory: adminclient.ReleaseInventory{WriterGeneration: []byte("3"), BaseRevision: "previous", Objects: []adminv1.ResourceSelection{removed, live}}}
+		return &inventoryAdmin{inventory: adminclient.ReleaseInventory{WriterGeneration: 3, BaseRevision: "previous", Objects: []adminv1.ResourceSelection{removed, live}}}
 	}
 	denied := &adminv1.APIError{Status: 403, Code: adminv1.ErrorForbidden}
 	for _, tc := range []struct {

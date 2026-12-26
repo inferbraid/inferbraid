@@ -592,8 +592,7 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 			reply(409, adminv1.APIError{Code: adminv1.ErrorConflict})
 			return
 		}
-		var epoch int
-		if json.Unmarshal(request.Inventory.WriterGeneration, &epoch) != nil || epoch != a.generation || request.Inventory.Removed == nil || len(request.Selections) == 0 {
+		if request.Inventory.WriterGeneration != uint64(a.generation) || request.Inventory.Removed == nil || len(request.Selections) == 0 {
 			reply(403, adminv1.APIError{Code: adminv1.ErrorForbidden})
 			return
 		}
@@ -723,7 +722,7 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 		}
 		a.calls[r.URL.Path]++
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/admin/v1/namespaces/team/"), "/")
-		kind := map[string]string{"entries": "Entry", "pools": "BackendPool", "credentials": "Credential", "plugins": "PluginVersion"}[parts[0]]
+		kind := map[string]string{"entries": "Entry", "pools": "BackendPool", "credentials": "credential", "plugins": "PluginVersion"}[parts[0]]
 		name := parts[1]
 		if kind == "Entry" && len(parts) > 2 {
 			kind = "ModelRoute"

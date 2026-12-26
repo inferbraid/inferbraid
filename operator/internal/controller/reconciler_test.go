@@ -151,7 +151,7 @@ func (f *fakeAdmin) GetCredential(_ context.Context, namespace, name string) (ad
 func (f *fakeAdmin) DeleteCredential(context.Context, string, string, string) error { return nil }
 
 func (f *fakeAdmin) GetReleaseInventory(context.Context, string) (adminclient.ReleaseInventory, error) {
-	return adminclient.ReleaseInventory{WriterGeneration: []byte("1"), Objects: []adminv1.ResourceSelection{{Namespace: "ns", Kind: "Entry", Name: "chat", Revision: "rev-entry-1"}}}, nil
+	return adminclient.ReleaseInventory{WriterGeneration: 1, Objects: []adminv1.ResourceSelection{{Namespace: "ns", Kind: "Entry", Name: "chat", Revision: "rev-entry-1"}}}, nil
 }
 func (f *fakeAdmin) GetReleaseByRequest(ctx context.Context, group, id string) (adminv1.Release, error) {
 	return f.GetRelease(ctx, "rel-"+id)

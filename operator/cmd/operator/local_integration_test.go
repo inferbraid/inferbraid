@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+
 	"errors"
 	"io"
 	"net"
@@ -85,7 +86,7 @@ func TestControllerWithLocalAPIServerAndCore(t *testing.T) {
 	if _, err := operatorKube.Resource(secretResource).Namespace(namespace).List(ctx, metav1.ListOptions{}); !apierrors.IsForbidden(err) {
 		t.Fatalf("Operator must not be able to list Secrets: %v", err)
 	}
-	exerciseCore(t, binary, namespace, kube, operatorKube, false)
+	exerciseCore(t, binary, namespace, kube, operatorKube, false, false)
 }
 
 // TestOfflineCore uses a fake watch API and a real local production-mode Core.
@@ -94,27 +95,50 @@ func TestOfflineCore(t *testing.T) {
 	if binary == "" {
 		t.Skip("requires a locally built Core binary")
 	}
-	kube := testKubeWithPods(t)
-	exerciseCore(t, binary, adminv1.DefaultNamespace, kube, kube, true)
+	for _, mode := range []string{"merged", "split"} {
+		t.Run(mode, func(t *testing.T) {
+			kube := testKubeWithPods(t)
+			exerciseCore(t, binary, adminv1.DefaultNamespace, kube, kube, true, mode == "split")
+		})
+	}
 }
 
-// Drop a successful response only after Core has handled the request.
-type loseFirstRelease struct {
+// Drop the initial and removal acknowledgments after Core has handled each POST.
+type releaseFaults struct {
+	base  http.RoundTripper
 	posts atomic.Int32
-	lost  atomic.Bool
+	lost  atomic.Int32
+	last  atomic.Pointer[adminclient.InventoryReleaseRequest]
 }
 
-func (l *loseFirstRelease) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := http.DefaultTransport.RoundTrip(req)
-	if req.Method == http.MethodPost && req.URL.Path == "/admin/v1/releases" && l.posts.Add(1) == 1 && err == nil && resp.StatusCode/100 == 2 {
-		_ = resp.Body.Close()
-		l.lost.Store(true)
-		return nil, io.ErrUnexpectedEOF
+func (l *releaseFaults) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := l.base.RoundTrip(req)
+	if req.Method == http.MethodPost && req.URL.Path == "/admin/v1/releases" {
+		n := l.posts.Add(1)
+		if err == nil && resp.StatusCode/100 == 2 {
+			body, readErr := req.GetBody()
+			if readErr != nil {
+				_ = resp.Body.Close()
+				return nil, readErr
+			}
+			defer body.Close()
+			var request adminclient.InventoryReleaseRequest
+			if readErr := json.NewDecoder(body).Decode(&request); readErr != nil {
+				_ = resp.Body.Close()
+				return nil, readErr
+			}
+			l.last.Store(&request)
+			if n == 1 || n == 3 {
+				_ = resp.Body.Close()
+				l.lost.Add(1)
+				return nil, io.ErrUnexpectedEOF
+			}
+		}
 	}
 	return resp, err
 }
 
-func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dynamic.Interface, simulated bool) {
+func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dynamic.Interface, simulated, split bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -203,31 +227,56 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 	if err := os.WriteFile(adminTokenPath, []byte("fixture-local-admin-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// #nosec G702 -- The integration test explicitly opts in to a locally built Core executable.
-	core := exec.CommandContext(ctx, binary, "serve", "--mode=merged", "--production",
-		"--admin-listen="+adminAddr, "--listen="+dataAddr,
-		"--store=sqlite://"+filepath.Join(dir, "local.db"), "--release-group="+namespace,
-		"--admin-token-file="+adminTokenPath, "--operator-token-file="+tokenPath, "--allow-loopback")
-	core.Stderr = os.Stderr
-	if err := core.Start(); err != nil {
-		t.Fatal(err)
+	endpoint := "http://" + adminAddr
+	client := &http.Client{Transport: http.DefaultTransport}
+	args := []string{"serve", "--production", "--admin-listen=" + adminAddr,
+		"--store=sqlite://" + filepath.Join(dir, "local.db"), "--release-group=" + namespace,
+		"--admin-token-file=" + adminTokenPath, "--operator-token-file=" + tokenPath, "--allow-loopback"}
+	var dpArgs []string
+	if split {
+		endpoint = "https://" + adminAddr
+		controlAddr := reserveLoopback(t)
+		cpTLS, dpTLS, mtls := splitIdentities(t, dir, namespace)
+		client = mtls
+		args = append(args, "--mode=cp", "--service-id=cp-1", "--control-listen="+controlAddr)
+		args = append(args, cpTLS...)
+		dpArgs = append([]string{"serve", "--production", "--mode=dp", "--service-id=dp-1", "--control-url=https://" + controlAddr, "--release-group=" + namespace, "--listen=" + dataAddr, "--allow-loopback", "--store=sqlite://" + filepath.Join(dir, "dp-unused.db")}, dpTLS...)
+	} else {
+		args = append(args, "--mode=merged", "--listen="+dataAddr)
 	}
-	defer func() { cancel(); _ = core.Wait() }()
+	launch := func(argv []string) func() {
+		procCtx, terminate := context.WithCancel(ctx)
+		// #nosec G702 -- Opt-in test-owned binary and loopback flags.
+		proc := exec.CommandContext(procCtx, binary, argv...)
+		proc.Stderr = os.Stderr
+		if err := proc.Start(); err != nil {
+			terminate()
+			t.Fatal(err)
+		}
+		return func() { terminate(); _ = proc.Wait() }
+	}
+	stopCore := launch(args)
+	defer func() { stopCore() }()
+	if split {
+		stopDP := launch(dpArgs)
+		defer stopDP()
+	}
 	token, err := readToken(tokenPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &http.Client{Timeout: time.Second}
-	fault := &loseFirstRelease{}
+	client.Timeout = 2 * time.Second
+	fault := &releaseFaults{base: client.Transport}
 	if simulated {
 		client.Transport = fault
 	}
 	admin, err := adminclient.New(adminclient.Config{
-		Endpoint: "http://" + adminAddr, BearerToken: token, HTTPClient: client,
+		Endpoint: endpoint, BearerToken: token, HTTPClient: client,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	waitFor(t, func() bool { _, err := admin.GetReleaseGroup(ctx, namespace); return err == nil })
 	control := newController(config{watchNamespace: namespace, releaseGroup: namespace}, operatorKube, admin, 100*time.Millisecond)
 	done := make(chan struct{})
 	runCtx, stop := context.WithCancel(ctx)
@@ -235,37 +284,22 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 	go func() { defer close(done); control.Run(runCtx) }()
 	defer func() { cancel(); <-done }()
 	entry := kube.Resource(v1alpha1.GroupVersion.WithResource("entries")).Namespace(namespace)
-	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
-		value, _ := entry.Get(ctx, "chat", metav1.GetOptions{})
-		return control.Ready() && conditionMatches(t, value, "Programmed", metav1.ConditionTrue, 1), nil
-	}); err != nil {
-		value, getErr := entry.Get(ctx, "chat", metav1.GetOptions{})
-		view, viewErr := admin.GetReleaseGroup(ctx, namespace)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+adminAddr+"/admin/v1/release-groups/"+namespace+"/status", nil)
-		if err == nil {
-			req.Header.Set("Authorization", "Bearer "+token)
-			groupResponse, err := http.DefaultClient.Do(req)
-			if err == nil {
-				defer groupResponse.Body.Close()
-				var snapshot struct {
-					Commits []struct {
-						ID string `json:"releaseId"`
-					} `json:"commitRecords"`
-				}
-				if json.NewDecoder(groupResponse.Body).Decode(&snapshot) == nil && len(snapshot.Commits) > 0 {
-					release, err := admin.GetRelease(ctx, snapshot.Commits[len(snapshot.Commits)-1].ID)
-					t.Logf("current release: %+v (%v)", release, err)
-				}
-			}
+	waitFor(t, func() bool {
+		value, err := entry.Get(ctx, "chat", metav1.GetOptions{})
+		if err != nil || !control.Ready() || !conditionMatches(t, value, "Accepted", metav1.ConditionTrue, 1) {
+			return false
 		}
-		var entryStatus any
-		if value != nil {
-			entryStatus = value.Object["status"]
+		view, err := admin.GetReleaseGroup(ctx, namespace)
+		if err != nil || view.CommittedRevision == "" {
+			return false
 		}
-		t.Fatalf("entry not programmed: ready=%v status=%v (%v) release group=%+v (%v)",
-			control.Ready(), entryStatus, getErr, view, viewErr)
-	}
-	if simulated && (!fault.lost.Load() || fault.posts.Load() != 1) {
+		if len(view.Members) == 0 {
+			// Scoped status may omit all members. Commit alone cannot prove admission.
+			return conditionMatches(t, value, "Programmed", metav1.ConditionFalse, 1)
+		}
+		return conditionMatches(t, value, "Programmed", metav1.ConditionTrue, 1)
+	})
+	if simulated && (fault.lost.Load() != 1 || fault.posts.Load() != 1) {
 		t.Fatalf("expected recovery from one lost POST response, posts=%d", fault.posts.Load())
 	}
 	callGateway := func(ctx context.Context, callerToken string, wantStatus int) string {
@@ -290,6 +324,21 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 		}
 		return response.Header.Get("X-Local-Credential")
 	}
+	waitReady := func() {
+		waitFor(t, func() bool {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+dataAddr+"/readyz", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return false
+			}
+			defer response.Body.Close()
+			return response.StatusCode == http.StatusOK
+		})
+	}
+	waitReady()
 	callGateway(ctx, "", http.StatusUnauthorized)
 	if got := upstreamCalls.Load(); got != 0 {
 		t.Fatalf("unauthenticated public request reached upstream: %d calls", got)
@@ -317,6 +366,10 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 		view, err := admin.GetReleaseGroup(ctx, namespace)
 		if err != nil || view.CommittedRevision == "" || view.CommittedRevision == first.CommittedRevision {
 			return false, err
+		}
+		if len(view.Members) == 0 {
+			waitReady()
+			return callGateway(ctx, callerToken, http.StatusOK) == "new", nil
 		}
 		for _, member := range view.Members {
 			if member.State == "Ready" && member.AdmissionRevision == view.CommittedRevision &&
@@ -346,16 +399,52 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 	stop()
 	<-done
 	if simulated {
+		removal := fault.last.Load()
+		if fault.posts.Load() != 3 || fault.lost.Load() != 2 || removal == nil || len(removal.Selections) != 4 || len(removal.Inventory.Removed) != 1 || removal.Inventory.Removed[0].Name != "unused@v1" {
+			t.Fatalf("expected one explicit removal without duplicate POST, got %d POSTs and %+v", fault.posts.Load(), removal)
+		}
+		original, err := admin.GetReleaseByRequest(ctx, namespace, removal.RequestID)
+		if err != nil || original.ID == "" {
+			t.Fatalf("missing removal receipt: %v", err)
+		}
+		// Reopen the same test-owned database with no process-local state.
+		stopCore()
+		stopCore = launch(args)
+		waitFor(t, func() bool {
+			found, err := admin.GetReleaseByRequest(ctx, namespace, removal.RequestID)
+			if err != nil || found.ID != original.ID || found.CandidateRevision != original.CandidateRevision {
+				return false
+			}
+			inventory, err := admin.GetReleaseInventory(ctx, namespace)
+			return err == nil && inventory.BaseRevision == original.CandidateRevision && len(inventory.Objects) == 5
+		})
+		waitReady()
 		restarted := newController(config{watchNamespace: namespace, releaseGroup: namespace}, operatorKube, admin, 100*time.Millisecond)
 		restartCtx, halt := context.WithCancel(ctx)
 		stopped := make(chan struct{})
 		go func() { defer close(stopped); restarted.Run(restartCtx) }()
 		defer func() { halt(); <-stopped }()
-		waitFor(t, restarted.Ready)
+		waitFor(t, func() bool {
+			if !restarted.Ready() {
+				return false
+			}
+			latest := fault.last.Load()
+			view, err := admin.GetReleaseGroup(ctx, namespace)
+			if err != nil || view.CommittedRevision == original.CandidateRevision || latest == nil || latest.RequestID == removal.RequestID {
+				return false
+			}
+			receipt, err := admin.GetReleaseByRequest(ctx, namespace, latest.RequestID)
+			return err == nil && receipt.CandidateRevision == view.CommittedRevision && receipt.PlanDigest == view.CommittedDigest
+		})
+		latest := fault.last.Load()
+		if fault.posts.Load() != 4 || len(latest.Selections) != 4 || len(latest.Inventory.Removed) != 1 || latest.Inventory.Removed[0] != removal.Inventory.Removed[0] {
+			t.Fatal("restarted Operator did not preserve the explicit removal")
+		}
 		checkRejectedChanges(t, ctx, admin, entry, namespace)
 		halt()
 		<-stopped
 	}
+	waitReady()
 	before := upstreamCalls.Load()
 	if callGateway(ctx, callerToken, http.StatusOK) != "new" || upstreamCalls.Load() != before+1 {
 		t.Fatal("stopping reconciliation disrupted the committed plan")
