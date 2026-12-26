@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import App from './App'
@@ -81,8 +81,9 @@ function setup(readStatus: () => unknown, publishStatuses: number[] = [], snapsh
       requests.push(request)
       if (url.pathname.endsWith('/preview')) {
         return Response.json({
-          plan: { revision: 'candidate' }, issues: null,
-          diff: { baseRevision: request.baseRevision, candidateRevision: 'candidate', selected: request.selections },
+          previewRef: 'ref-1', issues: null,
+          diff: { baseRevision: request.baseRevision, candidateRevision: 'candidate', selected: request.selections.map(item =>
+            item.kind === 'entry' ? { ...item, kind: 'Entry' } : item) },
         })
       }
       const status = publishStatuses.shift() ?? 202
@@ -170,54 +171,26 @@ describe('Dashboard release requests against Admin response shapes', () => {
       releaseGroup: 'blue', baseRevision: '', selections: expect.arrayContaining(selections),
     })
     expect(requests[0].selections).toHaveLength(selections.length)
-    expect(requests[1]).toEqual({ ...requests[0], requestId: expect.any(String) })
+    expect(requests[1]).toEqual({ ...requests[0], previewRef: 'ref-1' })
     expect(requests[1].requestId).not.toBe('req-dashboard-1')
   })
 
-  it('loads the selected group base and preserves an explicitly supplied base and request ID', async () => {
-    let desiredRevision = green.desiredRevision
-    const requests = setup(() => ({
-      releaseGroups: [blue, { ...green, desiredRevision }],
-    }))
+  it('locks the generated request ID and base through a lost response without replaying', async () => {
+    const requests = setup(() => ({ releaseGroups: [green] }), [503])
     const user = await openPublish()
-    await user.selectOptions(screen.getByLabelText('Release group'), 'green')
     await showAdvanced(user)
     expect(screen.getByLabelText('Base revision')).toHaveValue('actual-green-base')
-    fireEvent.change(screen.getByLabelText('Base revision'), { target: { value: 'explicit-base' } })
-    fireEvent.change(screen.getByLabelText('Request ID'), { target: { value: 'explicit-id' } })
-    desiredRevision = 'new-base'
+    expect(screen.getByLabelText('Base revision')).toHaveAttribute('readonly')
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     await screen.findByRole('heading', { name: 'Preview diff' })
-    await user.click(screen.getByTestId('publish-button'))
-    await screen.findByTestId('publish-message')
-    expect(requests).toEqual([
-      expect.objectContaining({ releaseGroup: 'green', baseRevision: 'explicit-base' }),
-      expect.objectContaining({ releaseGroup: 'green', baseRevision: 'explicit-base', requestId: 'explicit-id' }),
-    ])
-    expect(requests[0].selections).toEqual(requests[1].selections)
-    expect(screen.getByLabelText('Request ID')).toHaveValue('explicit-id')
-    expect(screen.getByLabelText('Base revision')).toHaveValue('explicit-base')
-    await user.click(screen.getByRole('button', { name: 'Use current revision' }))
-    expect(screen.getByLabelText('Base revision')).toHaveValue('new-base')
+    expect(screen.getByLabelText('Request ID')).toHaveValue(requests[0].requestId)
+    await user.dblClick(screen.getByTestId('publish-button'))
+    expect(await screen.findByTestId('publish-message')).toHaveTextContent('pending confirmation')
+    await user.click(screen.getByText('Check original request'))
+    expect(screen.getByLabelText('Request ID')).toHaveValue(requests[0].requestId)
     expect(screen.getByTestId('publish-button')).toBeDisabled()
-  })
-
-  it('reuses the generated request ID and base on retry before generating a new ID', async () => {
-    const requests = setup(() => ({ releaseGroups: [green] }), [503, 202])
-    const user = await openPublish()
-    await showAdvanced(user)
-    const id = (screen.getByLabelText('Request ID') as HTMLInputElement).value
-    await user.click(screen.getByRole('button', { name: 'Preview' }))
-    await screen.findByRole('heading', { name: 'Preview diff' })
-    await user.click(screen.getByTestId('publish-button'))
-    expect(await screen.findByTestId('publish-message')).toHaveTextContent('Please retry')
-    expect(screen.getByLabelText('Request ID')).toHaveValue(id)
-    await user.click(screen.getByTestId('publish-button'))
-    expect(await screen.findByTestId('publish-message')).toHaveTextContent(/publish accepted/i)
-    // preview + failed publish + retry publish
-    expect(requests[1]).toEqual(requests[2])
-    expect(requests[1].requestId).toBe(id)
-    expect(screen.getByLabelText('Request ID')).not.toHaveValue(id)
+    expect(requests).toHaveLength(2)
+    expect(requests[1]).toEqual({ ...requests[0], previewRef: 'ref-1' })
   })
 
   it('keeps the legacy split status group and committed revision usable', async () => {

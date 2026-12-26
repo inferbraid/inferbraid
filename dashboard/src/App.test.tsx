@@ -152,17 +152,29 @@ describe('Dashboard Admin flows', () => {
     expect(host).toHaveValue('kept.example.com')
   })
 
-  it('shows publish not-converged messaging', async () => {
+  it('keeps GitOps-managed drafts read-only without exposing source details', async () => {
     const user = userEvent.setup()
     render(<App useFixture />)
     await signIn(user)
     await user.click(screen.getByTestId('tab-publish'))
+    expect(await screen.findByTestId('publish-message')).toHaveTextContent('GitOps managed')
+    expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled()
+    expect(screen.getByTestId('publish-button')).toBeDisabled()
+    expect(document.body).not.toHaveTextContent('uid-abc')
+  })
+
+  it('reports pending convergence without exposing individual members', async () => {
+    const user = userEvent.setup()
+    const fixture = createDefaultFixtureState()
+    fixture.pools['default/gpu-pool'].meta.source = { kind: 'api' }
+    render(<App useFixture fixtureState={fixture} />)
+    await signIn(user)
+    await user.click(screen.getByTestId('tab-publish'))
     await user.click(screen.getByRole('button', { name: 'Preview' }))
-    await screen.findByTestId('publish-message')
     await user.click(screen.getByTestId('publish-button'))
-    expect(await screen.findByTestId('publish-message')).toHaveTextContent(/not converged/i)
-    expect(screen.getByTestId('convergence-banner')).toHaveTextContent(/not converged/i)
-    expect(screen.getByTestId('member-summary')).toHaveTextContent(/prepared/)
+    expect(await screen.findByTestId('publish-message')).toHaveTextContent(/convergence not confirmed/i)
+    expect(screen.queryByTestId('member-summary')).not.toBeInTheDocument()
+    expect(screen.getByTestId('publish-panel')).not.toHaveTextContent('sg-1')
   })
 
   it('writes credentials without echoing material and without storage persistence', async () => {

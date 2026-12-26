@@ -257,6 +257,11 @@ export class AdminClient {
     return this.request<Release>('POST', '/admin/v1/releases', { body: req, acceptStatuses: [202, 200] })
   }
 
+  async getReleaseRequest(releaseGroup: string, requestId: string): Promise<Release> {
+    const query = new URLSearchParams({ releaseGroup, requestId })
+    return this.request<Release>('GET', `/admin/v1/release-requests?${query}`)
+  }
+
   async getRelease(id: string): Promise<Release> {
     return this.request<Release>('GET', `/admin/v1/releases/${enc(id)}`)
   }
@@ -419,6 +424,7 @@ export class AdminClient {
       method,
       headers,
       body,
+      ...(path.startsWith('/admin/v1/release') ? { signal: AbortSignal.timeout(15000), cache: 'no-store' as const } : {}),
       credentials: 'same-origin',
     })
     const accepted = opts.acceptStatuses ?? (opts.expectEmpty ? [204, 200] : [200])
