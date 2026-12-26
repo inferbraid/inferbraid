@@ -99,10 +99,7 @@ func (refs references) add(obj store.Object, key store.Key, g TokenGrant, group 
 			}
 		}
 		item.Path = path
-		identity := path
-		if i := strings.IndexByte(path, '['); i >= 0 {
-			identity = path[:i]
-		}
+		identity, _, _ := strings.Cut(path, "[")
 		prefix := fmt.Sprintf("%q/%q/%q/%q", item.Kind, item.Name, identity, m.MountID)
 		id := fmt.Sprintf("%s/%d", prefix, occurrences[prefix])
 		occurrences[prefix]++

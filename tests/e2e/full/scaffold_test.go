@@ -79,7 +79,7 @@ func TestScaffoldScoreRelease(t *testing.T) {
 		pluginv1.RegisterL2Server(server, picker)
 	})
 	catalogFile := filepath.Join(dir, "plugins.json")
-	raw, err := json.Marshal([]map[string]any{{
+	raw, err := developmentCatalog([]map[string]any{{
 		"name": "demo-score", "version": "v1", "implementationId": "example/demo-score/1",
 		"category": "l2", "stages": []string{"Score"}, "socket": scoreSocket,
 	}, {
@@ -94,6 +94,7 @@ func TestScaffoldScoreRelease(t *testing.T) {
 	}
 
 	process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) {
+		opt.DevelopmentPlugins = true
 		opt.PluginCatalogFile = catalogFile
 	})
 	t.Cleanup(func() { process.stop(t) })

@@ -20,7 +20,7 @@ func TestA3ScopedEvidence(t *testing.T) {
 	for _, mode := range []string{"merged", "cp"} {
 		t.Run(mode, func(t *testing.T) {
 			opt := ServeOptions{Mode: mode, AdminToken: "root", AdminGrantsFile: t.TempDir() + "/grants.json"}
-			if err := os.WriteFile(opt.AdminGrantsFile, []byte(`[{"token":"reader","subject":"fixture","permissions":["telemetry.logs.read"],"namespaces":["a"],"releaseGroups":["group-a"]}]`), 0600); err != nil {
+			if err := os.WriteFile(opt.AdminGrantsFile, []byte(`[{"token":"reader","subject":"fixture","permissions":["telemetry.logs.read"],"namespaces":["a"],"releaseGroups":["group-a"]}]`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			s := admin.New(nil, nil)

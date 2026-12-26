@@ -199,7 +199,7 @@ func runScorerMigration(t *testing.T, upgrade func(*app.ServeOptions)) {
 		pluginv1.RegisterL1Server(server, poolPolicy)
 	})
 	catalogFile := filepath.Join(dir, "plugins.json")
-	raw, err := json.Marshal([]map[string]any{{
+	raw, err := developmentCatalog([]map[string]any{{
 		"name": "demo-score", "version": "v1", "implementationId": "example/scorer/1",
 		"category": "l2", "stages": []string{"Filter", "Score"}, "socket": socket,
 	}, {

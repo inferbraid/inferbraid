@@ -26,12 +26,13 @@ import (
 // ProtobufFactory hosts the public plugin.v1 protocol over an operator-provided
 // Unix socket. The legacy fixture carrier continues to use its JSON codec.
 type ProtobufFactory struct {
-	installation *Installation
-	configGate   chan struct{}
-	boundConfig  string
-	manifest     plugin.Manifest
-	endpoint     Endpoint
-	limits       Limits
+	installation      *Installation
+	developmentScopes []registry.MountScope
+	configGate        chan struct{}
+	boundConfig       string
+	manifest          plugin.Manifest
+	endpoint          Endpoint
+	limits            Limits
 }
 
 func NewProtobufFactory(manifest plugin.Manifest, socket string, peerUID uint32) (*ProtobufFactory, error) {
@@ -80,9 +81,9 @@ func (f *ProtobufFactory) CreateForMount(ctx context.Context, config []byte, sco
 		if err := protected(f.endpoint.Address, true); err != nil {
 			return nil, err
 		}
-		if !f.ApprovesConfig(scope, config) {
-			return nil, fmt.Errorf("unapproved plugin configuration")
-		}
+	}
+	if !f.ApprovesConfig(scope, config) {
+		return nil, fmt.Errorf("unapproved plugin configuration")
 	}
 	single := f.manifest.Category == plugin.CategoryObserver || slices.Contains(f.manifest.Stages, plugin.StageRequestAdmit)
 	if single {

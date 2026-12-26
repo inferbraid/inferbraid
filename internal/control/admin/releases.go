@@ -351,13 +351,13 @@ func (s *Server) compileSelections(
 		switch strings.ToLower(selection.Kind) {
 		case "entry":
 			var value adminv1.Entry
-			if err := decodeSelection(selectionKey(selection), entries[i], &value); err != nil {
+			if err := s.decodeSelection(releaseGroup, selectionKey(selection), entries[i], &value); err != nil {
 				return planv1.Plan{}, nil, err
 			}
 			input.Entries = append(input.Entries, value)
 		case "modelroute", "model_route", "route":
 			var value adminv1.ModelRoute
-			if err := s.loadSelection(ctx, store.Key{
+			if err := s.loadSelection(ctx, releaseGroup, store.Key{
 				Namespace: namespace, Kind: "ModelRoute", Name: selection.Name,
 			}, selection.Revision, &value); err != nil {
 				return planv1.Plan{}, nil, err
@@ -365,7 +365,7 @@ func (s *Server) compileSelections(
 			input.Routes = append(input.Routes, value)
 		case "backendpool", "backend_pool", "pool":
 			var value adminv1.BackendPool
-			if err := s.loadSelection(ctx, store.Key{
+			if err := s.loadSelection(ctx, releaseGroup, store.Key{
 				Namespace: namespace, Kind: "BackendPool", Name: selection.Name,
 			}, selection.Revision, &value); err != nil {
 				return planv1.Plan{}, nil, err
@@ -373,7 +373,7 @@ func (s *Server) compileSelections(
 			input.Pools = append(input.Pools, value)
 		case "pluginversion", "plugin_version", "plugin":
 			var value adminv1.PluginVersion
-			if err := s.loadSelection(ctx, store.Key{
+			if err := s.loadSelection(ctx, releaseGroup, store.Key{
 				Namespace: namespace, Kind: "PluginVersion", Name: selection.Name,
 			}, selection.Revision, &value); err != nil {
 				return planv1.Plan{}, nil, err
@@ -400,7 +400,7 @@ func (s *Server) compileSelections(
 }
 
 func (s *Server) loadSelection(
-	ctx context.Context,
+	ctx context.Context, group string,
 	key store.Key,
 	revision string,
 	output any,
@@ -409,7 +409,7 @@ func (s *Server) loadSelection(
 	if err != nil {
 		return err
 	}
-	return decodeSelection(key, raw, output)
+	return s.decodeSelection(group, key, raw, output)
 }
 
 func (s *Server) readSelection(ctx context.Context, key store.Key, revision string) ([]byte, error) {
@@ -443,7 +443,7 @@ func (s *Server) readSelection(ctx context.Context, key store.Key, revision stri
 	return object.Payload, nil
 }
 
-func decodeSelection(key store.Key, raw []byte, output any) error {
+func (s *Server) decodeSelection(group string, key store.Key, raw []byte, output any) error {
 	// Older immutable revisions may predate validation on PUT.
 	switch key.Kind {
 	case "Entry", "ModelRoute", "BackendPool":
@@ -451,7 +451,7 @@ func decodeSelection(key store.Key, raw []byte, output any) error {
 			return invalidArgumentError(err.Error())
 		}
 	}
-	if safeDeclaration(key.Kind, raw) != nil {
+	if s.safeDeclaration(key, group, raw) != nil {
 		return invalidArgumentError(errConfig.Error())
 	}
 	if err := json.Unmarshal(raw, output); err != nil {

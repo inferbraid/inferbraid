@@ -306,6 +306,11 @@ func normalizeEntryAuthConfig(mount *adminv1.PluginMount, current entryAuthConfi
 	if mount == nil {
 		return nil, nil
 	}
+	// Preserve an absent config on a config-free forward-auth declaration.
+	// Preview still rejects this unwired capability.
+	if mount.Active == "forward-auth@builtin" && len(mount.Config) == 0 {
+		return mount, nil
+	}
 	incoming := parseEntryAuthConfig(mount.Config)
 	out := incoming.schemaAuthConfig(mount.Active)
 	switch mount.Active {
@@ -564,6 +569,9 @@ func sanitizedPrimaryAuth(mount *adminv1.PluginMount) *adminv1.PluginMount {
 }
 
 func mountWithConfig(mount *adminv1.PluginMount, config map[string]json.RawMessage) *adminv1.PluginMount {
+	if len(mount.Config) == 0 && len(config) == 0 {
+		return mount
+	}
 	encoded, err := json.Marshal(config)
 	if err != nil {
 		updated := *mount
@@ -948,7 +956,7 @@ func (s *Server) saveDeclaration(
 		if err != nil {
 			return err
 		}
-		if safeDeclaration(key.Kind, data) != nil {
+		if s.safeDeclaration(key, s.localGroup(), data) != nil {
 			return errConfig
 		}
 		expected := ""
@@ -976,7 +984,7 @@ func (s *Server) readDeclaration(w http.ResponseWriter, r *http.Request, key sto
 		denied(w)
 		return false
 	}
-	if safeDeclaration(key.Kind, object.Payload) != nil {
+	if s.safeDeclaration(key, s.localGroup(), object.Payload) != nil {
 		denied(w)
 		return false
 	}

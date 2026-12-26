@@ -14,14 +14,16 @@ import (
 )
 
 type externalPluginConfig struct {
-	Name             string          `json:"name"`
-	Version          string          `json:"version"`
-	ImplementationID string          `json:"implementationId"`
-	Category         plugin.Category `json:"category"`
-	Stages           []string        `json:"stages"`
-	ConfigSchema     json.RawMessage `json:"configSchema"`
-	Socket           string          `json:"socket"`
-	PeerUID          uint32          `json:"peerUid"`
+	Name             string                `json:"name"`
+	Version          string                `json:"version"`
+	ImplementationID string                `json:"implementationId"`
+	Category         plugin.Category       `json:"category"`
+	Stages           []string              `json:"stages"`
+	SensitivePolicy  string                `json:"sensitivePolicy,omitempty"`
+	ConfigScopes     []registry.MountScope `json:"configScopes,omitempty"`
+	ConfigSchema     json.RawMessage       `json:"configSchema,omitempty"`
+	Socket           string                `json:"socket"`
+	PeerUID          uint32                `json:"peerUid"`
 }
 
 var pluginNamePart = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
@@ -85,6 +87,14 @@ func registerExternalPlugins(reg *registry.Registry, opt ServeOptions) error {
 			used[cfg.PeerUID] = true
 			if err := factory.BindInstallation(approvals[manifest.Key()]); err != nil {
 				return fmt.Errorf("approve %s: %w", manifest.Key(), err)
+			}
+		}
+		if len(cfg.ConfigScopes) > 0 || cfg.SensitivePolicy != "" {
+			if !opt.DevelopmentPlugins || cfg.SensitivePolicy != "deny" || len(cfg.ConfigScopes) == 0 || len(cfg.ConfigSchema) == 0 {
+				return fmt.Errorf("invalid development configuration approval")
+			}
+			if err := factory.BindDevelopmentScopes(cfg.ConfigScopes); err != nil {
+				return err
 			}
 		}
 		if err := reg.Register(factory); err != nil {

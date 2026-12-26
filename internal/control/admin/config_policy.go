@@ -3,13 +3,17 @@ package admin
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 
 	api "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/api/configjson"
+	"github.com/inferbraid/inferbraid/internal/control/compiler"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
+	grpccarrier "github.com/inferbraid/inferbraid/internal/plugins/runtime/grpc"
+	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
 var errConfig = errors.New("plugin configuration is not approved")
@@ -24,7 +28,7 @@ var approvedRegistry = sync.OnceValue(func() *registry.Registry {
 	return r
 })
 
-func schemaPolicy(key, raw string) (string, string) {
+func schemaPolicy(key, raw string) (status, policy string) {
 	if strings.TrimSpace(raw) == "" {
 		return "missing", "unknown"
 	}
@@ -46,6 +50,8 @@ func schemaPolicy(key, raw string) (string, string) {
 	return "unapproved", "unknown"
 }
 
+var normalizeSensitiveKey = strings.NewReplacer("-", "", "_", "", ".", "")
+
 func safeValue(v any, depth int, budget *int) bool {
 	(*budget)--
 	if depth > 8 || *budget < 0 {
@@ -54,11 +60,11 @@ func safeValue(v any, depth int, budget *int) bool {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, v := range x {
-			key := strings.ToLower(k)
+			key := normalizeSensitiveKey.Replace(strings.ToLower(k))
 			if len(k) > 128 || strings.HasPrefix(k, "$") || strings.ContainsAny(k, "<>") || !safeValue(v, depth+1, budget) {
 				return false
 			}
-			for _, bad := range []string{"secret", "password", "authorization", "credential", "privatekey", "apikey", "api_key", "token", "script", "component"} {
+			for _, bad := range []string{"secret", "password", "authorization", "credential", "privatekey", "apikey", "accesskey", "signingkey", "bearer", "token", "script", "component"} {
 				if strings.Contains(key, bad) {
 					return false
 				}
@@ -76,8 +82,8 @@ func safeValue(v any, depth int, budget *int) bool {
 	return true
 }
 
-func safeDeclaration(kind string, raw []byte) error {
-	switch kind {
+func (s *Server) safeDeclaration(key store.Key, group string, raw []byte) error {
+	switch key.Kind {
 	case "Entry", "ModelRoute", "BackendPool":
 	default:
 		return nil
@@ -117,7 +123,7 @@ func safeDeclaration(kind string, raw []byte) error {
 		}
 		f, ok := r.Get(m.Active)
 		if !ok {
-			return errConfig
+			return s.validateExternalConfig(key, group, raw, path, m, fields)
 		}
 		status, _ := schemaPolicy(m.Active, f.Manifest().ConfigSchema)
 		if status != "approved" || r.ValidateConfig(m.Active, m.Config) != nil {
@@ -139,4 +145,86 @@ func safeDeclaration(kind string, raw []byte) error {
 		}
 		return nil
 	})
+}
+
+// External configuration is data only. Restrict it to closed scalar schemas
+// installed by the host. Never use a plugin callback as an approval oracle.
+func (s *Server) validateExternalConfig(key store.Key, group string, raw []byte, path string, m api.PluginMount, fields map[string]any) error {
+	if s.Registry == nil || group == "" || key.Namespace == "" || key.Name == "" || m.Carrier != "" && m.Carrier != "grpc" {
+		return errConfig
+	}
+	factory, _ := s.Registry.Get(m.Active)
+	f, ok := factory.(*grpccarrier.ProtobufFactory)
+	if !ok {
+		return errConfig
+	}
+	manifest := f.Manifest()
+	if !closedExternalSchema(manifest.ConfigSchema) {
+		return errConfig
+	}
+	if ns, exists := fields["namespace"]; exists && ns != key.Namespace {
+		return errConfig
+	}
+	field, suffix, ok := strings.Cut(path, "[")
+	index, err := strconv.Atoi(strings.TrimSuffix(suffix, "]"))
+	if !ok || err != nil || index < 0 {
+		return errConfig
+	}
+	var entry string
+	var stage string
+	switch key.Kind {
+	case "ModelRoute":
+		var route struct {
+			EntryID string
+			Spec    struct{ RouteKey, Model string }
+		}
+		if manifest.Category != "l1" || json.Unmarshal(raw, &route) != nil || route.EntryID == "" {
+			return errConfig
+		}
+		entry = route.EntryID
+		if route.Spec.RouteKey != "" {
+			key.Name = route.Spec.RouteKey
+		} else if route.Spec.Model != "" {
+			key.Name = route.Spec.Model
+		}
+		stage = map[string]string{"requestAdmitPipeline": "RequestAdmit", "l1Pipeline.match": "Match", "l1Pipeline.filter": "Filter", "l1Pipeline.select": "Select", "l1Pipeline.admit": "Admit", "l1Pipeline.failover": "Failover"}[field]
+	case "BackendPool":
+		if manifest.Category != "l2" {
+			return errConfig
+		}
+		stage = map[string]string{"l2Pipeline.filter": "Filter", "l2Pipeline.score": "Score", "l2Pipeline.pick": "Pick", "l2Pipeline.postSchedule": "PostSchedule"}[field]
+	}
+	config := m.Config
+	if stage == "Score" {
+		config, err = compiler.ScoreConfig(config)
+		if err != nil {
+			return errConfig
+		}
+	}
+	if stage == "" || s.Registry.ValidateConfig(m.Active, config) != nil || !f.ApprovesDraft(compiler.PipelineScope(key.Namespace, group, key.Name, entry, stage, index, m), config) {
+		return errConfig
+	}
+	return nil
+}
+
+func closedExternalSchema(raw string) bool {
+	if raw == "" || len(raw) > 16384 || configjson.Validate([]byte(raw)) != nil {
+		return false
+	}
+	var schema struct {
+		Type                 string
+		AdditionalProperties *bool
+		Properties           map[string]struct{ Type string }
+	}
+	if json.Unmarshal([]byte(raw), &schema) != nil || schema.Type != "object" || schema.AdditionalProperties == nil || *schema.AdditionalProperties || len(schema.Properties) > 64 {
+		return false
+	}
+	for _, prop := range schema.Properties {
+		switch prop.Type {
+		case "string", "number", "integer", "boolean":
+		default:
+			return false
+		}
+	}
+	return true
 }

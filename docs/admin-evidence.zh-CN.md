@@ -15,3 +15,5 @@ merged 开启 `--enable-telemetry`，分离部署在 CP、DP 两端开启。先�
 插件版本 GET 路径加 `/impact?releaseGroup=blue`。需要插件、发布及相关依赖读取权限。以组内已提交版本和固定声明为基线，缺基线时显示未知。存在隐藏依赖时阻断披露。删除事务检查当前草稿引用，删除声明保留不可变发布记录。目录仅说明 CP 本机能力，只核对已挂载版本的 Prepare 回执，未报告的版本安装情况未知。
 
 通用配置只开放宿主批准且敏感策略为 deny 的 schema。缺失、非法、未批准及旧接口无标记时只读。JSON 限 16 KiB、256 个节点、深度八层，拒绝引用和脚本，不提供通用凭据注入。上游认证使用 BackendPool 的 credentialRef。拒绝内联 JWT 签名密钥，主 API Key 保留专用只写转换。升级前检查旧配置，不安全的历史声明可能被省略或拒绝。
+
+仓外 L1、L2 挂载携带配置时，宿主校验仅含标量字段且拒绝额外属性的对象 schema，拒绝敏感字段，并逐项匹配命名空间、发布组、资源、挂载 ID 和阶段。签名安装还绑定编译后配置的精确摘要和 schema。评分权重与可选性由编译器处理。开发宿主需在本地目录显式设置 `configSchema`、`sensitivePolicy: "deny"` 和非空 `configScopes` 数组，每项包含 `namespace`、`releaseGroup`、`resource`、`mountId`、`stage`。参见[离线夹具](../tests/e2e/full/config_policy_test.go)。仅有仓外目录条目不开放 Dashboard 通用编辑。凭据必须与配置分离。

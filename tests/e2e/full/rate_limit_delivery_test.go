@@ -44,7 +44,7 @@ func TestRateLimitDelivery(t *testing.T) {
 		awaitGovernance(t, func() bool { _, err := os.Stat(sock); return err == nil })
 	}
 	catalog := filepath.Join(dir, "catalog.json")
-	raw, err := json.Marshal(plugins)
+	raw, err := developmentCatalog(plugins)
 	if err != nil {
 		t.Fatal(err)
 	}
