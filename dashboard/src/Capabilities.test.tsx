@@ -166,3 +166,20 @@ it('does not turn an empty database into evidence of zero traffic', async () => 
   await screen.findByText(/No records returned. Request volume is unknown/)
   expect(screen.queryByTestId('kpi-requests')).toBeNull()
 })
+
+it.each(['en', 'zh-CN'])('opens offline Core help without requesting data (%s)', async (locale) => {
+  localStorage.setItem('inferbraid.ui.locale', locale)
+  const { open, urls } = harness()
+  open('#/overview')
+  const summary = await screen.findByText(locale === 'en' ? 'Core version help' : 'Core 版本帮助')
+  const before = urls.length
+  fireEvent.click(summary)
+  const details = summary.closest('details')!
+  expect(details.open).toBe(true)
+  expect(details).toHaveTextContent('docs/core-candidate.md')
+  expect(details).toHaveTextContent(locale === 'en' ? 'mock engines only' : '仅覆盖模拟引擎')
+  expect(details).toHaveTextContent(locale === 'en' ? 'permissions' : '权限')
+  expect(details.querySelector('a')).toBeNull()
+  expect(urls).toHaveLength(before)
+  localStorage.removeItem('inferbraid.ui.locale')
+})
