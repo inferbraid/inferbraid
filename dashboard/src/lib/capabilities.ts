@@ -1,3 +1,6 @@
+import { observationStatus } from '../i18n/observationStatus'
+import type { Locale } from '../i18n'
+
 export interface Feature {
   actions: string[]
   namespaces: string[]
@@ -83,39 +86,36 @@ export const unsupportedFilter = 'This filter is unavailable. Check the selected
 
 export function telemetryState(view: Capabilities, key: TelemetryKey, scope: {
   namespace?: string; releaseGroup?: string
-}, filters: string[] = []): { issue?: string; note?: string; source?: string; complete?: boolean } {
+}, filters: string[] = [], locale: Locale = 'en'): { issue?: string; note?: string; source?: string; complete?: boolean } {
   const { namespace, releaseGroup } = scope
   const problem = actionIssue(view, key, namespace, releaseGroup)
   if (problem) return { issue: problem }
   const feature = view.features[key]
-  const required = [...(key === 'telemetry.callerKeyStats' ? [] : ['from', 'to']), ...filters, ...(namespace ? ['namespace'] : []), ...(releaseGroup ? ['releaseGroup'] : [])]
-  if (required.some((field) => !Array.isArray(feature.filters) || !feature.filters.includes(field))) {
-    return { issue: unsupportedFilter }
-  }
+  const copy = observationStatus[locale]
   if (feature.enabled === false) {
     const external = view.features['observer.export']
     const exporting = !actionIssue(view, 'observer.export', namespace, releaseGroup) &&
       external.enabled === true && external.applied === true
     const guidance = !actionIssue(view, 'releases.create', namespace, releaseGroup)
-      ? 'Review the deployment settings for --enable-telemetry with the gateway administrator.'
-      : 'Contact your administrator.'
-    return { issue: 'Built-in request telemetry is off. Request volume is unknown. ' +
-      (exporting ? 'Export only. Check your authorized external system.' : guidance) }
+      ? copy.settings : copy.contact
+    return { issue: copy.off + (exporting ? copy.exportOnly : guidance) }
   }
-  if (feature.enabled !== true) return { issue: 'Collection state unknown. Ask your administrator to verify configuration.' }
-  if (feature.applied === false) return { issue: 'Configured but not applied. Check the original release with your administrator.' }
-  if (feature.queryable !== true) return { issue: feature.queryable === false
-    ? 'Query unavailable. Check the authorized data source.' : 'Query support unknown. Check the Admin version.' }
-
+  if (feature.enabled !== true) return { issue: copy.collectionUnknown }
+  if (feature.applied === false) return { issue: copy.unapplied }
+  if (feature.queryable !== true) return { issue: feature.queryable === false ? copy.unavailable : copy.queryUnknown }
+  const required = [...(key === 'telemetry.callerKeyStats' ? [] : ['from', 'to']), ...filters, ...(namespace ? ['namespace'] : []), ...(releaseGroup ? ['releaseGroup'] : [])]
+  if (required.some((field) => !Array.isArray(feature.filters) || !feature.filters.includes(field))) {
+    return { issue: unsupportedFilter }
+  }
   const notes: string[] = []
-  if (feature.applied !== true) notes.push('Application state unknown. Verify the original release.')
-  if (feature.reason === 'expired' || feature.coverage === 'expired') notes.push('Reporting evidence expired. Refresh the source.')
-  if (feature.reason === 'delayed' || feature.coverage === 'delayed') notes.push('Reporting delayed. Retry later.')
-  if (feature.coverage === 'partial') notes.push('Partial coverage. Check the reporting window.')
-  else if (feature.coverage !== 'complete') notes.push('Window coverage is unknown.')
-  if (typeof feature.dropped === 'number' && feature.dropped > 0) notes.push(`Dropped events: ${feature.dropped}. Check collection capacity.`)
+  if (feature.applied !== true) notes.push(copy.unconfirmed)
+  if (feature.reason === 'expired' || feature.coverage === 'expired') notes.push(copy.expiredEvidence)
+  if (feature.reason === 'delayed' || feature.coverage === 'delayed') notes.push(copy.delayed)
+  if (feature.coverage === 'partial') notes.push(copy.partial)
+  else if (feature.coverage !== 'complete') notes.push(copy.unknownCoverage)
+  if (typeof feature.dropped === 'number' && feature.dropped > 0) notes.push(copy.dropped(feature.dropped))
   if (feature.watermark && Number.isFinite(Date.parse(feature.watermark))) {
-    notes.push(`Reported through ${new Date(feature.watermark).toISOString()}.`)
+    notes.push(copy.through(new Date(feature.watermark).toISOString()))
   }
   const complete = feature.coverage === 'complete' && feature.dropped === 0 && feature.reason !== 'delayed' && feature.reason !== 'expired'
   return { note: notes.join(' '), complete, source: feature.sourceVersion ?? undefined }

@@ -1,13 +1,18 @@
+import { issueText } from '../i18n/observationIssues'
+import { useI18n } from '../i18n'
+import { observeCopy } from '../i18n/observe'
 import { useState } from 'react'
 import type { AdminClient } from '../api/client'
 import type { ExecutionPage, ExecutionScope } from '../api/types'
 import { queryFailure } from '../lib/availability'
-import { actionIssue, unknownSupport, type Capabilities } from '../lib/capabilities'
+import { current, expired, actionIssue, unknownSupport, type Capabilities } from '../lib/capabilities'
 import { formatCanonicalHashRoute } from '../lib/hashRoute'
 
 export function ExecutionEvidence({ client, access, initial }: {
   client: AdminClient; access: Capabilities; initial: Partial<ExecutionScope>
 }) {
+  const { locale } = useI18n()
+  const copy = observeCopy[locale]
   const [scope, setScope] = useState<ExecutionScope>({
     namespace: initial.namespace ?? '', releaseGroup: initial.releaseGroup ?? '', requestId: initial.requestId ?? '',
   })
@@ -18,12 +23,15 @@ export function ExecutionEvidence({ client, access, initial }: {
   const feature = access.features['telemetry.executions']
   const issue = !feature ? unknownSupport : namespace && releaseGroup
     ? actionIssue(access, 'telemetry.executions', namespace, releaseGroup) ||
-      (feature.enabled === false ? 'Execution collection disabled.' :
-        feature.enabled !== true || feature.applied === false ? 'Execution collection not confirmed.' :
-        feature.queryable !== true ? 'Execution query unavailable.' : '') : ''
+      (feature.enabled === false ? copy.executionCollectionDisabled :
+        feature.enabled !== true || feature.applied === false ? copy.executionCollectionNotConfirmed :
+        feature.queryable !== true ? copy.executionQueryUnavailable : '') : ''
+
+  const labels = { namespace: copy.namespace, releaseGroup: copy.releaseGroup, requestId: copy.requestId, attemptId: copy.attemptId }
 
   async function lookup() {
-    if (busy || issue) return
+    if (busy || issue || !namespace || !releaseGroup || !requestId) return
+    if (!current(access)) { setError(expired); return }
     setBusy(true)
     setError('')
     setPage(undefined)
@@ -32,37 +40,38 @@ export function ExecutionEvidence({ client, access, initial }: {
       if (!Array.isArray(result.items) || result.items.some(row =>
         row.namespace !== namespace || row.releaseGroup !== releaseGroup || row.requestId !== requestId ||
         (attemptId && row.attemptId !== attemptId))) throw Error('Execution scope mismatch')
+      if (!current(access)) { setError(expired); return }
       setPage(result)
     } catch (err) { setError(queryFailure(err)) }
     finally { setBusy(false) }
   }
 
-  return <details className="panel panel-body" open={Boolean(initial.requestId)}>
-    <summary>Execution evidence</summary>
+  return <details className="panel panel-body wrap-anywhere" open={Boolean(initial.requestId)}>
+    <summary>{copy.executionEvidence}</summary>
     <form onSubmit={event => { event.preventDefault(); void lookup() }}>
-      <fieldset className="flex flex-wrap gap-2" disabled={busy}>
+      <fieldset className="flex min-w-0 flex-wrap items-end gap-2" disabled={busy}>
         {(['namespace', 'releaseGroup', 'requestId', 'attemptId'] as const).map(field =>
-          <label key={field}>{field}<input className="input" required={field !== 'attemptId'}
+          <label key={field} className="min-w-0 max-w-full">{labels[field]}<input className="input" required={field !== 'attemptId'}
             value={scope[field] ?? ''} onChange={event => {
               setScope({ ...scope, [field]: event.target.value.trim() })
               setPage(undefined)
               setError('')
             }} /></label>)}
-        {!issue && <button className="btn">Look up execution</button>}
+        {!issue && <button className="btn">{copy.lookUpExecution}</button>}
       </fieldset>
     </form>
-    <p role="status">{issue || error}</p>
+    <p role="status">{issueText(issue || error, locale)}</p>
     {!issue && page && <>
-      <p>Source {page.sourceVersion} · as of {page.asOfUnixMs} ms · retention {page.retentionMs} ms · watermark {page.watermarkUnixMs ?? 'unknown'} · dropped {page.dropped ?? 'unknown'} {page.truncated && '· truncated'}</p>
+      <p>{copy.source} {page.sourceVersion} {copy.asOf} {page.asOfUnixMs} {copy.msRetention} {page.retentionMs} {copy.msWatermark} {page.watermarkUnixMs ?? copy.unknown} {copy.dropped} {page.dropped ?? copy.unknown} {page.truncated && copy.truncated}</p>
       {page.items.length > 0 && client.can('catalog.read', namespace, releaseGroup) &&
-        <a href={formatCanonicalHashRoute({ view: 'plugins' })}>Current plugin catalog</a>}
-      {!page.items.length && <p>{page.reason === 'expired' ? 'Evidence expired.' : page.reason === 'delayed' ? 'Reporting delayed.' :
-        page.reason === 'disabled' ? 'Collection disabled.' : 'No evidence. Execution and revision unknown.'}</p>}
+        <a href={formatCanonicalHashRoute({ view: 'plugins' })}>{copy.currentPluginCatalog}</a>}
+      {!page.items.length && <p>{page.reason === 'expired' ? copy.evidenceExpired : page.reason === 'delayed' ? copy.reportingDelayed :
+        page.reason === 'disabled' ? copy.collectionDisabled : copy.noEvidenceExecutionAndRevisionUnknown}</p>}
       <ol>{page.items.map((row, index) => <li key={index}>
-        {row.attemptId ?? 'Request'} · {row.revision ?? 'unknown revision'} · {row.stage} {row.phase} {row.result} · {row.implementationId ?? row.implementation} {row.version} · {row.durationUs ?? 'unknown'} µs
+        {row.attemptId ?? copy.request} · {row.revision ?? copy.unknownRevision} · {row.stage} {row.phase} {row.result} · {row.implementationId ?? row.implementation} {row.version} · {row.durationUs ?? copy.unknown} µs
       </li>)}</ol>
       {client.can('releases.read', namespace, releaseGroup) &&
-        <a href={formatCanonicalHashRoute({ view: 'releases', releaseGroup })}>Release history</a>}
+        <a href={formatCanonicalHashRoute({ view: 'releases', releaseGroup })}>{copy.releaseHistory}</a>}
     </>}
   </details>
 }

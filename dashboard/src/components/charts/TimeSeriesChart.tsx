@@ -1,3 +1,5 @@
+import { useI18n } from '../../i18n'
+import { observeCopy } from '../../i18n/observe'
 import type { TelemetryTimeseriesPoint } from '../../api/types'
 import {
   formatBucketLabel,
@@ -33,11 +35,12 @@ export function TimeSeriesChart({
   ariaLabel,
   testId,
 }: TimeSeriesChartProps) {
+  const copy = observeCopy[useI18n().locale]
   const plotW = WIDTH - PAD_LEFT - PAD_RIGHT
   const plotH = Math.max(40, height - PAD_TOP - PAD_BOTTOM)
   const label = (point: TelemetryTimeseriesPoint) => {
     const ts = timeseriesTsMs(point)
-    return ts ? `${formatTimestamp(ts)} UTC` : 'unknown time'
+    return ts ? `${formatTimestamp(ts)} UTC` : copy.unknownTime
   }
   const maxRequests = Math.max(1, ...points.map((p) => Math.max(p.requests ?? 0, p.errors ?? 0)))
   const maxTokens = Math.max(1, ...points.map((p) => Math.max(p.inputTokens ?? 0, p.outputTokens ?? 0)))
@@ -61,7 +64,7 @@ export function TimeSeriesChart({
         className="w-full"
         viewBox={`0 0 ${WIDTH} ${height}`}
         role="img"
-        aria-label={ariaLabel ?? (mode === 'tokens' ? 'Token input and output over time' : 'Requests and errors over time')}
+        aria-label={ariaLabel ?? (mode === 'tokens' ? copy.tokenInputAndOutputOverTime : copy.requestsAndErrorsOverTime)}
         preserveAspectRatio="none"
         style={{ height }}
       >
@@ -89,7 +92,7 @@ export function TimeSeriesChart({
                 height={plotH}
                 fill="transparent"
               >
-                <title>{`${label(point)} — in ${formatCount(point.inputTokens ?? 0)}, out ${formatCount(point.outputTokens ?? 0)} tokens`}</title>
+                <title>{`${label(point)} — ${copy.input} ${formatCount(point.inputTokens ?? 0)} ${copy.output} ${formatCount(point.outputTokens ?? 0)} tokens`}</title>
               </rect>
             ))}
           </g>
@@ -98,11 +101,11 @@ export function TimeSeriesChart({
             {points.map((point, index) => (
               <g key={index}>
                 <rect x={x(index)} y={y(point.requests ?? 0)} width={barW} height={Math.max(0, PAD_TOP + plotH - y(point.requests ?? 0))} fill="#6366f1" rx="1">
-                  <title>{`${label(point)} — ${formatCount(point.requests ?? 0)} requests, ${formatCount(point.errors ?? 0)} errors`}</title>
+                  <title>{`${label(point)} — ${formatCount(point.requests ?? 0)} ${copy.requests}, ${formatCount(point.errors ?? 0)} ${copy.errorCount}`}</title>
                 </rect>
                 {point.errors ? (
                   <rect x={x(index)} y={y(point.errors)} width={barW} height={Math.max(0, PAD_TOP + plotH - y(point.errors))} fill="#f43f5e" fillOpacity="0.85" rx="1">
-                    <title>{`${label(point)} — ${formatCount(point.errors)} errors`}</title>
+                    <title>{`${label(point)} — ${formatCount(point.errors)} ${copy.errorCount}`}</title>
                   </rect>
                 ) : null}
               </g>
@@ -120,18 +123,18 @@ export function TimeSeriesChart({
       <div className="flex flex-wrap gap-3 text-xs text-slate-600">
         {mode === 'tokens' ? (
           <>
-            <Legend color="#4338ca" label="Input tokens" />
-            <Legend color="#059669" label="Output tokens" />
+            <Legend color="#4338ca" label={copy.inputTokens} />
+            <Legend color="#059669" label={copy.outputTokens} />
           </>
         ) : (
           <>
-            <Legend color="#6366f1" label="Requests" />
-            <Legend color="#f43f5e" label="Errors" />
+            <Legend color="#6366f1" label={copy.requests} />
+            <Legend color="#f43f5e" label={copy.errors} />
           </>
         )}
-        <span className="muted">{points.length} buckets · {window} window</span>
+        <span className="muted">{points.length} {copy.buckets} {window} {copy.window}</span>
       </div>
-      {points.length === 0 ? <p className="muted text-xs">No time-series buckets in this window.</p> : null}
+      {points.length === 0 ? <p className="muted text-xs">{copy.noTimeSeriesBucketsInThis}</p> : null}
     </div>
   )
 }

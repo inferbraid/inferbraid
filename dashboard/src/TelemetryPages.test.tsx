@@ -264,7 +264,9 @@ describe('Request logs', () => {
     const urls: string[] = []
     const user = userEvent.setup()
     render(<LogsPage client={makeClient(undefined, urls)} />)
-    await user.click(await screen.findByTestId('log-row-106'))
+    const row = await screen.findByTestId('log-row-106')
+    within(row).getByRole('button', { name: /Request detail/ }).focus()
+    await user.keyboard('{Enter}')
     expect(await screen.findByTestId('request-log-drawer')).toBeInTheDocument()
     await user.click(screen.getAllByRole('button', { name: 'Filter logs' })[0])
     await waitFor(() => {

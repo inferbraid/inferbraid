@@ -1,3 +1,6 @@
+import { issueText } from '../i18n/observationIssues'
+import { useI18n } from '../i18n'
+import { observeCopy, usageTitleFor } from '../i18n/observe'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { LoaderCircle, RefreshCw } from 'lucide-react'
 import type { AdminClient } from '../api/client'
@@ -12,7 +15,6 @@ import {
   formatTimestamp,
   formatTokenField,
   isUsageUnavailable,
-  usageAvailabilityTitle,
   windowBounds,
   type TelemetryWindow,
 } from '../lib/telemetry'
@@ -67,6 +69,8 @@ function filtersFrom(initialFilter: LogsPageProps['initialFilter'], namespace?: 
 }
 
 export function LogsPage({ client, namespace, onNamespaceChange, onApplyFilters, initialFilter }: LogsPageProps) {
+  const { locale } = useI18n()
+  const copy = observeCopy[locale]
   const [disabledMessage, setDisabledMessage] = useState<string | null>(null)
   const [items, setItems] = useState<TelemetryRequestLog[]>([])
   const [note, setNote] = useState('')
@@ -98,7 +102,7 @@ export function LogsPage({ client, namespace, onNamespaceChange, onApplyFilters,
       const access = await client.getCapabilities()
       if (id !== requestSeq.current) return
       const fields = ['operationId', 'routeKey', 'poolId', 'subject', 'statusClass', 'requestId'] as const
-      const state = telemetryState(access, 'telemetry.logs', active, fields.filter((name) => active[name].trim()))
+      const state = telemetryState(access, 'telemetry.logs', active, fields.filter((name) => active[name].trim()), locale)
       if (state.issue) {
         setDisabledMessage(state.issue)
         return
@@ -135,7 +139,7 @@ export function LogsPage({ client, namespace, onNamespaceChange, onApplyFilters,
     } finally {
       if (id === requestSeq.current) setLoading(false)
     }
-  }, [client])
+  }, [client, locale])
 
   // Deep-link backfill: initialFilter is read before the first request and on navigation.
   const deepLinkKey = JSON.stringify(filtersFrom(initialFilter, namespace))
@@ -180,10 +184,10 @@ export function LogsPage({ client, namespace, onNamespaceChange, onApplyFilters,
 
   if (disabledMessage && disabledMessage !== denied && disabledMessage !== pending && disabledMessage !== unsupportedFilter) {
     return (
-      <section className="panel panel-body" data-testid="logs-disabled">
-        <p className="eyebrow text-accent">Observe · degraded</p>
-        <p className="mt-1 text-sm text-slate-700">{disabledMessage}</p>
-        <button className="btn" onClick={() => void load()}>Recheck status</button>
+      <section className="panel panel-body" role="status" data-testid="logs-disabled">
+        <p className="eyebrow text-accent">{copy.observationStatus}</p>
+        <p className="mt-1 text-sm text-slate-700 [[data-theme=dark]_&]:text-slate-300">{disabledMessage === pending ? copy.pending : issueText(disabledMessage, locale)}</p>
+        <button className="btn" onClick={() => void load()}>{copy.recheckStatus}</button>
       </section>
     )
   }
@@ -194,76 +198,76 @@ export function LogsPage({ client, namespace, onNamespaceChange, onApplyFilters,
         <div className="panel panel-body" data-testid="logs-controls">
           <div className="flex flex-wrap items-end gap-3">
             <label className="stack min-w-[7rem] gap-1 text-sm">
-              <span className="font-medium text-slate-700">Time range</span>
+              <span className="font-medium text-slate-700 [[data-theme=dark]_&]:text-slate-300">{copy.timeRange}</span>
               <select className="input" data-testid="logs-window" value={filters.window} onChange={(event) => update('window', event.target.value)}>
                 {TELEMETRY_WINDOWS.map((option) => (
                   <option key={option} value={option}>{WINDOW_LABELS[option]}</option>
                 ))}
               </select>
             </label>
-            <FilterField label="Release group" value={filters.releaseGroup} onChange={(value) => update('releaseGroup', value)} testId="logs-filter-group" />
-            <FilterField label="Namespace" value={filters.namespace} onChange={(value) => update('namespace', value)} testId="logs-filter-namespace" />
-            <FilterField label="Model (routeKey)" value={filters.routeKey} onChange={(value) => update('routeKey', value)} testId="logs-filter-route" />
-            <FilterField label="Pool" value={filters.poolId} onChange={(value) => update('poolId', value)} testId="logs-filter-pool" />
-            <FilterField label="Caller Subject" value={filters.subject} onChange={(value) => update('subject', value)} testId="logs-filter-subject" />
+            <FilterField label={copy.releaseGroup} value={filters.releaseGroup} onChange={(value) => update('releaseGroup', value)} testId="logs-filter-group" />
+            <FilterField label={copy.namespace} value={filters.namespace} onChange={(value) => update('namespace', value)} testId="logs-filter-namespace" />
+            <FilterField label={copy.modelRoutekey} value={filters.routeKey} onChange={(value) => update('routeKey', value)} testId="logs-filter-route" />
+            <FilterField label={copy.pool} value={filters.poolId} onChange={(value) => update('poolId', value)} testId="logs-filter-pool" />
+            <FilterField label={copy.callerSubject} value={filters.subject} onChange={(value) => update('subject', value)} testId="logs-filter-subject" />
             <label className="stack min-w-[8rem] gap-1 text-sm">
-              <span className="font-medium text-slate-700">Operation</span>
+              <span className="font-medium text-slate-700 [[data-theme=dark]_&]:text-slate-300">{copy.operation}</span>
               <select className="input" data-testid="logs-filter-operation" value={filters.operationId} onChange={(event) => update('operationId', event.target.value)}>
-                <option value="">All</option>
+                <option value="">{copy.all}</option>
                 {OPERATIONS.map((operation) => <option key={operation} value={operation}>{operation}</option>)}
               </select>
             </label>
             <label className="stack min-w-[7rem] gap-1 text-sm">
-              <span className="font-medium text-slate-700">Status</span>
+              <span className="font-medium text-slate-700 [[data-theme=dark]_&]:text-slate-300">{copy.status}</span>
               <select className="input" data-testid="logs-filter-status" value={filters.statusClass} onChange={(event) => update('statusClass', event.target.value)}>
-                <option value="">All</option>
+                <option value="">{copy.all}</option>
                 {STATUS_CLASSES.map((statusClass) => <option key={statusClass} value={statusClass}>{statusClass}</option>)}
               </select>
             </label>
-            <FilterField label="Request ID" value={filters.requestId} onChange={(value) => update('requestId', value)} testId="logs-filter-request-id" />
+            <FilterField label={copy.requestId} value={filters.requestId} onChange={(value) => update('requestId', value)} testId="logs-filter-request-id" />
             <button type="button" className="btn btn-secondary" disabled={loading} data-testid="logs-apply" onClick={() => apply(filters)}>
-              Apply filters
+              {copy.applyFilters}
             </button>
             <button type="button" className="btn btn-ghost" disabled={loading} onClick={() => apply(filtersFrom(undefined, undefined))}>
-              Clear
+              {copy.clear}
             </button>
             <button type="button" className="btn btn-secondary ml-auto" disabled={loading} onClick={() => void load()}>
-              <RefreshCw size={16} aria-hidden="true" /> Refresh
+              <RefreshCw size={16} aria-hidden="true" /> {copy.refresh}
             </button>
           </div>
-          <p className="muted mt-2 text-xs">Filters are applied with Apply filters; request ID is an exact lookup. Cursor pagination keeps the applied filter set.</p>
+          <p className="muted mt-2 text-xs">{copy.filtersAreAppliedWithApplyFilters}</p>
         </div>
         {note && <p className="muted text-sm">{note}</p>}
-        {disabledMessage && <p role="status">{disabledMessage}</p>}
-        {error ? <p className="banner banner-error" role="alert">{error}</p> : null}
+        {disabledMessage && <p role="status">{disabledMessage === pending ? copy.pending : issueText(disabledMessage, locale)}</p>}
+        {error ? <p className="banner banner-error" role="alert">{issueText(error, locale)}</p> : null}
         {loading && items.length === 0 ? (
-          <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> Loading…</p>
+          <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> {copy.loading}</p>
         ) : null}
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1080px] text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-xs font-semibold tracking-wide text-slate-500 uppercase">
-                <th className="py-2 pr-3">Time</th>
-                <th className="py-2 pr-3">Model</th>
-                <th className="py-2 pr-3">Operation</th>
-                <th className="py-2 pr-3">Caller Subject</th>
-                <th className="py-2 pr-3">Pool / Endpoint</th>
-                <th className="py-2 pr-3">Status</th>
+                <th className="py-2 pr-3">{copy.time}</th>
+                <th className="py-2 pr-3">{copy.model}</th>
+                <th className="py-2 pr-3">{copy.operation}</th>
+                <th className="py-2 pr-3">{copy.callerSubject}</th>
+                <th className="py-2 pr-3">{copy.poolEndpoint}</th>
+                <th className="py-2 pr-3">{copy.status}</th>
                 <th className="py-2 pr-3">TTFT</th>
-                <th className="py-2 pr-3">Duration</th>
-                <th className="py-2 pr-3">Tokens in / out</th>
-                <th className="py-2">Attempts</th>
+                <th className="py-2 pr-3">{copy.duration}</th>
+                <th className="py-2 pr-3">{copy.tokensInOut}</th>
+                <th className="py-2">{copy.attempts}</th>
               </tr>
             </thead>
             <tbody>
               {items.map((row) => (
                 <tr
                   key={row.id}
-                  className="cursor-pointer border-b border-slate-100 hover:bg-slate-50"
+                  className="cursor-pointer border-b border-slate-100 hover:bg-slate-50 [[data-theme=dark]_&]:hover:bg-slate-800"
                   data-testid={`log-row-${row.id}`}
                   onClick={() => setSelected(row)}
                 >
-                  <td className="py-2 pr-3 tabular-nums">{formatTimestamp(row.tsUnixMs)}</td>
+                  <td className="py-2 pr-3 tabular-nums"><button type="button" className="text-accent underline" aria-label={`${copy.requestDetail} ${row.requestId}`}>{formatTimestamp(row.tsUnixMs)}</button></td>
                   <td className="py-2 pr-3 font-mono text-xs">{row.routeKey || '—'}</td>
                   <td className="py-2 pr-3 font-mono text-xs">{row.operationId || '—'}</td>
                   <td className="py-2 pr-3 text-xs">{row.subject || '—'}</td>
@@ -281,7 +285,7 @@ export function LogsPage({ client, namespace, onNamespaceChange, onApplyFilters,
                   <td className="py-2 tabular-nums">
                     {row.attempts ?? 1}
                     {(row.attempts ?? 1) > 1 ? (
-                      <span className="badge badge-pending ml-1" data-testid={`log-failover-${row.id}`}>Failover x{row.attempts}</span>
+                      <span className="badge badge-pending ml-1" data-testid={`log-failover-${row.id}`}>{copy.failoverX}{row.attempts}</span>
                     ) : null}
                   </td>
                 </tr>
@@ -289,10 +293,10 @@ export function LogsPage({ client, namespace, onNamespaceChange, onApplyFilters,
             </tbody>
           </table>
         </div>
-        {items.length === 0 && !loading && !error && !disabledMessage ? <p className="muted text-sm">{complete ? 'No records in this window.' : 'No records returned. Window coverage is unknown.'}</p> : null}
+        {items.length === 0 && !loading && !error && !disabledMessage ? <p className="muted text-sm">{complete ? copy.noRecordsInThisWindowWiden : copy.noRecordsReturnedWindowCoverageIs}</p> : null}
         {nextCursor != null ? (
           <button type="button" className="btn btn-secondary" disabled={loading} data-testid="logs-next-page" onClick={() => void load(nextCursor)}>
-            Next page
+            {copy.nextPage}
           </button>
         ) : null}
       </div>
@@ -313,7 +317,8 @@ export function LogsPage({ client, namespace, onNamespaceChange, onApplyFilters,
 }
 
 function TokenCell({ row }: { row: TelemetryRequestLog }) {
-  const title = usageAvailabilityTitle(row.usageAvailability)
+  const copy = observeCopy[useI18n().locale]
+  const title = usageTitleFor(copy, row.usageAvailability)
   return (
     <td
       className="py-2 pr-3 tabular-nums"
@@ -321,7 +326,7 @@ function TokenCell({ row }: { row: TelemetryRequestLog }) {
       title={title}
       {...(isUsageUnavailable(row.usageAvailability) ? { 'data-usage': 'unavailable' } : {})}
     >
-      in <TokenValue value={row.inputTokens} title={title} /> / out <TokenValue value={row.outputTokens} title={title} />
+      {copy.input} <TokenValue value={row.inputTokens} title={title} /> {copy.output} <TokenValue value={row.outputTokens} title={title} />
     </td>
   )
 }
@@ -343,7 +348,7 @@ function FilterField({
 }) {
   return (
     <label className="stack min-w-[8rem] gap-1 text-sm">
-      <span className="font-medium text-slate-700">{label}</span>
+      <span className="font-medium text-slate-700 [[data-theme=dark]_&]:text-slate-300">{label}</span>
       <input className="input" data-testid={testId} value={value} onChange={(event) => onChange(event.target.value)} />
     </label>
   )
