@@ -18,6 +18,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/dataplane/attempt"
 	"github.com/inferbraid/inferbraid/internal/dataplane/discovery"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/auth/apikey"
+	"github.com/inferbraid/inferbraid/internal/plugins/scorecheck"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -892,19 +893,14 @@ func (a *scoreAggregator) merge(candidates []plugin.Candidate, scores []plugin.C
 	if weight == 0 {
 		weight = 1
 	}
-	byID := make(map[string]bool, len(candidates))
-	for _, candidate := range candidates {
-		byID[candidate.ID] = true
+	// Validate the whole batch before changing any accumulated score.
+	if err := scorecheck.Validate(candidates, scores); err != nil {
+		if err.Code == "unknown_candidate" || err.Code == "duplicate_score" {
+			return &Fault{Class: "illegal_candidate", Status: http.StatusServiceUnavailable, Cause: fmt.Errorf("%w: %w", ErrIllegalCandidate, err)}
+		}
+		return &Fault{Class: "l2_score_invalid", Status: http.StatusServiceUnavailable, Cause: err}
 	}
-	seen := make(map[string]bool, len(scores))
 	for _, score := range scores {
-		if !byID[score.CandidateID] || seen[score.CandidateID] {
-			return illegalCandidate(score.CandidateID)
-		}
-		if score.Score < 0 || score.Score > 1 {
-			return fmt.Errorf("pipeline: score %q out of [0,1]: %v", score.CandidateID, score.Score)
-		}
-		seen[score.CandidateID] = true
 		a.totals[score.CandidateID] += score.Score * weight
 		a.weights[score.CandidateID] += weight
 	}

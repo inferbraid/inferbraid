@@ -1,9 +1,9 @@
 package grpccarrier
 
 import (
-	"math"
 	"slices"
 
+	"github.com/inferbraid/inferbraid/internal/plugins/scorecheck"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -26,24 +26,12 @@ func validateFilterIDs(candidates []plugin.Candidate, ids []string) error {
 }
 
 func validateScores(candidates []plugin.Candidate, scores []plugin.CandidateScore) error {
-	allowed := make(map[string]struct{}, len(candidates))
-	for _, c := range candidates {
-		allowed[c.ID] = struct{}{}
+	// Convert a nil *plugin.Error to a nil error interface.
+	err := scorecheck.Validate(candidates, scores)
+	if err == nil {
+		return nil
 	}
-	seen := make(map[string]struct{}, len(scores))
-	for _, s := range scores {
-		if _, ok := allowed[s.CandidateID]; !ok {
-			return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", "score for unknown candidate")
-		}
-		if _, dup := seen[s.CandidateID]; dup {
-			return plugin.NewError(plugin.KindInvalidOutput, "duplicate_score", "duplicate score for candidate")
-		}
-		seen[s.CandidateID] = struct{}{}
-		if math.IsNaN(s.Score) || math.IsInf(s.Score, 0) || s.Score < 0 || s.Score > 1 {
-			return plugin.NewError(plugin.KindInvalidOutput, "score_out_of_range", "score must be finite in [0,1]")
-		}
-	}
-	return nil
+	return err
 }
 
 func validateSelect(candidates []plugin.Candidate, id string) error {

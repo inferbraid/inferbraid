@@ -27,7 +27,7 @@ import (
 type testScorer struct {
 	pluginv1.UnimplementedPluginInfoServer
 	pluginv1.UnimplementedL2Server
-	invalidScore  atomic.Bool
+	override      atomic.Pointer[pluginv1.ScoreResponse]
 	wrongIdentity atomic.Bool
 	requiresHost  atomic.Bool
 	filterCalls   atomic.Int32
@@ -126,13 +126,13 @@ func (s *testScorer) Score(_ context.Context, req *pluginv1.L2DecisionRequest) (
 		len(req.GetCandidates()) != 2 {
 		return nil, status.Error(codes.InvalidArgument, "missing live call metadata or score config")
 	}
-	if s.invalidScore.Load() {
-		target = "unknown-endpoint"
+	if out := s.override.Load(); out != nil {
+		return out, nil
 	}
 	return &pluginv1.ScoreResponse{Scores: []*pluginv1.CandidateScore{{CandidateId: target, Score: 1}}}, nil
 }
 
-func serveProtoPlugin(t *testing.T, socket string, register func(*grpc.Server)) {
+func serveProtoPlugin(t testing.TB, socket string, register func(*grpc.Server)) {
 	t.Helper()
 	var lc net.ListenConfig
 	listener, err := lc.Listen(t.Context(), "unix", socket)
@@ -326,7 +326,7 @@ func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
 			response.Status, body, first.ChatRequests.Load(), preferred.ChatRequests.Load(),
 			poolPolicy.matches.Load(), poolPolicy.filters.Load(), scorer.filterCalls.Load(), scorer.calls.Load())
 	}
-	scorer.invalidScore.Store(true)
+	scorer.override.Store(&pluginv1.ScoreResponse{Scores: []*pluginv1.CandidateScore{{CandidateId: "unknown-endpoint", Score: 1}}})
 	response = chat(t, client, process.dataURL)
 	_ = response.Body.Close()
 	if response.StatusCode == http.StatusOK || first.ChatRequests.Load() != 1 ||
