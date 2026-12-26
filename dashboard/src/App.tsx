@@ -753,6 +753,14 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             ) : null}
           </div>
         </div>
+        <details className="mt-3 text-sm text-slate-700">
+          <summary className="w-fit cursor-pointer font-medium text-accent">{t('help.title')}</summary>
+          <div className="mt-2 max-w-3xl space-y-2 rounded-lg bg-slate-50 p-3">
+            <p>{t('help.guide')}</p>
+            <p>{t('help.scope')}</p>
+            <p>{t('help.access')}</p>
+          </div>
+        </details>
       </header>
 
       <main className="mx-auto max-w-[1100px] space-y-5 px-4 py-6 sm:px-7">
