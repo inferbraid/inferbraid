@@ -1,0 +1,17 @@
+routes:
+  - id: chat
+    uri: /v1/chat/completions
+    plugins:
+      ai-proxy-multi:
+        instances:
+          - name: mock
+            provider: openai
+            weight: 1
+            auth:
+              header:
+                Authorization: Bearer synthetic
+            options:
+              model: mock-gpt
+            override:
+              endpoint: http://127.0.0.1:PORT/v1/chat/completions
+#END

@@ -118,3 +118,59 @@ the bound remains pending.
 
 See [P1 v1](p1/README.md) for the external replay driver, offline verdict,
 Linux smoke run and dedicated measurement requirements.
+
+## Static gateway smoke
+
+Run these from the repository root with Go 1.26.0, Bash, OpenSSL and local Linux
+Docker. The second command accepts individual names such as `apisix`. It builds
+a Linux test binary and mounts only the probe, report template and synthetic
+configuration read-only. No host port is published. Image pulls require registry
+access. Each gateway and both mocks share a network-disabled container with
+loopback ports 19080–19082, one CPU, 1536 MiB and 256 PIDs. These are limits
+for a functional test. CPU time, memory consumption and capacity are unknown.
+
+```sh
+tests/perf/compare.sh --self-test
+go test -count=1 -v ./tests/perf -run '^Test(ComparisonAnswer|GatewayComparisonCore)$'
+tests/perf/compare.sh
+```
+
+On 2026-12-26 the following paths passed JSON and SSE for A, then JSON and
+SSE for B. The Core test used the source in this checkout on Darwin/arm64.
+The [runner](compare.sh) pins OCI index digests for the external gateways.
+To verify a tag, run `docker buildx imagetools inspect IMAGE:TAG` and compare
+the index digest before changing any pin. Sizes below are local Linux/arm64
+`docker image inspect` Size values in bytes, excluding the mounted probe.
+Shared layers, download sizes and production dependencies can differ.
+
+| Release and source license | Tested path and operational requirements | Image tag and size |
+| --- | --- | --- |
+| InferBraid [Apache-2.0](../../LICENSE) | Merged process, temporary SQLite, two one-endpoint pools, Admin publish and admission twice, weights 100/0 then 0/100 without restart | Local Go test, no image |
+| [LiteLLM v1.115.1](https://github.com/BerriAI/litellm/releases/tag/v1.115.1) [MIT with separate enterprise terms](https://github.com/BerriAI/litellm/blob/v1.115.1/LICENSE) | Proxy model alias, local cost map, ephemeral master key, no database or commercial key | `ghcr.io/berriai/litellm:v1.115.1` 1754040314 |
+| [Envoy AI Gateway v1.3.0](https://github.com/envoyproxy/ai-gateway/releases/tag/v1.3.0) [Apache-2.0](https://github.com/envoyproxy/ai-gateway/blob/v1.3.0/LICENSE) | Standalone aigw run and Envoy, AIGatewayRoute and AIServiceBackend, no cluster or EPP | `envoyproxy/ai-gateway-cli:v1.3.0` 417288363 |
+| [Apache APISIX 3.21.0](https://github.com/apache/apisix/releases/tag/3.21.0) [Apache-2.0](https://github.com/apache/apisix/blob/3.21.0/LICENSE) | Standalone YAML data plane, one worker, ai-proxy-multi endpoint override, no etcd | `apache/apisix:3.21.0-debian` 494581184 |
+
+All paths reuse the synthetic `mock-gpt` request, mock servers and Chat reader.
+Every phase must exit successfully and log exactly one run and explicit pass
+for TestGatewayComparisonContainer. The shell self-test rejects missing,
+renamed, skipped and failed results even with a package-level PASS.
+Each call must reach exactly the selected mock once. JSON must return the
+full mock reply including the upstream model and prompt. SSE must concatenate
+to exactly `perf` across the fixture's single-line data events. Both require
+one choice ending with `finish_reason=stop`. SSE also requires [DONE] and EOF
+without an error event. TestComparisonAnswer exercises truncation, abnormal
+finish reasons, missing terminators and content after stop. The fixture emits
+a stop chunk before usage because LiteLLM rejected the original stream without
+a finish reason even though it terminated. A wrong-key Core request must return
+401 with zero hits. To check the routing assertion, temporarily change the A
+port to 19082 in the runner. APISIX returned successful JSON but the probe
+failed with [0 1] instead of [1 0].
+
+External phases start fresh containers with both mocks listening and only the
+selected endpoint configured. Expect cumulative hits [2 0] then [0 2] across
+the two runs, versus [2 0] then [2 2] in the continuous Core process. This
+checks cold configuration replacement. Concurrent candidate scoring, live
+external reconfiguration, in-flight continuity, retries under failure, auth
+parity and production or performance comparisons remain unverified. Use the
+verbose per-call output for evidence. The suite's generic report is empty for
+this smoke.
