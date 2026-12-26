@@ -346,11 +346,12 @@ func b1Scenario(t *testing.T, scenario string) {
 		refs.Pool = putDeclaration(t, client, ns+"/pools/pool-a", refs.Pool, pool)
 	}
 	submit := func(id, base string) string {
-		selections := []adminv1.ResourceSelection{
+		selections := make([]adminv1.ResourceSelection, 0, 3+len(plugins))
+		selections = append(selections, []adminv1.ResourceSelection{
 			{Namespace: "default", Kind: "Entry", Name: "chat", Revision: refs.Entry},
 			{Namespace: "default", Kind: "ModelRoute", Name: "mock-gpt", Revision: refs.Route},
 			{Namespace: "default", Kind: "BackendPool", Name: "pool-a", Revision: refs.Pool},
-		}
+		}...)
 		p := b1Submit(t, client, admin, adminv1.ReleaseRequest{RequestID: id, ReleaseGroup: integrationGroup, BaseRevision: base, Selections: append(selections, plugins...)})
 
 		return p.CandidateRevision

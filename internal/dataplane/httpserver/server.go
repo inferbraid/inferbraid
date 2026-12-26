@@ -774,7 +774,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		}
 		var unbind func()
 		if attempt.Guarded(attemptCtx) {
-			unbind = proxy.BindAttemptWrites(w, attemptCtx)
+			unbind = proxy.BindAttemptWrites(attemptCtx, w)
 		}
 		if planExecutor != nil {
 			proxyResult, proxyErr = planExecutor.Execute(attemptCtx, PlanExecutionRequest{

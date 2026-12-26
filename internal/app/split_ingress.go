@@ -138,7 +138,7 @@ func (g *splitIngress) updateKeys(generation uint64, until time.Time) {
 	}
 }
 
-func (g *splitIngress) track(parent context.Context) (context.Context, func()) {
+func (g *splitIngress) track(parent context.Context) (request context.Context, finish func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	ctx, stopRequest := context.WithCancelCause(parent)

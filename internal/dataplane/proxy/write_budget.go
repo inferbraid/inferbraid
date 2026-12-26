@@ -29,7 +29,7 @@ type budgetWriter struct {
 
 // BindAttemptWrites interrupts a blocked downstream write when the active
 // attempt loses authorization. Binding and unbinding run on the handler.
-func BindAttemptWrites(w http.ResponseWriter, ctx context.Context) func() {
+func BindAttemptWrites(ctx context.Context, w http.ResponseWriter) func() {
 	for {
 		if b, ok := w.(*budgetWriter); ok {
 			b.attempt = ctx

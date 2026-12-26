@@ -41,7 +41,7 @@ func TestSplitStalledWrite(t *testing.T) {
 				var err error
 				done := make(chan struct{})
 				handler := WithWriteBudget(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					defer BindAttemptWrites(w, ctx)()
+					defer BindAttemptWrites(ctx, w)()
 					w.Header().Set("Content-Type", "text/event-stream")
 					_, err = w.Write([]byte("data: frame\n\n"))
 				}), 5*time.Second)

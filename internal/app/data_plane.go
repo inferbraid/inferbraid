@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -446,6 +447,13 @@ func (d *splitDataPlane) process(
 	messages []syncv1.ControlMessage,
 ) ([]syncv1.ControlMessage, error) {
 	var replies []syncv1.ControlMessage
+	var obsolete []string
+	session := d.session
+	defer func() {
+		for _, id := range slices.Backward(obsolete) {
+			session.DiscardPrepared(id)
+		}
+	}()
 	for _, message := range prioritizeControlMessages(messages) {
 		switch {
 		case message.HelloAck != nil:
@@ -566,7 +574,7 @@ func (d *splitDataPlane) process(
 			// before discarding an obsolete candidate.
 			if n := message.Nack; n.Stage == "prepare" && n.ReleaseID != "" &&
 				(n.Reason == "no_active_warming" || n.Reason == "release_id_mismatch") {
-				defer d.session.DiscardPrepared(n.ReleaseID)
+				obsolete = append(obsolete, n.ReleaseID)
 				continue
 			}
 			if message.Nack.Stage == "discovery" {

@@ -39,9 +39,9 @@ func b1Run(t *testing.T, program string, args ...string) {
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 }
 
-func b1Plugins(t *testing.T, addr string, missing bool) (string, func()) {
+func b1Plugins(t *testing.T, addr string, missing bool) (catalog string, startSecond func()) {
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	writeFixture(t, dir, "addr", []byte(addr))
