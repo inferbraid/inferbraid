@@ -10,6 +10,8 @@ import (
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/internal/app"
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	"github.com/inferbraid/inferbraid/internal/testutil/mockopenai"
 )
 
@@ -39,7 +41,8 @@ func TestEngineLoadGateway(t *testing.T) {
 				t.Cleanup(server.Close)
 				endpoints = append(endpoints, adminv1.Endpoint{ID: fmt.Sprintf("ep-%d", index), Generation: "one", Selectable: true, Address: server.URL, Capabilities: map[string]string{"metrics_text": metric + " 1", "metrics_url": "http://ignored.invalid/metrics"}})
 			}
-			p := startFullProcess(t, tempStore(t))
+			facts := attribution.New(512)
+			p := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) { opt.Attribution = facts })
 			defer p.stop(t)
 			client := &http.Client{Timeout: 5 * time.Second}
 			set := putFullDeclarations(t, client, p.admin, endpoints[0].Address, endpoints[1].Address, "self_hosted")
@@ -71,7 +74,20 @@ func TestEngineLoadGateway(t *testing.T) {
 					if resp.StatusCode != 200 || delta+mocks[1-target].ChatRequests.Load()-other != 1 {
 						t.Fatalf("unexpected send status %d", resp.StatusCode)
 					}
+					var lookup, selection attribution.Record
+					for len(facts.Records()) > 0 {
+						r := <-facts.Records()
+						switch r.Phase {
+						case "engine_lookup":
+							lookup = r
+						case "target_selected":
+							selection = r
+						}
+					}
 					if delta == 1 {
+						if streak == 4 && (lookup.Result != "fresh" || !lookup.SignalAgeKnown || lookup.SignalAgeMillis >= 15000 || lookup.SignalSource != engine+".prom.v1" || lookup.AttemptID == "" || lookup.AttemptID != selection.AttemptID || selection.EndpointID != endpoints[target].ID || selection.EndpointGeneration != "one" || facts.Dropped() != 0) {
+							t.Fatalf("lookup %+v selection %+v", lookup, selection)
+						}
 						streak++
 					} else {
 						streak = 0

@@ -249,7 +249,15 @@ func (i *instance) Authenticate(ctx context.Context, in plugin.AuthInput) (plugi
 	}
 	if i.store != nil {
 		scope := entryScopeFrom(ctx)
-		if res, ok := i.store.Lookup(scope.namespace, scope.entryID, token); ok {
+		lookup := i.store.Lookup
+		if tracked, ok := i.store.(interface {
+			LookupContext(context.Context, string, string, string) (plugin.AuthResult, bool)
+		}); ok {
+			lookup = func(namespace, entryID, token string) (plugin.AuthResult, bool) {
+				return tracked.LookupContext(ctx, namespace, entryID, token)
+			}
+		}
+		if res, ok := lookup(scope.namespace, scope.entryID, token); ok {
 			return i.resultFor(keyBinding{
 				Subject:       res.Subject.ID,
 				Attrs:         res.Attrs,

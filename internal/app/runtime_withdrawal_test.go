@@ -15,6 +15,7 @@ import (
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
 	"github.com/inferbraid/inferbraid/internal/control/release"
+	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/internal/control/store/sqlite"
 	"github.com/inferbraid/inferbraid/internal/control/withdrawal"
 )
@@ -36,7 +37,7 @@ func TestSplitExchangeRetriesDurableDrainAfterControlTakeover(t *testing.T) {
 		return coordinator
 	}
 	newCP := func() *controlPlaneRuntime {
-		return &controlPlaneRuntime{store: st, group: group, bindings: credentials.NewMemoryBindings(),
+		return &controlPlaneRuntime{store: st, group: group, bindings: credentials.NewMemoryBindings(), revocations: newSplitRevocationHub(st, revocations.NewAuthority(st)),
 			withdrawals: newWithdrawalService(st, coordinator()), sessions: make(map[string]*remoteSession)}
 	}
 	exchange := func(cp *controlPlaneRuntime, connection string, status int, messages ...syncv1.ControlMessage) controlExchangeResponse {
@@ -76,9 +77,10 @@ func TestSplitExchangeRetriesDurableDrainAfterControlTakeover(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	hello := syncv1.ControlMessage{Hello: &syncv1.Hello{InstanceID: instance, SyncVersions: []string{"sync/v1"}}}
+	hello := syncv1.ControlMessage{Hello: &syncv1.Hello{InstanceID: instance, SyncVersions: []string{"sync/v1"}, Capabilities: []string{splitIngressCapability}}}
 	first := exchange(cp, "", http.StatusOK, hello)
 	oldGen := first.Messages[0].HelloAck.SessionGeneration
+	exchange(cp, first.ConnectionID, http.StatusOK, splitRefresh(group, oldGen))
 	exchange(cp, first.ConnectionID, http.StatusOK,
 		syncv1.ControlMessage{Applied: &syncv1.Applied{Revision: revision, PlanDigest: digest, SessionGeneration: oldGen}},
 		syncv1.ControlMessage{RequestAdmission: &syncv1.RequestAdmission{Revision: revision, PlanDigest: digest, SessionGeneration: oldGen}})

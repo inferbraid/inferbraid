@@ -238,6 +238,9 @@ func runSplitDeploymentMTLSFailoverAndGate(
 	assertTLSRejected(t, mtlsClient(oldLeafNewRoots), cp2AdminURL+"/readyz", false) // New server rejects the old leaf.
 	waitProcessStatus(t, dataClient, dp1URL+"/readyz", dp1, http.StatusServiceUnavailable)
 	waitProcessStatus(t, dataClient, dp2URL+"/readyz", dp2, http.StatusServiceUnavailable)
+	for _, endpoint := range []string{dp1URL, dp2URL} {
+		assertSplitBlocked(t, dataClient, endpoint, mock)
+	}
 	for _, options := range []app.ServeOptions{dp1Options, dp2Options, crossOptions} {
 		cert, key := rotated.ClientFilesWithURI(t, dpPeerURI(options.ReleaseGroup, options.ServiceID))
 		replaceFixture(t, options.TLSCertFile, cert)
@@ -842,10 +845,21 @@ func assertDiagnostics(t *testing.T, client *http.Client, adminURL string) {
 	}
 }
 
-// An empty model expects caller rejection, with no request reaching the mock.
-func assertInference(t *testing.T, client *http.Client, dataURL string, mock *mockopenai.Server, token, wantModel string) {
+func assertSplitBlocked(t *testing.T, client *http.Client, dataURL string, mock *mockopenai.Server) {
 	t.Helper()
 	before := mock.ChatRequests.Load()
+	response, err := client.Do(splitInferenceRequest(t, dataURL, callerToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable || mock.ChatRequests.Load() != before {
+		t.Fatalf("isolated static caller: status=%d calls=%d, want 503 and zero extra calls", response.StatusCode, mock.ChatRequests.Load())
+	}
+}
+
+func splitInferenceRequest(t *testing.T, dataURL, token string) *http.Request {
+	t.Helper()
 	payload := []byte(`{"model":"mock-gpt","messages":[{"role":"user","content":"hello"}]}`)
 	request, _ := http.NewRequestWithContext(
 		t.Context(),
@@ -858,6 +872,14 @@ func assertInference(t *testing.T, client *http.Client, dataURL string, mock *mo
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
+	return request
+}
+
+// An empty model expects caller rejection, with no request reaching the mock.
+func assertInference(t *testing.T, client *http.Client, dataURL string, mock *mockopenai.Server, token, wantModel string) {
+	t.Helper()
+	before := mock.ChatRequests.Load()
+	request := splitInferenceRequest(t, dataURL, token)
 	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)

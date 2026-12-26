@@ -13,6 +13,8 @@ import (
 )
 
 var (
+	// ErrLeaseLost stops inference when exclusive use cannot be confirmed.
+	ErrLeaseLost = errors.New("attempt: lease no longer confirmed")
 	// ErrUnauthorizedFallback prevents a fallback from widening authorization.
 	ErrUnauthorizedFallback = errors.New("attempt: fallback target is not authorized")
 	// ErrLeaseRejected is a business rejection from an admission stage.
@@ -71,6 +73,7 @@ type Coordinator struct {
 	cancel    context.CancelFunc
 	requestID string
 	clock     Clock
+	reserve   time.Duration
 	auth      Authorization
 
 	requestOutcomes map[string]admissionOutcome
@@ -101,9 +104,10 @@ func NewCoordinator(
 	if clock == nil {
 		clock = wallClock{}
 	}
+	window, _ := parent.Value(windowKey{}).(sendWindow)
 	ctx, cancel := context.WithCancel(parent)
 	return &Coordinator{
-		ctx: ctx, cancel: cancel, requestID: requestID, clock: clock,
+		ctx: ctx, cancel: cancel, requestID: requestID, clock: clock, reserve: window.reserve,
 		auth: authorization, requestOutcomes: make(map[string]admissionOutcome),
 		leaseIDs:      make(map[string]*leaseHandle),
 		currentOwners: make(map[string]LeaseOwner),
@@ -122,19 +126,23 @@ func (c *Coordinator) Maintain(parent context.Context) context.Context {
 	}
 	c.maintainOnce.Do(func() {
 		ctx, cancel := context.WithCancelCause(parent)
+		if c.reserve > 0 {
+			context.AfterFunc(c.ctx, func() { cancel(ErrLeaseLost) })
+			ctx = WithSendWindow(ctx, c.reserve, func() bool { return CanSend(parent) && c.ctx.Err() == nil && !c.HasExpiredLease() })
+		}
 		c.maintainCtx, c.stopMaintain = ctx, cancel
 		c.maintainWG.Go(func() { c.runRenewals(ctx) })
 	})
 	return c.maintainCtx
 }
 
-// HasExpiredLease reports a lease that is already past its hard expiry.
+// HasExpiredLease includes the stop reserve for split requests.
 func (c *Coordinator) HasExpiredLease() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.clock.Now()
+	now := c.clock.Now().Add(c.reserve)
 	for _, handle := range c.leaseIDs {
-		if !handle.lease.ExpiresAt.IsZero() && !handle.lease.ExpiresAt.After(now) {
+		if (c.reserve > 0 || !handle.lease.ExpiresAt.IsZero()) && !handle.lease.ExpiresAt.After(now) {
 			return true
 		}
 	}
@@ -170,7 +178,7 @@ func (c *Coordinator) renewDue(ctx context.Context) {
 		if handle.lease.ExpiresAt.IsZero() {
 			continue
 		}
-		if until := handle.lease.ExpiresAt.Sub(now); until > 0 && until <= 2*time.Second {
+		if until := handle.lease.ExpiresAt.Sub(now); until > c.reserve && until <= 2*time.Second+c.reserve {
 			handle.renewRound++
 			renewals = append(renewals, due{id: id, round: handle.renewRound})
 		}
@@ -321,23 +329,37 @@ func (c *Coordinator) Renew(ctx context.Context, leaseID string, round uint64) e
 		return fmt.Errorf("attempt: lease %q is not tracked", leaseID)
 	}
 	lease, owner := handle.lease, handle.owner
+	if c.reserve > 0 && (c.ctx.Err() != nil || !c.clock.Now().Add(c.reserve).Before(lease.ExpiresAt)) {
+		c.cancel()
+		c.mu.Unlock()
+		return ErrLeaseLost
+	}
 	key := handle.baseKey + "/renew/" + strconv.FormatUint(round, 10)
 	c.mu.Unlock()
 
 	renewed, err := owner.RenewLease(ctx, lease, key)
-	if err != nil {
-		return err
-	}
-	if renewed.ID != lease.ID || renewed.Scope != lease.Scope ||
-		renewed.ResourceID != lease.ResourceID {
-		return ErrLeaseScope
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if current := c.leaseIDs[leaseID]; current == handle {
-		handle.lease = renewed
-		c.scheduleExpiryLocked(handle)
+	if c.leaseIDs[leaseID] != handle {
+		return nil
 	}
+	if err == nil && (renewed.ID != lease.ID || renewed.Scope != lease.Scope || renewed.ResourceID != lease.ResourceID) {
+		err = ErrLeaseScope
+	}
+	if err != nil {
+		if c.reserve > 0 {
+			c.cancel()
+		}
+		return err
+	}
+
+	if c.reserve > 0 && (ctx.Err() != nil || c.ctx.Err() != nil || !c.clock.Now().Add(c.reserve).Before(lease.ExpiresAt) ||
+		renewed.IdempotencyKey != lease.IdempotencyKey || !renewed.ExpiresAt.After(lease.ExpiresAt) || !handle.lease.ExpiresAt.Equal(lease.ExpiresAt)) {
+		c.cancel()
+		return ErrLeaseLost
+	}
+	handle.lease = renewed
+	c.scheduleExpiryLocked(handle)
 	return nil
 }
 
@@ -413,20 +435,25 @@ func (c *Coordinator) recordResultLocked(
 func (c *Coordinator) scheduleExpiryLocked(handle *leaseHandle) {
 	handle.expiryID++
 	id := handle.expiryID
-	if handle.lease.ExpiresAt.IsZero() {
+	if handle.lease.ExpiresAt.IsZero() && c.reserve == 0 {
 		return
 	}
-	delay := handle.lease.ExpiresAt.Sub(c.clock.Now())
+	delay := handle.lease.ExpiresAt.Sub(c.clock.Now().Add(c.reserve))
 	if delay <= 0 {
 		c.cancel()
 		return
 	}
+	leaseID := handle.lease.ID
 	deadline := c.clock.After(delay)
 	go func() {
-		<-deadline
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-deadline:
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.leaseIDs[handle.lease.ID] == handle && handle.expiryID == id {
+		if c.leaseIDs[leaseID] == handle && handle.expiryID == id {
 			c.cancel()
 		}
 	}()

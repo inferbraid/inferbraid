@@ -48,14 +48,19 @@ func TestA3ScopedEvidence(t *testing.T) {
 			} else {
 				base = mergedAdminHandler(s.Handler(), nil, declarationVersions{})
 				tr := attribution.Trace{Buffer: opt.Attribution}
-				for _, phase := range []string{"dispatch", "dispatch_result"} {
-					tr.Publish(attribution.Record{Namespace: "a", ReleaseGroup: "group-a", RequestID: "id", AttemptID: f.AttemptID, Revision: "pinned", Phase: phase})
+				for _, phase := range []string{"dispatch", "engine_lookup", "dispatch_result"} {
+					record := attribution.Record{Namespace: "a", ReleaseGroup: "group-a", RequestID: "id", AttemptID: f.AttemptID, Revision: "pinned", Phase: phase}
+					if phase == "engine_lookup" {
+						record.SignalName, record.SignalSource, record.EndpointGeneration = "private-metric", "private-source", "private-generation"
+						record.SignalAgeKnown, record.SignalAgeMillis = true, 123
+					}
+					tr.Publish(record)
 				}
 				deadline := time.Now().Add(time.Second)
-				for len(store.Executions("a", "group-a", "id", "").Items) < 2 && time.Now().Before(deadline) {
+				for len(store.Executions("a", "group-a", "id", "").Items) < 3 && time.Now().Before(deadline) {
 					time.Sleep(time.Millisecond)
 				}
-				if p := store.Executions("a", "group-a", "id", ""); len(p.Items) != 2 || p.Items[0].DurationUs == nil {
+				if p := store.Executions("a", "group-a", "id", ""); len(p.Items) != 3 || p.Items[0].DurationUs == nil {
 					t.Fatal(p)
 				}
 			}
@@ -87,6 +92,9 @@ func TestA3ScopedEvidence(t *testing.T) {
 				var raw json.RawMessage
 				err = json.NewDecoder(res.Body).Decode(&raw)
 				_ = res.Body.Close()
+				if mode == "merged" && (strings.Contains(string(raw), "engine_lookup") != tc.pin || strings.Contains(string(raw), "private-") || strings.Contains(string(raw), "signalAge")) {
+					t.Fatalf("unexpected engine projection: %s", raw)
+				}
 				if err != nil || res.StatusCode != tc.code || strings.Contains(string(raw), "foreign") || strings.Contains(string(raw), "forged") || strings.Contains(string(raw), "pinned") != tc.pin {
 					t.Errorf("%s %d %s %v", tc.query, res.StatusCode, raw, err)
 				}

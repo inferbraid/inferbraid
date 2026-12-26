@@ -4,6 +4,7 @@ package signals
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 
@@ -185,11 +186,19 @@ func (s *Store) NewScope() *Store {
 	return NewStore(s.clock)
 }
 
+// EngineEvidence describes the oldest sample or the first failed lookup.
+type EngineEvidence struct {
+	EndpointID, Generation, Source, Result string
+	Age                                    time.Duration
+	AgeKnown                               bool
+}
+
 // EngineValues reads one pool's complete metric at one instant. The compiler
 // permits a single engine source. Mixed sources are not comparable.
-func (s *Store) EngineValues(ctx context.Context, candidates []plugin.Candidate, name string) ([]float64, error) {
+func (s *Store) EngineValues(ctx context.Context, candidates []plugin.Candidate, name string) ([]float64, EngineEvidence, error) {
+	var evidence EngineEvidence
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, EngineEvidence{}, err
 	}
 	values := make([]float64, len(candidates))
 	s.mu.RLock()
@@ -198,24 +207,49 @@ func (s *Store) EngineValues(ctx context.Context, candidates []plugin.Candidate,
 	source := ""
 	for i, c := range candidates {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, EngineEvidence{}, err
 		}
-		found := false
+		current := EngineEvidence{EndpointID: c.ID, Generation: c.Generation, Result: "missing"}
 		for _, src := range []string{SourceVLLMProm, SourceSGLangProm} {
 			r, ok := s.byKey[Key{EndpointID: c.ID, Generation: c.Generation, Name: name, Source: src}]
-			if !ok || !isFresh(r.Signal, now) {
+			if !ok {
 				continue
 			}
-			if found || (source != "" && source != src) {
-				return nil, nil
+			sig := r.Signal
+			age := now.Sub(sig.SampledAt)
+			fresh := isFresh(sig, now) && !sig.SampledAt.IsZero() && age >= 0
+			if current.Result == "fresh" && !fresh {
+				continue
 			}
-			found = true
-			source = src
-			values[i] = r.Signal.Value
+			if fresh && (current.Result == "fresh" || (source != "" && source != src)) {
+				return nil, EngineEvidence{EndpointID: c.ID, Generation: c.Generation, Result: "mixed_sources"}, nil
+			}
+			current.Source = src
+			current.AgeKnown = !sig.SampledAt.IsZero() && age >= 0
+			current.Age = age
+			switch {
+			case !current.AgeKnown:
+				current.Result = "invalid_time"
+			case sig.ExpiresAt.Equal(sig.SampledAt):
+				current.Result = "withdrawn"
+			case !fresh:
+				current.Result = "expired"
+			default:
+				current.Result = "fresh"
+				source = src
+				values[i] = sig.Value
+			}
 		}
-		if !found {
-			return nil, nil
+		if current.Result != "fresh" {
+			return nil, current, nil
+		}
+		if v := values[i]; name == SignalLoadWaitingRequests && (v < 0 || math.Trunc(v) != v || math.IsInf(v, 0)) {
+			current.Result = "invalid_value"
+			return nil, current, nil
+		}
+		if !evidence.AgeKnown || current.Age > evidence.Age {
+			evidence = current
 		}
 	}
-	return values, nil
+	return values, evidence, nil
 }

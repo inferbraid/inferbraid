@@ -25,7 +25,7 @@
 | 外置准入与观察插件 | 已实现 | 通过本地 gRPC 挂载第三方 RequestAdmit（按调用方做 RPM / 并发限制，计数器放在插件自有的 Redis 等存储，Core 不依赖 Redis）与 Observer（异步、有界、尽力而为地投递版本化用量事件）。拒绝返回 429 且零上游调用，必需插件缺失时失败关闭返回 503。 |
 | 配置管理与运维 | 已实现 | 通过内置 Dashboard 管理配置和查看状态，使用 Dashboard、CLI 或 Admin REST 确认发布和回滚。合并模式支持路由解释（Explain）。 |
 | 可用性与生命周期 | 已实现 | 发布版本化计划，在可安全重试时跨池切换，并对待替换实例摘流。能否无损摘流取决于入口配置。 |
-| 引擎信号 | 模拟验证 | 静态自托管池的 `metricsCollectors` 仅挂载一个默认配置的 `vllm@builtin` 或 `sglang@builtin`。每 5 秒采集端点同源 `/metrics`，禁止重定向，最多 4 MiB。可选 L2 Score `engine-load@builtin` 支持 `{"metric":"queue"}`、`kv_usage` 或 `prefix_ratio`。任一候选缺失、过期（15 秒）或换代即跳过该评分。GPU 缓存占用、聚合前缀命中率不能证明 GPU 利用率或单请求缓存命中。[模拟网关测试](../tests/e2e/full/engine_load_test.go)。 |
+| 引擎信号 | 模拟验证 | 静态自托管池的 `metricsCollectors` 仅挂载一个默认配置的 `vllm@builtin` 或 `sglang@builtin`。每 5 秒采集端点同源 `/metrics`，禁止重定向，最多 4 MiB。可选 L2 Score `engine-load@builtin` 支持 `{"metric":"queue"}`、`kv_usage` 或 `prefix_ratio`。任一候选缺失、过期（15 秒）或换代即跳过该评分。GPU 缓存占用、聚合前缀命中率不能证明 GPU 利用率或单请求缓存命中。[模拟网关测试](../tests/e2e/full/engine_load_test.go) · [队列对照](engine-comparison.zh-CN.md)。 |
 | GPU 和会话偏好 | 模拟验证 | `engine-load@builtin` 的 `gpu_percent` 使用同源单条 `DCGM_FI_DEV_GPU_UTIL`（0–100），多设备序列立即撤销对应端点代次的旧 GPU 值，直到所有候选恢复新鲜单序列才重新评分。可选 L2 Score `session-sticky@builtin` 仅允许 `{"sessionHeader":"X-InferBraid-Session"}`。评分插件只收到按命名空间、主体和路由隔离的摘要。忽略缺失、重复、凭证、不可打印或超过 128 字节的提示。会话亲和不授予状态所有权。 Admin Explain 没有在线会话摘要，会标记 `affinity_hint_absent`，选中端点可能与在线请求不同。 |
 | 可观测性与用量 | 已实现 | 查看指标和脱敏事件，收集上游报告的 Token 用量。Core 不做计费。 |
 | Dashboard 运维控制台 | 已实现 | 使用内嵌控制台的观测 / 接入 / 配置 / 运维四个分区、Schema 驱动的插件表单、厂商预设、上游测活与模型同步、发布历史与回滚、撤销管理；提供中英文界面和浅色 / 深色 / 跟随系统主题。 |
@@ -66,6 +66,20 @@
 人工发布和回滚须在预览时固定 requestId，确认时原样提交输入和签发进程的 `previewRef`。CLI、Admin API 和 Dashboard 均已接入。Dashboard 固定链接绑定组和发布 ID，分别展示该次目标、当前期望和本地应用版本，缺证据时显示未知。响应丢失时按组和 requestId 调用 `GET /admin/v1/release-requests`，得到发布 ID 后查详情。独占写者可通过 `GET /admin/v1/release-inventory` 查询登记清单，按写者代次提交非空完整批次并显式列出移除项。草稿仍受保护，Operator 已接入该清单。详见 [Admin 契约](../api/admin/v1/README.md)。
 
 准备 Go 1.26.12 和 Docker，在 `dashboard/` 下执行 `npm ci`，再从仓库根目录执行 `bash scripts/test-a2-functional.sh`。Redis 夹具保持同一条流跨越准备失败和恢复。两个仓外独立构建的评分器对同一组端点评分，内置 Pick 取最高分。两慢一快观察端与宿主遥测在流结束前联验，随后结束流并回滚。评分故障、撤销和 Dashboard 分项运行，未覆盖多 DP 部署或真实浏览器会话。
+
+### 拆分网关准入（Beta.1，实验性）
+
+只允许已验证的 CP/DP 组合接流。[旧版本实测](https://github.com/inferbraid/inferbraid/blob/b5258caf03a29ffbcece1b1db4df13873a65a49d/tests/upgrade/mixed.zh-CN.md)中，`ecf18551` 和 `e663c553` 双向均能同步，两个方向均禁止混版接流。升级前先隔离旧 DP 的所有入口并排空，升级 CP 和 DP 后逐台取得新会话、权威撤销刷新和准入证明再开放。回退执行相同步骤，不得复用旧授权。
+
+已有状态的拆分 CP 每次重启均须[一次性冷启动见证](split-recovery.zh-CN.md)。缺证时 Admin 就绪和控制交换返回 503。
+
+`hello.capabilities` 中的 `split-ingress@v1` 只用于兼容性筛选。缺少标识的会话可同步，但不能取得新准入或计入已准入成员。替换会话保留排空所需的准入代次，须重新核准。同步响应可选字段 `admission` 包含准入授权和发布组撤销水位。新拆分 DP 缺证时以 HTTP 503 拒绝推理。CP 就绪、同步成功和准入计数均不能证明入口隔离或实际接流。合并模式不启用此屏障。
+
+每次请求均在本地核对会话、准入代次、已应用版本及摘要和水位，覆盖旧连接新流和静态密钥。入口授权从本地发起同步起最长 30 秒，独立的权威撤销证明从本地发起刷新起最长 5 秒，心跳和推送均不能续期。会话丢失即停止新准入。授权持续有效时在途请求可完成。恢复需取得当前准入授权且视图新鲜、已追平。准入中断前的排队请求不能在恢复后继续发送。
+
+拆分宿主在发送前再次检查，按撤销证明、CallerKey 证明、密钥有效期和已确认租约中最早的适用期限提前取消。实验预留 200 毫秒时钟误差、2 秒停止时间和 25 毫秒定时器调度时间。证明在 t0 + 4.9 秒到期时，定时器目标为 t0 + 2.675 秒。租约剩余时间须大于 2.225 秒。等待续租不能顺延期限，续租失败或结果无效即停止本次尝试。缺少宽限资格证据，常规和紧急撤销均在应用时取消受影响的在途请求。CallerKey 代次变更会取消基于旧集合认证的全部请求。
+
+拆分 HTTP 监听器最多允许 64 个并发请求，写超时最长 5 秒，保留更低配置。标准 SSE 代理每流最多暂存 1 MiB 待发帧数据，每监听器合计最多 64 MiB，不含用量采集、运行时开销和传输缓冲。运行 `go test -race ./internal/app -run '^TestSplitIngressStopTimeline$' -v -count=2` 查看合成 t0、宿主调用取消和回环后端退出时间。上述预算假定 CP 可信、账本已追平，尚未证明生产时钟误差和后端停止上界。恢复账本时效、L7 隔离及 Redis 租约对账仍需部署实证。
 
 ## 路线图
 

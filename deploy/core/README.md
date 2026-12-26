@@ -6,6 +6,12 @@ The rendered manifests start one control-plane (CP) replica and one data-plane
 Deployment rollout and prevents overlapping DPs from using the same stable
 identity. Upgrades can interrupt service; this is not an HA topology.
 
+**Before every restart of a split CP with a populated Store**, provision an
+[independent one-use witness](../../docs/split-recovery.md) and configure
+`--recovery-socket` and `--recovery-generation`. The default manifests do
+not provision this witness. Restarting them unchanged leaves the CP unready
+with HTTP 503 on Admin `/readyz`, even when control `/healthz` succeeds.
+
 ## Required credentials
 
 Create these objects in the deployment namespace before applying the manifests:

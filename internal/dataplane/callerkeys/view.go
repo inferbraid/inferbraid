@@ -3,6 +3,7 @@
 package callerkeys
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -240,9 +241,30 @@ func fresh(snapshot *compiledSnapshot, now time.Time) bool {
 	return age >= 0 && age < MaxFreshness
 }
 
+type useKey struct{}
+
+// WithUse binds a split request to the exact ordered snapshot used for auth.
+func WithUse(ctx context.Context, bind func(uint64, time.Time) bool) context.Context {
+	return context.WithValue(ctx, useKey{}, bind)
+}
+
+// Proof returns the last verified generation and its local freshness limit.
+func (v *View) Proof() (uint64, time.Time) {
+	cur := v.snap.Load()
+	if !fresh(cur, v.clock()) {
+		return 0, time.Time{}
+	}
+	return cur.generation, cur.checkedAt.Add(MaxFreshness)
+}
+
 // Lookup verifies a raw caller token against active keys in namespace (scoped
 // to entryID when allowedEntries is non-empty).
 func (v *View) Lookup(namespace, entryID, token string) (plugin.AuthResult, bool) {
+	return v.LookupContext(context.Background(), namespace, entryID, token)
+}
+
+// LookupContext additionally registers the authorization deadline when tracked.
+func (v *View) LookupContext(ctx context.Context, namespace, entryID, token string) (plugin.AuthResult, bool) {
 	if v == nil || token == "" {
 		return plugin.AuthResult{}, false
 	}
@@ -270,6 +292,9 @@ func (v *View) Lookup(namespace, entryID, token string) (plugin.AuthResult, bool
 		_, _ = sum.Write(candidate.salt)
 		_, _ = sum.Write([]byte(token))
 		if subtle.ConstantTimeCompare(sum.Sum(nil), candidate.hash) == 1 {
+			if bind, ok := ctx.Value(useKey{}).(func(uint64, time.Time) bool); ok && !bind(cur.generation, candidate.expiresAt) {
+				return plugin.AuthResult{}, false
+			}
 			attrs := meta.Attrs{}
 			if len(candidate.attrs) > 0 {
 				maps.Copy(attrs, candidate.attrs)

@@ -252,7 +252,13 @@ func (s *Server) Handler() http.Handler {
 			writeJSON(w, status, map[string]string{"error": "overloaded", "reason": "admission_queue_full"})
 			return
 		}
-		defer release()
+		if release != nil {
+			defer release()
+		}
+		if release == nil || !attempt.CanSend(r.Context()) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "request_not_admitted", "reason": "request_not_admitted"})
+			return
+		}
 		s.Mux.ServeHTTP(w, r)
 	})
 }
@@ -559,6 +565,11 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		}
 		route.RequiredCapabilities = append(append([]string(nil), route.RequiredCapabilities...), required...)
 	}
+	if attempt.Guarded(r.Context()) && !attempt.CanSend(r.Context()) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "request_not_admitted"})
+		emitRequest(requestFailed, "not_admitted", "authorization_expired", "", 0)
+		return
+	}
 	decision, err := runtime.Runner.Decide(r.Context(), pipeline.DecisionRequest{
 		Trace: facts, Plan: applied, Entry: entry, Route: route,
 		Meta: meta.RequestMeta{
@@ -619,6 +630,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		if facts != nil {
 			rec := facts.Base
 			rec.AttemptID = fmt.Sprintf("%s/attempt/%d", requestID, decision.Attempt+1)
+			rec.EndpointGeneration = decision.Endpoint.Generation
 			rec.Phase, rec.PoolID, rec.EndpointID = "target_selected", decision.Pool.ID, decision.Endpoint.ID
 			facts.Publish(rec)
 		}
@@ -706,7 +718,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			return
 		}
 		leaseCtx = decision.MaintainLeases(r.Context())
-		if errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable) {
+		if !attempt.CanSend(leaseCtx) {
 			finishReason, failureKind, resultLabel = plugin.FinishReasonTimeout, "lease_unavailable", "lease_unavailable"
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "lease_unavailable"})
 			return
@@ -760,6 +772,10 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			trace.captureUsage(usage)
 			emitUsage(emit, requestID, attemptID, entry, route, decision.Pool.ID, resultLabel, usage)
 		}
+		var unbind func()
+		if attempt.Guarded(attemptCtx) {
+			unbind = proxy.BindAttemptWrites(attemptCtx, w)
+		}
 		if planExecutor != nil {
 			proxyResult, proxyErr = planExecutor.Execute(attemptCtx, PlanExecutionRequest{
 				RequestID: requestID, AttemptID: attemptID, Attempt: attemptNo,
@@ -810,6 +826,9 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				TotalTimeout: s.RequestTimeout, UsageSink: usageSink, TransformJSON: transformJSON, ValidateFrame: validateFrame,
 			})
 		}
+		if unbind != nil {
+			unbind()
+		}
 		if facts != nil {
 			record := facts.Base
 			record.AttemptID, record.PoolID, record.EndpointID = attemptID, decision.Pool.ID, decision.Endpoint.ID
@@ -837,9 +856,11 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				emitFirstToken(emit, requestID, attemptID, entry, route, decision.Pool.ID, proxyResult.FirstContentLatency)
 			}
 			switch {
+			case errors.Is(context.Cause(leaseCtx), attempt.ErrAuthorizationExpired):
+				finishReason, failureKind = plugin.FinishReasonCanceled, "authorization_expired"
 			case revoked:
 				finishReason, failureKind = plugin.FinishReasonCanceled, "version_revoked"
-			case errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable):
+			case errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable), errors.Is(context.Cause(leaseCtx), attempt.ErrLeaseLost):
 				finishReason, failureKind = plugin.FinishReasonTimeout, "lease_unavailable"
 			case errors.Is(proxyErr, context.Canceled):
 				finishReason, failureKind = plugin.FinishReasonCanceled, "client_canceled"
@@ -870,6 +891,12 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			return
 		}
 		kind := classifyFailure(proxyResult, proxyErr)
+		if errors.Is(context.Cause(leaseCtx), attempt.ErrAuthorizationExpired) {
+			kind = "authorization_expired"
+		}
+		if errors.Is(context.Cause(leaseCtx), attempt.ErrLeaseLost) {
+			kind = "lease_unavailable"
+		}
 		failureKind, resultLabel = kind, "upstream_failed"
 		switch {
 		case errors.Is(proxyErr, context.Canceled):
@@ -887,7 +914,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		policy := attempt.ReplayPolicy{
 			MaxReplayBytes: s.MaxReplayBufferBytes, ReplayBytes: int64(len(decisionBody)),
 			RemainingAttempts:   decision.AttemptBudget - attemptNo,
-			WithinDeadline:      r.Context().Err() == nil,
+			WithinDeadline:      attempt.CanSend(leaseCtx),
 			DownstreamCommitted: proxyResult.Committed,
 		}
 		if !attempt.CanReplay(proxyResult.Evidence, policy) {
@@ -910,7 +937,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	case errors.Is(proxyErr, context.DeadlineExceeded):
 		status = http.StatusGatewayTimeout
 	case resultEvidenceRejected(proxyResult) || errors.Is(proxyErr, attempt.ErrTargetRejected) ||
-		errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable):
+		errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable) || !attempt.CanSend(leaseCtx):
 		status = http.StatusServiceUnavailable
 	case proxyResult.BusinessRejected && proxyResult.StatusCode > 0:
 		status = proxyResult.StatusCode

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -21,8 +22,25 @@ func WithWriteBudget(handler http.Handler, timeout time.Duration) http.Handler {
 type budgetWriter struct {
 	http.ResponseWriter
 	timeout time.Duration
+	attempt context.Context
 	started bool
 	stream  bool
+}
+
+// BindAttemptWrites interrupts a blocked downstream write when the active
+// attempt loses authorization. Binding and unbinding run on the handler.
+func BindAttemptWrites(ctx context.Context, w http.ResponseWriter) func() {
+	for {
+		if b, ok := w.(*budgetWriter); ok {
+			b.attempt = ctx
+			return func() { b.attempt = nil }
+		}
+		next, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return func() {}
+		}
+		w = next.Unwrap()
+	}
 }
 
 func (w *budgetWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -42,11 +60,28 @@ func (w *budgetWriter) Write(p []byte) (int, error) {
 	if !w.started {
 		w.WriteHeader(http.StatusOK)
 	}
+	controller := http.NewResponseController(w.ResponseWriter)
+	if w.stream {
+		_ = controller.SetWriteDeadline(time.Now().Add(w.timeout))
+	}
+	if ctx := w.attempt; ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		done := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			defer close(done)
+			_ = controller.SetWriteDeadline(time.Now())
+		})
+		defer func() {
+			if !stop() {
+				<-done
+			}
+		}()
+	}
 	if !w.stream {
 		return w.ResponseWriter.Write(p)
 	}
-	controller := http.NewResponseController(w.ResponseWriter)
-	_ = controller.SetWriteDeadline(time.Now().Add(w.timeout))
 	// Arm the deadline only while writing or flushing; waiting upstream is
 	// bounded separately by the stream's first-content and idle deadlines.
 	defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()

@@ -23,7 +23,7 @@ const (
 
 // TestSplitTelemetryIngestAndControlPlaneOutage verifies that an enabled split
 // data plane sends redacted terminal events to the control-plane mTLS ingest
-// endpoint asynchronously, and that inference keeps working when the control
+// endpoint asynchronously, and that new inference fails locally after the control
 // plane disappears. It reuses the process harness from split_deployment_test.go.
 func TestSplitTelemetryIngestAndControlPlaneOutage(t *testing.T) {
 	certificates := testutil.NewTestCertificates(t)
@@ -74,7 +74,10 @@ func TestSplitTelemetryIngestAndControlPlaneOutage(t *testing.T) {
 	assertSplitTelemetryRedaction(t, rawLogs, row, requestID)
 
 	stopProcess(t, cp)
-	_, elapsed := sendSplitTelemetryInference(t, dataClient, dpURL, mock, splitTelemetryPrompt+"-after-cp-stop")
+	waitProcessStatus(t, dataClient, dpURL+"/readyz", dp, http.StatusServiceUnavailable)
+	start := time.Now()
+	assertSplitBlocked(t, dataClient, dpURL, mock)
+	elapsed := time.Since(start)
 	// The ingest timeout is 2s; a request-path wait on the down control plane
 	// would exceed this bound. A dropped asynchronous batch must not.
 	if elapsed > 3*time.Second {
