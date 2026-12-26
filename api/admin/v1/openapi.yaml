@@ -78,11 +78,11 @@ paths:
                   store: { type: string, description: Control-plane Store driver. }
   /admin/v1/status:
     get:
-      summary: Aggregate release-group and instance status
+      summary: Read release-group progress
       description: >
         Both modes return releaseGroups. The merged control plane also exposes
         local apply, readiness, and admission state. The split control plane
-        reports coordinator state and its known data-plane members.
+        reports coordinator state and aggregate member counts.
       x-inferbraid-permission: status.read
       responses:
         "200":
