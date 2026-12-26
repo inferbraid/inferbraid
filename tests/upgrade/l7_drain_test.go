@@ -15,8 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"golang.org/x/net/http2"
 )
 
 // TestRealL7HTTP2NewStreamAfterBarrier verifies a real ingress barrier on an
@@ -40,22 +38,25 @@ func TestRealL7HTTP2NewStreamAfterBarrier(t *testing.T) {
 	caPath := localCAFile(t)
 
 	var dials atomic.Int64
-	transport := &http2.Transport{
-		AllowHTTP: parsed.Scheme == "http",
-		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+	var protocols http.Protocols
+	protocols.SetUnencryptedHTTP2(parsed.Scheme == "http")
+	protocols.SetHTTP2(parsed.Scheme == "https")
+	transport := &http.Transport{
+		Protocols: &protocols,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			dials.Add(1)
 			var dialer net.Dialer
-			if parsed.Scheme == "http" {
-				return dialer.DialContext(ctx, network, addr)
-			}
-			config, configErr := l7TLSConfig(caPath)
-			if configErr != nil {
-				return nil, configErr
-			}
-			tlsDialer := &tls.Dialer{NetDialer: &dialer, Config: config}
-			return tlsDialer.DialContext(ctx, network, addr)
+			return dialer.DialContext(ctx, network, addr)
 		},
 	}
+	if parsed.Scheme == "https" {
+		config, err := l7TLSConfig(caPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport.TLSClientConfig = config
+	}
+	t.Cleanup(transport.CloseIdleConnections)
 	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
 	endpoint := strings.TrimRight(target, "/") + path
 
@@ -106,6 +107,9 @@ func TestRealL7HTTP2NewStreamAfterBarrier(t *testing.T) {
 	body, _ := io.ReadAll(after.Body)
 	_ = after.Body.Close()
 
+	if before.ProtoMajor != 2 || after.ProtoMajor != 2 {
+		t.Fatalf("expected HTTP/2, got %s and %s", before.Proto, after.Proto)
+	}
 	if got := dials.Load(); got != dialsBefore {
 		t.Fatalf("client opened %d new connections after barrier; same-connection HTTP/2 check failed", got-dialsBefore)
 	}

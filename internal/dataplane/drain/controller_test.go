@@ -9,9 +9,6 @@ import (
 	"sync"
 	"testing"
 
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
-
 	"github.com/inferbraid/inferbraid/internal/dataplane/attempt"
 	"github.com/inferbraid/inferbraid/internal/dataplane/drain"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -122,7 +119,7 @@ func TestHTTP2KeepAliveNewStreamsHitBarrier(t *testing.T) {
 		_, _ = io.WriteString(w, "short-ok")
 	}))
 
-	server := httptest.NewUnstartedServer(h2c.NewHandler(handler, &http2.Server{}))
+	server := httptest.NewUnstartedServer(handler)
 	server.EnableHTTP2 = true
 	server.StartTLS()
 	t.Cleanup(server.Close)

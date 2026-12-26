@@ -2,7 +2,6 @@ package upgrade_test
 
 import (
 	"context"
-	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
@@ -10,9 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 
 	"github.com/inferbraid/inferbraid/internal/dataplane/drain"
 )
@@ -66,15 +62,11 @@ func startDualDP(t *testing.T) *dualDPFixture {
 
 	fx.oldURL = startH2C(t, oldHandler)
 	fx.newURL = startH2C(t, newHandler)
+	var protocols http.Protocols
+	protocols.SetUnencryptedHTTP2(true)
 	fx.client = &http.Client{
-		Transport: &http2.Transport{
-			AllowHTTP: true,
-			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-				var dialer net.Dialer
-				return dialer.DialContext(ctx, network, addr)
-			},
-		},
-		Timeout: 5 * time.Second,
+		Transport: &http.Transport{Protocols: &protocols},
+		Timeout:   5 * time.Second,
 	}
 	return fx
 }
@@ -86,8 +78,11 @@ func startH2C(t *testing.T, handler http.Handler) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var protocols http.Protocols
+	protocols.SetUnencryptedHTTP2(true)
 	server := &http.Server{
-		Handler:           h2c.NewHandler(handler, &http2.Server{}),
+		Protocols:         &protocols,
+		Handler:           handler,
 		ReadHeaderTimeout: time.Second,
 	}
 	go func() { _ = server.Serve(listener) }()
