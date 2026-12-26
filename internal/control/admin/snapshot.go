@@ -38,6 +38,9 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, obj := range objects {
+		if !grant.visible(obj.Key.Kind, obj.Payload) {
+			continue
+		}
 		switch obj.Key.Kind {
 		case "Entry":
 			// Caller key material is write-only; snapshots carry only metadata.

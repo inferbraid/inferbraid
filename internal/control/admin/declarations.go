@@ -130,6 +130,10 @@ func (s *Server) handlePutEntry(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &input) {
 		return
 	}
+	if !grant.allowsEntry(input.ReleaseGroup) {
+		denied(w)
+		return
+	}
 	if err := s.validateEntryAuthMode(input.AuthMode, input.EntrySpec); err != nil {
 		writeAPIError(w, invalidArgumentError(err.Error()))
 		return
@@ -920,6 +924,9 @@ func (s *Server) saveDeclaration(
 				return errPreconditionMismatch
 			}
 		}
+		if !requestGrant(ctx).visible(key.Kind, current.Payload) {
+			return errScope
+		}
 		revision, err := newRevision()
 		if err != nil {
 			return err
@@ -957,6 +964,10 @@ func (s *Server) readDeclaration(w http.ResponseWriter, r *http.Request, key sto
 		s.writeStoreError(w, err)
 		return false
 	}
+	if !requestGrant(r.Context()).visible(key.Kind, object.Payload) {
+		denied(w)
+		return false
+	}
 	if err := json.Unmarshal(object.Payload, output); err != nil {
 		writeAPIError(w, unavailableError("stored declaration is invalid"))
 		return false
@@ -991,6 +1002,9 @@ func (s *Server) deleteAuthorizedDeclaration(w http.ResponseWriter, r *http.Requ
 		if err != nil {
 			return err
 		}
+		if !requestGrant(r.Context()).visible(key.Kind, current.Payload) {
+			return errScope
+		}
 		if current.Revision != ifMatch {
 			return errPreconditionMismatch
 		}
@@ -1005,6 +1019,8 @@ func (s *Server) deleteAuthorizedDeclaration(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errScope):
+		denied(w)
 	case errors.Is(err, errPreconditionMismatch), errors.Is(err, store.ErrConflict):
 		writeAPIError(w, preconditionError("If-Match does not match the current revision"))
 	case errors.Is(err, store.ErrNotFound):

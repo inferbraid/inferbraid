@@ -118,6 +118,10 @@ func (s *Server) handleProbeUpstream(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, timeoutErr)
 		return
 	}
+	if request.PoolName != "" && !grant.Permissions[adminv1.PermissionPoolRead] {
+		denied(w)
+		return
+	}
 	spec, endpoint, err := s.resolveProbeTarget(r.Context(), namespace, request)
 	if err != nil {
 		if apiErr, ok := errors.AsType[*adminv1.APIError](err); ok {
@@ -128,8 +132,7 @@ func (s *Server) handleProbeUpstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if shouldAttachCredential(spec, request) {
-		if !grant.Permissions[adminv1.PermissionCredentialRead] &&
-			!grant.Permissions[adminv1.PermissionPoolRead] {
+		if !grant.Permissions[adminv1.PermissionCredentialRead] {
 			writeAPIError(w, &adminv1.APIError{
 				Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden,
 			})

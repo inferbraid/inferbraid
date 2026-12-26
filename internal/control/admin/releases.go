@@ -88,6 +88,17 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, unavailableError("release submitter is not configured"))
 		return
 	}
+	for _, sel := range request.Selections {
+		ns := normalizedNamespace(sel.Namespace)
+		if !grant.Allows(adminv1.PermissionReleaseCreate, ns, request.ReleaseGroup) {
+			denied(w)
+			return
+		}
+		if !grant.Allows(PermissionRollback, ns, request.ReleaseGroup) && !s.currentSelection(r.Context(), sel) {
+			denied(w)
+			return
+		}
+	}
 	fingerprint := releaseRequestFingerprint(request)
 	if s.Store != nil {
 		existing, err := s.readReleaseIdempotency(r.Context(), request.ReleaseGroup, request.RequestID)
@@ -194,7 +205,18 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 	// Coordinator details are optional: deployments without a coordinator keep
 	// returning the original release state without an error.
 	if coordinator, ok := s.Coordinator.(ReleaseCoordinatorSnapshot); ok {
-		projectReleaseDetail(&currentRelease, firstNonEmpty(currentRelease.ID, r.PathValue("id")), coordinator.Snapshot(), grant)
+		snap := coordinator.Snapshot()
+		id := firstNonEmpty(currentRelease.ID, r.PathValue("id"))
+		record, found := snap.Releases[id]
+		_, allowed := selectionsForGrant(record, grant)
+		if len(grant.Namespaces) > 0 && (!found || !allowed || firstNonEmpty(record.ReleaseGroup, snap.ReleaseGroup) != currentRelease.ReleaseGroup) {
+			denied(w)
+			return
+		}
+		projectReleaseDetail(&currentRelease, id, snap, grant)
+	} else if len(grant.Namespaces) > 0 {
+		denied(w)
+		return
 	}
 	writeJSON(w, http.StatusOK, currentRelease)
 }
@@ -264,6 +286,9 @@ func (s *Server) compileSelections(
 				Namespace: namespace, Kind: "Entry", Name: selection.Name,
 			}, selection.Revision, &value); err != nil {
 				return planv1.Plan{}, nil, err
+			}
+			if !grant.allowsEntry(value.Spec.ReleaseGroup) {
+				return planv1.Plan{}, nil, errScope
 			}
 			input.Entries = append(input.Entries, value)
 		case "modelroute", "model_route", "route":
@@ -490,4 +515,30 @@ func defaultReleaseGroup(group string) string {
 		return adminv1.DefaultReleaseGroup
 	}
 	return group
+}
+
+func selectionKey(sel adminv1.ResourceSelection) store.Key {
+	k := store.Key{Namespace: normalizedNamespace(sel.Namespace), Name: sel.Name}
+	switch strings.ToLower(sel.Kind) {
+	case "entry":
+		k.Kind = "Entry"
+	case "modelroute", "model_route", "route":
+		k.Kind = "ModelRoute"
+	case "backendpool", "backend_pool", "pool":
+		k.Kind = "BackendPool"
+	case "pluginversion", "plugin_version", "plugin":
+		k.Kind = "PluginVersion"
+	case "credential":
+		k.Kind = "credential"
+	}
+	return k
+}
+
+func (s *Server) currentSelection(ctx context.Context, sel adminv1.ResourceSelection) bool {
+	k := selectionKey(sel)
+	if s.Store == nil || k.Kind == "" || sel.Revision == "" {
+		return false
+	}
+	obj, err := s.Store.Snapshot(ctx, k)
+	return err == nil && obj.Revision == sel.Revision
 }

@@ -1,10 +1,13 @@
 package admin
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/internal/control/release"
 )
 
 func (s *Server) authorize(
@@ -12,9 +15,10 @@ func (s *Server) authorize(
 	r *http.Request,
 	permission, namespace, releaseGroup string,
 ) (TokenGrant, bool) {
+	w.Header().Set("Cache-Control", "no-store")
 	const prefix = "Bearer "
 	header := r.Header.Get("Authorization")
-	if !strings.HasPrefix(header, prefix) || strings.TrimSpace(strings.TrimPrefix(header, prefix)) == "" {
+	if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(header, prefix) || strings.TrimSpace(strings.TrimPrefix(header, prefix)) == "" {
 		writeAPIError(w, &adminv1.APIError{
 			Code: adminv1.ErrorUnauthorized, Message: "bearer token is required",
 			Status: http.StatusUnauthorized,
@@ -30,15 +34,17 @@ func (s *Server) authorize(
 		})
 		return TokenGrant{}, false
 	}
-	if !grant.Permissions[permission] ||
-		(namespace != "" && len(grant.Namespaces) != 0 && !grant.Namespaces[namespace]) ||
-		(releaseGroup != "" && len(grant.ReleaseGroups) != 0 && !grant.ReleaseGroups[releaseGroup]) {
+	if releaseGroup == "" && (namespace != "" || permission == adminv1.PermissionSnapshotRead) && !strings.Contains(r.Pattern, "/discovery/") && !strings.Contains(r.Pattern, "/telemetry/") {
+		releaseGroup = s.localGroup()
+	}
+	if !grant.Allows(permission, namespace, releaseGroup) {
 		writeAPIError(w, &adminv1.APIError{
 			Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied",
 			Status: http.StatusForbidden,
 		})
 		return TokenGrant{}, false
 	}
+	*r = *r.WithContext(context.WithValue(r.Context(), grantKey{}, grant))
 	return grant, true
 }
 
@@ -47,4 +53,64 @@ func writeAPIError(w http.ResponseWriter, apiErr *adminv1.APIError) {
 		apiErr.Status = http.StatusInternalServerError
 	}
 	writeJSON(w, apiErr.Status, apiErr)
+}
+
+// The legacy telemetry.read action covers overview only. Export and
+// historical publication must never follow from read or create.
+const (
+	PermissionCatalog  = "catalog.read"
+	PermissionLogs     = "telemetry.logs.read"
+	PermissionStats    = "telemetry.caller-keys.read"
+	PermissionExport   = "telemetry.export"
+	PermissionRollback = "release.rollback"
+)
+
+func (g TokenGrant) Allows(action, namespace, group string) bool {
+	if strings.TrimSpace(g.Subject) == "" || !g.Permissions[action] ||
+		(namespace != "" && len(g.Namespaces) > 0 && !g.Namespaces[namespace]) ||
+		(group != "" && len(g.ReleaseGroups) > 0 && !g.ReleaseGroups[group]) {
+		return false
+	}
+	if g.AllowCRDSource && !OperatorTokenGrant().Permissions[action] {
+		return false
+	}
+	switch action {
+	case adminv1.PermissionDiagnosticsExplain:
+		return len(g.Namespaces) == 0 && len(g.ReleaseGroups) == 0
+	case adminv1.PermissionStatusRead:
+		return group != "" || len(g.Namespaces)+len(g.ReleaseGroups) == 0
+	}
+	return true
+}
+
+func denied(w http.ResponseWriter) {
+	writeAPIError(w, &adminv1.APIError{Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden})
+}
+
+func (s *Server) localGroup() string {
+	if c, ok := s.Coordinator.(*release.Coordinator); ok {
+		return c.ReleaseGroup
+	}
+	return adminv1.DefaultReleaseGroup
+}
+
+type grantKey struct{}
+
+func requestGrant(ctx context.Context) TokenGrant {
+	grant, _ := ctx.Value(grantKey{}).(TokenGrant)
+	return grant
+}
+
+var errScope = &adminv1.APIError{Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden}
+
+func (g TokenGrant) allowsEntry(group string) bool {
+	return len(g.ReleaseGroups) == 0 || group == "" || g.ReleaseGroups[group]
+}
+
+func (g TokenGrant) visible(kind string, payload []byte) bool {
+	if kind != "Entry" || len(g.ReleaseGroups) == 0 || len(payload) == 0 {
+		return true
+	}
+	var entry adminv1.Entry
+	return json.Unmarshal(payload, &entry) == nil && g.allowsEntry(entry.Spec.ReleaseGroup)
 }
