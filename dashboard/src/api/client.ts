@@ -1,3 +1,4 @@
+import { parseConfigJson } from '../lib/configJson'
 import type {
   APIError,
   BackendPool,
@@ -133,16 +134,20 @@ export class AdminClient {
   }
 
   async listBuiltinPlugins(): Promise<BuiltinPluginInfo[]> {
-    const res = await this.request<{ plugins?: BuiltinPluginInfo[] }>('GET', '/admin/v1/plugins')
-    return res.plugins ?? []
+    const res = await this.request<{ plugins?: BuiltinPluginInfo[] }>('GET', '/admin/v1/plugins', { preserveConfig: true })
+    if (!Array.isArray(res.plugins) || res.plugins.some((plugin) => !plugin?.name)) {
+      throw new Error('Invalid plugin catalog')
+    }
+    return res.plugins
   }
 
   async getEntry(ns: string, id: string): Promise<Entry> {
-    return this.request<Entry>('GET', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(id)}`)
+    return this.request<Entry>('GET', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(id)}`, { preserveConfig: true })
   }
 
   async putEntry(ns: string, id: string, spec: EntrySpec & { authMode?: 'public' | 'trusted' }, ifMatch?: string): Promise<Entry> {
     return this.request<Entry>('PUT', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(id)}`, {
+      preserveConfig: true,
       body: spec,
       ifMatch,
     })
@@ -156,11 +161,12 @@ export class AdminClient {
   }
 
   async getRoute(ns: string, entryId: string, name: string): Promise<ModelRoute> {
-    return this.request<ModelRoute>('GET', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(entryId)}/routes/${enc(name)}`)
+    return this.request<ModelRoute>('GET', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(entryId)}/routes/${enc(name)}`, { preserveConfig: true })
   }
 
   async putRoute(ns: string, entryId: string, name: string, spec: ModelRouteSpec, ifMatch?: string): Promise<ModelRoute> {
     return this.request<ModelRoute>('PUT', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(entryId)}/routes/${enc(name)}`, {
+      preserveConfig: true,
       body: spec,
       ifMatch,
     })
@@ -174,11 +180,12 @@ export class AdminClient {
   }
 
   async getPool(ns: string, name: string): Promise<BackendPool> {
-    return this.request<BackendPool>('GET', `/admin/v1/namespaces/${enc(ns)}/pools/${enc(name)}`)
+    return this.request<BackendPool>('GET', `/admin/v1/namespaces/${enc(ns)}/pools/${enc(name)}`, { preserveConfig: true })
   }
 
   async putPool(ns: string, name: string, spec: BackendPoolSpec, ifMatch?: string): Promise<BackendPool> {
     return this.request<BackendPool>('PUT', `/admin/v1/namespaces/${enc(ns)}/pools/${enc(name)}`, {
+      preserveConfig: true,
       body: spec,
       ifMatch,
     })
@@ -321,8 +328,9 @@ export class AdminClient {
       'GET',
       `/admin/v1/telemetry/logs${qs ? `?${qs}` : ''}`,
     )
+    if (!Array.isArray(page.items)) throw new Error('Invalid telemetry logs response')
     return {
-      items: (page.items ?? []).map((row) => coerceTelemetryLog(row as Record<string, unknown>)),
+      items: page.items.map((row) => coerceTelemetryLog(row as Record<string, unknown>)),
       nextCursor: page.nextCursor,
     }
   }
@@ -340,7 +348,10 @@ export class AdminClient {
       'GET',
       `/admin/v1/telemetry/caller-keys/stats${qs ? `?${qs}` : ''}`,
     )
-    return { window: res.window ?? query?.window ?? '24h', items: res.items ?? [] }
+    if (!Array.isArray(res.items) || (query?.window && res.window !== query.window)) {
+      throw new Error('Invalid telemetry statistics response')
+    }
+    return { window: res.window ?? '24h', items: res.items }
   }
 
   async listReleaseHistory(query?: {
@@ -384,6 +395,7 @@ export class AdminClient {
       ifMatch?: string
       expectEmpty?: boolean
       acceptStatuses?: number[]
+      preserveConfig?: boolean
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {
@@ -413,7 +425,7 @@ export class AdminClient {
 
     if (res.status === 401 || res.status === 403) {
       const api = await readError(res, res.status === 401 ? ErrorCodes.Unauthorized : ErrorCodes.Forbidden)
-      throw new AdminAPIError(api)
+      throw new AdminAPIError({ ...api, status: res.status })
     }
 
     if (!accepted.includes(res.status)) {
@@ -428,7 +440,7 @@ export class AdminClient {
     if (!text) {
       return undefined as T
     }
-    return JSON.parse(text) as T
+    return (opts.preserveConfig ? parseConfigJson(text) : JSON.parse(text)) as T
   }
 }
 

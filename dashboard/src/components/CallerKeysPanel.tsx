@@ -4,6 +4,7 @@ import {
 } from 'lucide-react'
 import type { CallerKey, CallerKeyWrite, CallerKeyWriteResponse, TelemetryCallerKeyStat } from '../api/types'
 import { AdminAPIError, type AdminClient } from '../api/client'
+import { denied, queryFailure, telemetryIssue } from '../lib/availability'
 import { DeleteConfirm } from './DeleteConfirm'
 
 export interface CallerKeysPanelProps {
@@ -25,6 +26,7 @@ export interface CallerKeysPanelProps {
 }
 
 type StatsBySubject = Record<string, TelemetryCallerKeyStat>
+type SubjectWindows = { day?: StatsBySubject; week?: StatsBySubject; issue?: string }
 
 export function CallerKeysPanel({
   callerKeys,
@@ -39,21 +41,45 @@ export function CallerKeysPanel({
 }: CallerKeysPanelProps) {
   const [query, setQuery] = useState('')
   const [statsTick, setStatsTick] = useState(0)
-  const [stats, setStats] = useState<{ day: StatsBySubject; week: StatsBySubject }>({ day: {}, week: {} })
+  const [result, setResult] = useState<{
+    client: AdminClient
+    callerKeys: CallerKey[]
+    tick: number
+    data: Map<string, SubjectWindows>
+  }>()
+  const stats = result && result.client === client && result.callerKeys === callerKeys && result.tick === statsTick
+    ? result.data : undefined
 
   useEffect(() => {
-    if (!client) return
+    if (!client || !callerKeys.length) return
     let cancelled = false
-    const empty = { window: '24h', items: [] }
     void (async () => {
-      const [day, week] = await Promise.all([
-        client.getTelemetryCallerKeyStats({ window: '24h' }).catch(() => empty),
-        client.getTelemetryCallerKeyStats({ window: '7d' }).catch(() => ({ ...empty, window: '7d' })),
-      ])
-      if (!cancelled) setStats({ day: bySubject(day.items), week: bySubject(week.items) })
+      const data = new Map<string, SubjectWindows>()
+      let issue
+      try {
+        issue = telemetryIssue(await client.getTelemetryStatus())
+      } catch (error) {
+        issue = queryFailure(error)
+      }
+      for (const namespace of new Set(callerKeys.map((key) => key.meta.namespace))) {
+        if (cancelled) return
+        if (issue) {
+          data.set(namespace, { issue })
+          continue
+        }
+        const [day, week] = await Promise.allSettled(['24h', '7d'].map((window) =>
+          client.getTelemetryCallerKeyStats({ namespace, window })))
+        if (day.status === 'fulfilled' && week.status === 'fulfilled') {
+          data.set(namespace, { day: bySubject(day.value.items), week: bySubject(week.value.items) })
+        } else {
+          const errors = [day, week].flatMap((item) => item.status === 'rejected' ? [queryFailure(item.reason)] : [])
+          data.set(namespace, { issue: errors.includes(denied) ? denied : errors[0] })
+        }
+      }
+      if (!cancelled) setResult({ client, callerKeys, tick: statsTick, data })
     })()
     return () => { cancelled = true }
-  }, [client, statsTick])
+  }, [client, callerKeys, statsTick])
   const [editing, setEditing] = useState<CallerKey | 'new' | null>(null)
   const [togglingKey, setTogglingKey] = useState<string | null>(null)
   const [toggleError, setToggleError] = useState<string | null>(null)
@@ -161,7 +187,7 @@ export function CallerKeysPanel({
           </p>
           {client ? (
             <p className="muted mt-1 text-xs" data-testid="caller-key-stats-note">
-              Usage columns are read-only telemetry rollups keyed by subject (24h / 7d); they never read or change the authoritative caller-keys configuration. Missing or unauthorized data shows -.
+              Usage columns are read-only telemetry rollups keyed by subject (24h / 7d); they never read or change the authoritative caller-keys configuration. Shared subjects aggregate multiple keys. Window coverage is unknown.
             </p>
           ) : null}
         </div>
@@ -226,7 +252,7 @@ export function CallerKeysPanel({
                     </td>
                     {client ? (
                       <td className="text-xs" data-testid={`caller-key-stats-${item.meta.name}`}>
-                        <StatsCells day={stats.day[item.spec.subject]} week={stats.week[item.spec.subject]} />
+                        <StatsCells stats={stats?.get(item.meta.namespace)} subject={item.spec.subject} />
                       </td>
                     ) : null}
                     <td>
@@ -645,14 +671,22 @@ function CallerKeyDialog({
 }
 
 function bySubject(items?: TelemetryCallerKeyStat[]): StatsBySubject {
-  const map: StatsBySubject = {}
+  const map: StatsBySubject = Object.create(null)
   for (const item of items ?? []) {
     if (item?.subject) map[item.subject] = item
   }
   return map
 }
 
-function StatsCells({ day, week }: { day?: TelemetryCallerKeyStat; week?: TelemetryCallerKeyStat }) {
+function StatsCells({ stats, subject }: {
+  stats?: SubjectWindows
+  subject: string
+}) {
+  if (!stats) return <>Checking access…</>
+  if (stats.issue) return <>{stats.issue}</>
+  const day = stats.day?.[subject]
+  const week = stats.week?.[subject]
+  if (!day && !week) return <>No subject records returned.</>
   const num = (value?: number) => typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString() : '-'
   const lastSeen = [week?.lastSeenAt, day?.lastSeenAt].find((value) => Boolean(value))
   let formatted = '-'

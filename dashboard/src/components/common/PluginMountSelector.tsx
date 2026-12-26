@@ -59,7 +59,7 @@ export function PluginMountSelector({
                 <input
                   type="checkbox"
                   checked={Boolean(mount)}
-                  disabled={disabled || (option.retained && !mount)}
+                  disabled={disabled || option.retained}
                   data-testid={`mount-${option.active}`}
                   onChange={(event) => toggle(option.active, event.target.checked)}
                 />
@@ -69,7 +69,7 @@ export function PluginMountSelector({
                   {option.retained ? <span className="muted block text-[11px]">Existing mount (not offered by the current catalog)</span> : null}
                 </span>
               </label>
-              {mount && (option.catalogPlugin || schemaForPlugin(catalog, option.active) || mount.config !== undefined) ? (
+              {mount && !option.retained && (option.catalogPlugin || schemaForPlugin(catalog, option.active) || mount.config !== undefined) ? (
                 <div className="rounded-lg border border-slate-200 p-3" data-testid={`mount-config-${option.active}`}>
                   <SchemaConfigEditor
                     schema={schemaForPlugin(catalog, option.active)}

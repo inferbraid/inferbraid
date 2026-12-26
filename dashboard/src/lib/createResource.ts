@@ -1,6 +1,7 @@
+import { parseConfigJson } from './configJson'
 import type { BackendPoolSpec, CredentialWrite, Endpoint, EntryWrite, ModelRouteSpec, StagePipeline } from '../api/types'
 import { primaryAuthFromForm } from './authConfig'
-import { buildL1Pipeline, buildObserverMounts, l2PresetById } from './catalog'
+import { buildL1Pipeline, buildObserverMounts, l2PresetById, maxEditableL1FailoverAttempts } from './catalog'
 import { validateBackendPoolSpec, validateEntrySpec } from './validation'
 
 type ResourceConfig =
@@ -80,6 +81,9 @@ export function readResourceDraft(kind: NewResourceKind, fields: FormData): NewR
       if (!model && !routeKey) throw new Error('Enter a model name or an explicit route key.')
       const targets = [{ pool, weight: 100 }]
       const maxAttempts = Number(field('failoverMaxAttempts') || '2')
+      if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > maxEditableL1FailoverAttempts) {
+        throw new Error(`Failover attempts must be an integer from 1 to ${maxEditableL1FailoverAttempts}.`)
+      }
       return {
         kind, ...identity, entryId,
         spec: {
@@ -88,7 +92,7 @@ export function readResourceDraft(kind: NewResourceKind, fields: FormData): NewR
           operationId: field('operation') || 'openai.chat',
           targets,
           l1Pipeline: buildL1Pipeline(field('l1Preset') || 'weights', targets, {
-            maxAttempts: Number.isFinite(maxAttempts) && maxAttempts >= 1 ? maxAttempts : 2,
+            maxAttempts,
           }),
         },
       }
@@ -118,12 +122,9 @@ function clonePipeline(pipeline?: StagePipeline): StagePipeline {
 
 function readL2Pipeline(raw: FormDataEntryValue | null, presetId: string): StagePipeline {
   if (typeof raw === 'string' && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw) as StagePipeline
-      if (parsed && typeof parsed === 'object') return clonePipeline(parsed)
-    } catch {
-      // fall through to preset
-    }
+    const parsed = parseConfigJson(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid L2 pipeline')
+    return parsed as StagePipeline
   }
   return clonePipeline(l2PresetById(presetId)?.pipeline)
 }

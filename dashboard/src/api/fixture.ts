@@ -1,3 +1,4 @@
+import { parseConfigJson } from '../lib/configJson'
 import type {
   APIError,
   BackendPool,
@@ -648,7 +649,7 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
         const existing = state.entries[k]
         const conflict = writePrecondition(existing, ifMatch)
         if (conflict) return conflict
-        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        const body = parseConfigJson(String(init?.body ?? '{}')) as Record<string, unknown>
         const authMode = body.authMode === 'public' || body.authMode === 'trusted' ? body.authMode : undefined
         const { authMode: _ignored, ...specFields } = body
         const next: Entry = {
@@ -694,7 +695,7 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
             source: { kind: 'api' },
           },
           entryId,
-          spec: JSON.parse(String(init?.body)) as ModelRouteSpec,
+          spec: parseConfigJson(String(init?.body)) as ModelRouteSpec,
         }
         state.routes[k] = next
         return jsonResponse(200, next)
@@ -726,7 +727,7 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
             namespace: ns, name, revision: existing ? bumpRevision(existing.meta.revision) : 'rev-1',
             source: { kind: 'api' },
           },
-          spec: JSON.parse(String(init?.body)) as BackendPoolSpec,
+          spec: parseConfigJson(String(init?.body)) as BackendPoolSpec,
         }
         state.pools[k] = next
         return jsonResponse(200, next)
