@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/inferbraid/inferbraid/internal/plugins/scorecheck"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -352,7 +353,7 @@ func (i *instance) Score(ctx context.Context, in plugin.L2DecisionInput) (plugin
 	for _, s := range resp.Scores {
 		scores = append(scores, plugin.CandidateScore{CandidateID: s.CandidateID, Score: s.Score})
 	}
-	if err := validateScores(in.Candidates, scores); err != nil {
+	if err := scorecheck.Validate(in.Candidates, scores); err != nil {
 		return plugin.ScoreResult{}, err
 	}
 	return plugin.ScoreResult{Scores: scores}, nil
