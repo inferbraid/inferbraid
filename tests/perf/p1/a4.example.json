@@ -1,0 +1,34 @@
+{
+  "model": "mock",
+  "modelVersion": "fixture-1",
+  "engineVersion": "fixture-2",
+  "gatewayVersion": "fixture-3",
+  "pluginVersion": "fixture-4",
+  "l1": "mock-pool",
+  "gpu": "mock",
+  "candidates": [
+    {
+      "id": "a",
+      "generation": "1"
+    },
+    {
+      "id": "b",
+      "generation": "1"
+    }
+  ],
+  "queueUnit": "requests",
+  "refreshMS": 1000,
+  "sampleMS": 5000,
+  "ttlMS": 15000,
+  "scorer": "external-static-unmodified",
+  "capacityRPS": 1,
+  "seconds": 1,
+  "deadline": 4,
+  "input": 8,
+  "tokens": 32,
+  "concurrency": 1,
+  "modelDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "imageDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "pluginDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+  "driverDigest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+}
