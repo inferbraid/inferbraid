@@ -20,6 +20,15 @@
       "properties": {
         "connectionId": { "$ref": "#/$defs/identity" },
         "messages": { "type": "array", "items": { "$ref": "#/$defs/controlMessage" } },
+        "admission": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["grant", "revocationWatermark"],
+          "properties": {
+            "grant": { "$ref": "#/$defs/admissionGranted" },
+            "revocationWatermark": { "$ref": "#/$defs/uint64" }
+          }
+        },
         "planShards": { "type": "array", "items": { "$ref": "#/$defs/planShard" } },
         "callerKeys": { "$ref": "#/$defs/callerKeySnapshot" },
         "callerKeyAuthority": { "$ref": "#/$defs/callerKeyAuthority" }

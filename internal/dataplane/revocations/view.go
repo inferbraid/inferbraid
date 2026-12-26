@@ -52,6 +52,7 @@ type View struct {
 	group            string
 	clock            Clock
 	validityCap      time.Duration
+	strict           bool
 	session          string
 	watermark        uint64
 	known            bool
@@ -77,6 +78,14 @@ func NewView(group string, clock Clock, validityCap time.Duration) *View {
 		streams:    make(map[string]map[uint64]context.CancelCauseFunc),
 		deadlineID: make(map[string]uint64),
 	}
+}
+
+// NewStrictView cancels tracked uses immediately on any applied revocation.
+// The split host lacks backend receipt and exclusive-lease evidence for grace.
+func NewStrictView(group string, clock Clock, capDuration time.Duration) *View {
+	v := NewView(group, clock, capDuration)
+	v.strict = true
+	return v
 }
 
 // BeginSession rotates the refresh generation without discarding already
@@ -220,6 +229,10 @@ func (v *View) apply(snapshot syncv1.RevocationSnapshot, generation string, vali
 		return ErrStaleWatermark
 	}
 	for _, record := range snapshot.Records {
+		if v.strict {
+			record.CancelInFlight = true
+			record.HardDeadline = time.Time{}
+		}
 		key := targetKey(record.Kind, record.VersionID)
 		previous, exists := v.records[key]
 		if !exists || strongerCancellation(record, previous) {

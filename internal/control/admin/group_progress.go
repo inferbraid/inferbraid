@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/inferbraid/inferbraid/internal/control/release"
 )
@@ -67,4 +69,20 @@ func (s *Server) groupConvergence(snap release.Snapshot) (converged, known bool)
 		return false, false
 	}
 	return true, true
+}
+
+// AdmissionView excludes pre-upgrade grants without affecting durable gates,
+// retained plans, or the evidence that a member applied a revision.
+func AdmissionView(snapshot release.Snapshot, required string) release.Snapshot {
+	if required == "" {
+		return snapshot
+	}
+	snapshot.Members = maps.Clone(snapshot.Members)
+	for id, m := range snapshot.Members {
+		if !slices.Contains(m.Capabilities, required) {
+			m.AdmissionRevision = ""
+			snapshot.Members[id] = m
+		}
+	}
+	return snapshot
 }

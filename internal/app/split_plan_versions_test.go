@@ -15,8 +15,10 @@ import (
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
+	"github.com/inferbraid/inferbraid/internal/control/admin"
 	"github.com/inferbraid/inferbraid/internal/control/credentials"
 	"github.com/inferbraid/inferbraid/internal/control/release"
+	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/internal/control/store/sqlite"
 )
 
@@ -50,7 +52,7 @@ func TestSplitExchangePlanVersionsAndPendingShards(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close(ctx) })
 	coordinator := release.NewCoordinator(group, st, nil)
 	runtime := &controlPlaneRuntime{
-		store: st, group: group, bindings: credentials.NewMemoryBindings(),
+		store: st, group: group, bindings: credentials.NewMemoryBindings(), revocations: newSplitRevocationHub(st, revocations.NewAuthority(st)),
 		withdrawals: newWithdrawalService(st, coordinator), sessions: make(map[string]*remoteSession),
 	}
 	exchange := func(connectionID string, wantStatus int, messages ...syncv1.ControlMessage) controlExchangeResponse {
@@ -111,7 +113,7 @@ func TestSplitExchangePlanVersionsAndPendingShards(t *testing.T) {
 	exchange(unsupported.ConnectionID, http.StatusConflict)
 
 	legacy := exchange("", http.StatusOK, syncv1.ControlMessage{Hello: &syncv1.Hello{
-		InstanceID: instance, SyncVersions: []string{"sync/v1"},
+		InstanceID: instance, SyncVersions: []string{"sync/v1"}, Capabilities: []string{splitIngressCapability},
 	}})
 	if len(legacy.Messages) != 2 || legacy.Messages[0].HelloAck == nil || legacy.Messages[1].Activate == nil ||
 		legacy.Messages[1].Activate.PlanDigest != first.Digest || len(legacy.PlanShards) != 1 {
@@ -120,8 +122,16 @@ func TestSplitExchangePlanVersionsAndPendingShards(t *testing.T) {
 	generation := legacy.Messages[0].HelloAck.SessionGeneration
 	applied := syncv1.Applied{Revision: first.Revision, PlanDigest: first.Digest, SessionGeneration: generation}
 	admission := syncv1.RequestAdmission(applied)
-	granted := exchange(legacy.ConnectionID, http.StatusOK, syncv1.ControlMessage{Applied: &applied}, syncv1.ControlMessage{RequestAdmission: &admission})
-	if len(granted.Messages) != 1 || granted.Messages[0].AdmissionGranted == nil {
+	missing := exchange(legacy.ConnectionID, http.StatusOK, syncv1.ControlMessage{Applied: &applied}, syncv1.ControlMessage{RequestAdmission: &admission})
+	if len(missing.Messages) != 1 || missing.Messages[0].Nack == nil || missing.Messages[0].Nack.Reason != "refresh_required" || missing.Admission != nil {
+		t.Fatal("capability alone granted admission")
+	}
+	batched := exchange(legacy.ConnectionID, http.StatusOK, splitRefresh(group, generation), syncv1.ControlMessage{RequestAdmission: &admission})
+	if len(batched.Messages) != 2 || batched.Messages[1].Nack == nil || batched.Messages[1].Nack.Reason != "refresh_required" || batched.Admission != nil {
+		t.Fatal("unsent refresh response admitted its own batch")
+	}
+	granted := exchange(legacy.ConnectionID, http.StatusOK, syncv1.ControlMessage{RequestAdmission: &admission})
+	if len(granted.Messages) != 1 || granted.Messages[0].AdmissionGranted == nil || granted.Admission == nil || granted.Admission.Watermark == nil {
 		t.Fatalf("v1 admission: %+v", granted.Messages)
 	}
 
@@ -152,6 +162,18 @@ func TestSplitExchangePlanVersionsAndPendingShards(t *testing.T) {
 		t.Fatalf("reconnect changed admission generation: %+v", member)
 	}
 	exchange(legacy.ConnectionID, http.StatusConflict)
+	replacement := reconnect.Messages[0].HelloAck.SessionGeneration
+	exchange(reconnect.ConnectionID, http.StatusOK, splitRefresh(group, replacement))
+	admission.SessionGeneration = replacement
+	applied.SessionGeneration = replacement
+	denied := exchange(reconnect.ConnectionID, http.StatusOK, syncv1.ControlMessage{Applied: &applied}, syncv1.ControlMessage{RequestAdmission: &admission})
+	if len(denied.Messages) != 1 || denied.Messages[0].Nack == nil || denied.Messages[0].Nack.Reason != "split_ingress_required" || denied.Admission != nil || reconnect.Admission != nil {
+		t.Fatal("replacement inherited admission")
+	}
+	status, err := runtime.status(ctx)
+	if err != nil || status["memberSummary"].(admin.MemberSummary).Admitted != 0 || status["converged"] != false {
+		t.Fatalf("legacy peer counted as admitted: %v %v", status, err)
+	}
 
 	third := submit("third", first.Revision, planShardSize)
 	restoring := exchange("", http.StatusOK, syncv1.ControlMessage{Hello: &syncv1.Hello{
@@ -165,4 +187,8 @@ func TestSplitExchangePlanVersionsAndPendingShards(t *testing.T) {
 	if len(restoring.PlanShards) != 1 || restoring.PlanShards[0].ReleaseID != first.Revision {
 		t.Fatal("the first shard did not restore the committed plan before warming the candidate")
 	}
+}
+
+func splitRefresh(group, generation string) syncv1.ControlMessage {
+	return syncv1.ControlMessage{Refresh: &syncv1.Refresh{Scope: syncv1.StreamScope{Kind: syncv1.StreamRevocations, ReleaseGroup: group}, RefreshID: "test-refresh", SessionGeneration: generation, Version: "0"}}
 }

@@ -132,6 +132,13 @@ func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 			telRuntime.close(context.Background())
 		}
 	}()
+	// At most 64 concurrent proxy streams, each with 1 MiB pending SSE data.
+	if opt.MaxConcurrent <= 0 || opt.MaxConcurrent > splitMaxConcurrent {
+		opt.MaxConcurrent = splitMaxConcurrent
+	}
+	if opt.WriteTimeout <= 0 || opt.WriteTimeout > 5*time.Second {
+		opt.WriteTimeout = 5 * time.Second
+	}
 	dataOptions := httpserver.Options{
 		Attribution:  opt.Attribution,
 		Pin:          runtime.client.PinHTTP,
@@ -228,13 +235,14 @@ func newSplitDataPlane(
 		partitionMarks:  make(map[string]string),
 		activeDiscovery: make(map[string]syncv1.StreamScope),
 	}
-	runtime.ingress.view = dprev.NewView(opt.ReleaseGroup, nil, 5*time.Second)
+	runtime.ingress.timerLead = splitTimerLead
+	runtime.ingress.view = dprev.NewStrictView(opt.ReleaseGroup, nil, 5*time.Second)
 	dpClient, err := dpsync.NewClient(dpsync.Config{
 		AdmissionCheck: runtime.ingress.allowed,
 		InstanceID:     opt.ServiceID,
 		SyncVersions:   []string{"sync/v1"},
 		PlanVersions:   []string{planv1.SchemaVersion},
-		Capabilities:   engine.caps.Hello(),
+		Capabilities:   append(engine.caps.Hello(), splitIngressCapability),
 		Revocations:    runtime.ingress.view,
 		PrepareRuntime: func(ctx context.Context, plan planv1.Plan, restoring bool) (dpsync.PreparedRuntime, error) {
 			return engine.prepareRuntime(ctx, plan, runtime.warmCredentials, restoring)
@@ -301,6 +309,7 @@ func (d *splitDataPlane) runSession(ctx context.Context) error {
 		outbound = nil
 		var callerKeyStatus string
 		orderedCallerKeys, callerKeyStatus = applyCallerKeyUpdate(d.callerKeys, response, checkedAt, orderedCallerKeys)
+		d.ingress.updateKeys(d.callerKeys.Proof())
 		if !orderedCallerKeys && response.CallerKeys != nil {
 			// Suppress legacy retransmits without installing or acknowledging
 			// them as an ordered authorization view.
@@ -332,7 +341,7 @@ func (d *splitDataPlane) runSession(ctx context.Context) error {
 			lastAdmissionRequest = time.Now()
 		}
 		outbound = append(outbound, d.client.DrainReports()...)
-		refresh, refreshErr := d.session.BeginRevocationRefreshIfNeeded(2 * time.Second)
+		refresh, refreshErr := d.session.BeginRevocationRefreshIfNeeded(4 * time.Second)
 		if refreshErr != nil {
 			return refreshErr
 		}
@@ -574,7 +583,7 @@ func (d *splitDataPlane) process(
 
 func admissionPending(reason string) bool {
 	switch reason {
-	case "warming_in_progress", "apply_first", "plan_mismatch", "withdrawal_pending":
+	case "refresh_required", "warming_in_progress", "apply_first", "plan_mismatch", "withdrawal_pending":
 		return true
 	default:
 		return false

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +37,7 @@ import (
 )
 
 const (
+	splitIngressCapability = "split-ingress@v1"
 	controlExchangePath    = "/internal/control-sync/v1/exchange"
 	credentialDeliveryPath = "/internal/credential-delivery/v1/get-versions"
 	maxControlBody         = 4 << 20
@@ -85,6 +87,8 @@ type remoteSession struct {
 	queuedPlans      map[string]bool
 	discoveryTracker *discoverySessionTracker
 	revocationSent   uint64
+	refreshUntil     time.Time
+	refreshWatermark uint64
 }
 
 type controlPlaneRuntime struct {
@@ -184,6 +188,7 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	}
 	adminServer.Coordinator = coordinator
 	adminServer.LiveAdmissions = runtime.liveAdmissions
+	adminServer.RequiredAdmissionCapability = splitIngressCapability
 	adminServer.Revocations = revocationAuthority
 	adminServer.CallerKeys = callerKeyAuthority
 	adminServer.DiscoveryAuthority = discoveryAuthority
@@ -399,6 +404,7 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 	}
 	session.exchangeMu.Lock()
 	defer session.exchangeMu.Unlock()
+	started := time.Now()
 
 	coordinator, err := release.OpenCoordinator(
 		r.Context(),
@@ -412,7 +418,7 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 	}
 	var output []syncv1.ControlMessage
 	if first {
-		ack, nack, handleErr := coordinator.HandleHello(r.Context(), *request.Messages[0].Hello)
+		ack, nack, handleErr := coordinator.HandleSplitHello(r.Context(), *request.Messages[0].Hello)
 		if handleErr != nil {
 			writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hello_failed"})
 			return
@@ -523,8 +529,19 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 		CallerKeys:         callerKeySnap,
 		CallerKeyAuthority: callerKeyProof,
 	}
+	// Record only an authority result produced for this exchange. A refresh
+	// request in the same batch cannot authorize an admission alongside it.
+	for _, reply := range output {
+		if result := reply.RefreshResult; result != nil && result.Scope.Kind == syncv1.StreamRevocations && result.SessionGeneration == session.generation {
+			c.mu.Lock()
+			session.refreshUntil = started.Add(5*time.Second - splitReserve - splitTimerLead)
+			session.refreshWatermark = revocationMessageWatermark(reply)
+			c.mu.Unlock()
+		}
+	}
 	// Only durable session membership and confirmed Apply can renew ingress.
 	if m, ok := snapshot.Members[session.instanceID]; ok && drain == nil && c.revocations != nil &&
+		slices.Contains(m.Capabilities, splitIngressCapability) && session.freshRefresh(snapshot.RevocationWatermark) &&
 		m.SessionGeneration == session.generation && m.State == release.MemberReady && !m.AwaitingApply &&
 		m.AdmissionGeneration != "" && m.AdmissionRevision == m.AppliedRevision && m.AppliedPlanDigest != "" {
 		response.Admission = &admissionProof{Watermark: &snapshot.RevocationWatermark, Grant: syncv1.AdmissionGranted{
@@ -683,6 +700,14 @@ func (c *controlPlaneRuntime) handleInbound(
 		}
 		nack, err = coordinator.HandleAppliedForSession(ctx, session.instanceID, *message.Applied)
 	case message.RequestAdmission != nil:
+		snapshot := coordinator.Snapshot()
+		// A compatibility declaration can veto admission, never authorize it.
+		if !slices.Contains(snapshot.Members[session.instanceID].Capabilities, splitIngressCapability) {
+			return []syncv1.ControlMessage{{Nack: &syncv1.Nack{Stage: "admission", Reason: "split_ingress_required"}}}, nil
+		}
+		if !session.freshRefresh(snapshot.RevocationWatermark) {
+			return []syncv1.ControlMessage{{Nack: &syncv1.Nack{Stage: "admission", Reason: "refresh_required"}}}, nil
+		}
 		return requestRuntimeAdmission(ctx, c.withdrawals, coordinator, session.instanceID, session.generation, *message.RequestAdmission)
 	case message.Drained != nil:
 		nack, err = coordinator.HandleDrainedForSession(ctx, session.instanceID, *message.Drained)
@@ -924,8 +949,8 @@ func (c *controlPlaneRuntime) status(ctx context.Context) (map[string]any, error
 		p := snapshot.Warming.Prepare
 		candidate = map[string]string{"releaseId": p.ReleaseID, "releaseGroup": p.ReleaseGroup, "candidateRevision": p.CandidateRevision, "planDigest": p.PlanDigest}
 	}
-	progress := admin.GroupProgress(snapshot)
-	converged := snapshot.CommittedRevision != "" && progress.Applied == progress.Registered
+	progress := admin.GroupProgress(admin.AdmissionView(snapshot, splitIngressCapability))
+	converged := snapshot.CommittedRevision != "" && progress.Applied == progress.Registered && progress.Admitted == progress.Registered
 	var lastCommittedAt time.Time
 	for _, record := range snapshot.CommitRecords {
 		if record.DesiredRevision != snapshot.CommittedRevision ||
@@ -1043,6 +1068,11 @@ func controlPriority(message syncv1.ControlMessage) int {
 	}
 }
 
+// Only the CP authority response sets these values, never a peer cursor.
+func (s *remoteSession) freshRefresh(watermark uint64) bool {
+	return time.Now().Before(s.refreshUntil) && s.refreshWatermark >= watermark
+}
+
 // The durable coordinator owns grants. A local session proves freshness only
 // for its exact generation. Other replicas' sessions remain unknown.
 func (c *controlPlaneRuntime) liveAdmissions(s release.Snapshot) bool {
@@ -1055,7 +1085,9 @@ func (c *controlPlaneRuntime) liveAdmissions(s release.Snapshot) bool {
 	seen := make(map[string]bool, len(s.Members))
 	for _, session := range c.sessions {
 		member, ok := s.Members[session.instanceID]
-		if ok && session.group == s.ReleaseGroup && session.generation == member.SessionGeneration && !session.lastSeen.After(now) && now.Sub(session.lastSeen) <= sessionIdleLimit {
+		if ok && member.AdmissionRevision != "" && slices.Contains(member.Capabilities, splitIngressCapability) &&
+			session.freshRefresh(s.RevocationWatermark) && session.group == s.ReleaseGroup &&
+			session.generation == member.SessionGeneration && !session.lastSeen.After(now) && now.Sub(session.lastSeen) <= sessionIdleLimit {
 			seen[session.instanceID] = true
 		}
 	}

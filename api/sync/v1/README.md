@@ -26,7 +26,17 @@ usable session. `HelloAck.selectedSyncVersion` selects the sync protocol,
 not the plan format. See the [plan version rules](../../plan/v1/README.md)
 for release compatibility and upgrade order.
 
-`planShards`, `callerKeys`, and `callerKeyAuthority` are siblings of
+Split DPs advertise `split-ingress@v1` in `hello.capabilities`. This only
+filters incompatible peers. Missing support permits synchronization but
+blocks admission. The CP must have served an authoritative revocation
+refresh for this session and must validate the durable grant. The optional
+response field `admission` binds that grant to `revocationWatermark`,
+including an explicit zero. The DP rechecks the grant against its applied
+plan, session, local watermark and independent refresh lifetime. Missing
+evidence closes ingress. Never infer traffic isolation from a capability,
+release status or successful exchange. See [deployment limits](../../../docs/features.md#split-gateway-admission-beta1-experimental).
+
+`admission`, `planShards`, `callerKeys`, and `callerKeyAuthority` are siblings of
 `messages`, not `ControlMessage` variants. Each shard's `payload` is a
 separately base64-encoded fragment of the compiled plan, not a complete plan.
 Decode the fragments separately, wait for every `index` for the same
