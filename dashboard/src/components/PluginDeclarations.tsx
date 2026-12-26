@@ -4,6 +4,8 @@ import { pluginMetadata } from './plugins/pluginMetadata'
 import { ErrorCodes, type BuiltinPluginInfo, type PluginImpact, type PluginVersion } from '../api/types'
 import { queryFailure } from '../lib/availability'
 import { formatCanonicalHashRoute } from '../lib/hashRoute'
+import { useI18n } from '../i18n'
+import { issueText } from '../i18n/observationIssues'
 import { usePluginCopy } from './plugins/pluginCopy'
 import { mountView } from './plugins/pluginMountView'
 import { approvedSchema, pluginState, pluginKey } from '../lib/pluginSchema'
@@ -29,6 +31,7 @@ function only(values: string[]) {
 export function PluginDeclarations({ client, versions, catalog, refresh, selected, namespaces = [], groups = [],
   currentNamespace, previewReady, canMount }: Props) {
   const t = usePluginCopy()
+  const { locale } = useI18n()
   const available = catalog.filter(item => item.runtime === 'grpc' && pluginState(item) === 'Publishable')
   const defaults = {
     namespace: currentNamespace && client.canReadScoped('plugins.read', currentNamespace) ? currentNamespace : only(namespaces),
@@ -214,7 +217,7 @@ export function PluginDeclarations({ client, versions, catalog, refresh, selecte
           implementationId: candidate.implementationId ?? '', carrierProtocol: candidate.carrierProtocol,
         })}>{t.create}</button>}
       </div>}
-      <p role="status" className={note ? 'banner' : 'sr-only'}>{note}</p>
+      <p role="status" className={note ? 'banner' : 'sr-only'}>{issueText(note, locale)}</p>
       {draft && canRead && <>
         <p>{t.revision} {saved?.meta.revision ?? t.fresh} · {saved?.meta.source?.kind ?? 'api'} · {draft.category} · {draft.carrier} · {draft.stages?.join(', ')}</p>
         {candidate && canWrite ? <form className="stack gap-2" onSubmit={event => { event.preventDefault(); void run('save') }}>

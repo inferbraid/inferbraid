@@ -2,7 +2,8 @@ import { mountView } from './components/plugins/pluginMountView'
 import { PluginDeclarations } from './components/PluginDeclarations'
 import { ExecutionEvidence } from './components/ExecutionEvidence'
 import { ReleaseDetail } from './components/releases/ReleaseLink'
-import { actionIssue, expired, unknownSupport, unsupported, scopedReadIssue, grantKey, type Capabilities } from './lib/capabilities'
+import { issueText as localizedIssue } from './i18n/observationIssues'
+import { actionIssue, expired, scopedReadIssue, grantKey, type Capabilities } from './lib/capabilities'
 import { useAdminCard } from './lib/useAdminCard'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { WandSparkles } from 'lucide-react'
@@ -90,18 +91,9 @@ function useWorkspaceText() {
   const { t, locale } = useI18n()
   const zh = locale === 'zh-CN'
   function issueText(issue: string) {
-    if (!zh) return issue
-    switch (issue) {
-      case 'Checking access…': return t('workspace.check')
-      case denied: return '访问受限，请联系管理员核对当前范围的权限。'
-      case expired: return '权限信息已过期，请刷新权限后继续。'
-      case unknownSupport: return '暂时无法确认支持情况，请检查管理端版本和地址。'
-      case unsupported: return '当前管理端不支持此功能，请核对版本。'
-      case emptyCatalog: return '插件目录为空，无法确认启用状态。'
-      case 'Query unavailable. Retry or contact your administrator.': return '查询服务暂不可用，请重试或联系管理员。'
-      case 'Query failed. Check the connection and retry.': return '查询失败，请检查连接后重试。'
-      default: return issue
-    }
+    if (issue === 'Checking access…') return t('workspace.check')
+    if (zh && issue === emptyCatalog) return '插件目录为空，无法确认启用状态。'
+    return localizedIssue(issue, locale)
   }
   return { t, zh, issueText }
 }
