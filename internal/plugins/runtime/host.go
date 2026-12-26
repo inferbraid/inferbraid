@@ -246,7 +246,11 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	if spec.Carrier != "" && spec.Carrier != manifest.Runtime {
 		return fmt.Errorf("plugin runtime: mount %s carrier %q does not match %q", spec.ID, spec.Carrier, manifest.Runtime)
 	}
-	if spec.ImplementationID != "" && spec.ImplementationID != manifest.ImplementationID {
+	identity := manifest.ImplementationID
+	if approved, ok := factory.(interface{ PlanIdentity() string }); ok {
+		identity = approved.PlanIdentity()
+	}
+	if (spec.ImplementationID != "" || identity != manifest.ImplementationID) && spec.ImplementationID != identity {
 		return fmt.Errorf("plugin runtime: mount %s implementation differs from the pinned version", spec.ID)
 	}
 	if spec.Category != "" && spec.Category != manifest.Category {

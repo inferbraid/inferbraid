@@ -44,7 +44,7 @@ trusted directory. For example, the corresponding trusted catalog contains:
 ]
 ```
 
-Start Core with `--plugin-catalog-file /path/to/plugins.json`. In a split
+For isolated development, start Core with `--development-plugins --plugin-catalog-file /path/to/plugins.json`. In a split
 deployment, configure a catalog on both the control plane (compilation) and
 every data plane in the release group (preparation and execution). The catalog
 identity must match the plugin's `Describe` response. Every data plane must

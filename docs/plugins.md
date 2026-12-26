@@ -59,7 +59,28 @@ extensions or silently use a weaker policy.
 
 ## 3. Install and mount a version
 
-Run the plugin on an absolute, version-specific socket in a directory controlled by the deployment operator. Add the installation to a trusted JSON catalog, for example `plugins.json`:
+### Deployment approval and migration
+
+A catalog alone now fails startup. Unsigned catalogs require `--development-plugins` on all roles, exclusively for isolated development. This flag conflicts with `--production` and `--plugin-trust-file`. Core ships no trust anchor.
+
+1. The publisher signs exact Go `json.Marshal` bytes of [ReleaseManifest](../internal/plugins/runtime/grpc/installation.go) with Ed25519. Use `linux/<GOARCH>`, `inferbraid.plugin.v1`, catalog stage order, empty `Dependencies` array and future RFC3339 `SupportedUntil`. Hash exact executable bytes and raw catalog configSchema JSON (zero bytes if absent). All digests are lowercase SHA-256 hex without a prefix.
+2. Deployment security independently authenticates the publisher key and approves the exact manifest digest, version and configuration. On CP and each DP provision a root-managed JSON object up to 1 MiB keyed by `name@version`. Each `Installation` contains `Publisher`, pinned raw 32-byte `PublicKey`, `ApprovedDigest`, original `Manifest`, `Signature`, local `Socket`, numeric `PeerUID` and `Configs` (approved hashes of compiled mount bytes after removing Score options). Use standard base64 for the three binary fields. Never import approvals from the plugin or catalog. Retain each DP record and verified file inventory. See the [ephemeral signed split fixture](../tests/integration/signed_plugin_linux_test.go).
+3. For the example below, set `"peerUid": 19042` (dedicated nonzero UID per version) and `"socket": "/run/inferbraid/demo-score@v1/rpc"`. Install the self-contained static ELF as `plugin` beside the socket. Use the same Linux architecture throughout. A trusted supervisor must seal the version directory before Prepare. Proof, executable and all ancestor directories require root ownership, no symlinks and no group/other writes. Deny writable aliases, listener transfer, extra code loading and in-place replacement. Restrict socket access to the gateway. DP needs Linux peer credentials and permission to stat `/proc/<pid>/exe` in the same PID namespace. Missing access fails closed. Limit CPU, memory, PIDs, files, egress and secrets outside Core.
+4. Drain old installations and upgrade all roles together with `--plugin-catalog-file /etc/inferbraid/plugins.json --plugin-trust-file /etc/inferbraid/approved.json`. Keep the declaration implementation ID. Publish a fresh revision. The plan reserves `signed-sha256:<manifest digest>` in the implementation ID slot. Unsigned plans cannot activate in trusted mode. Proof changes require restart and Prepare. Expiry blocks new preparation. Use revocation for active work.
+
+Prepare checks approval, peer, executable inode and digest, Describe and ValidateConfig. Inference performs no disk or signature checks. Disconnect permanently isolates that instance. Restore the approved process and prepare a fresh revision even after a same-UID restart. Requests and leases stay pinned. Investigate cleanup warnings and reconcile abandoned leases at the plugin. RPC limits are 4 MiB each way, 32 concurrent calls per instance, 2 s per call and 5 s warmup. Shorter host limits apply. Cancellation may leave remote work running.
+
+Decision calls carry mount configuration. RequestAdmit and Observer each require one approved configuration per version for the process lifetime. Keep admission namespace and event sink fixed. ValidateConfig must never mutate global state. Use a separate version and process for another policy or sink.
+
+Run the [Linux checks](../scripts/test-signed-plugins.sh) with a local, approved, native-architecture image. They grant SYS_PTRACE only inside disposable network-isolated test containers for peer inspection.
+
+```sh
+PLUGIN_TEST_IMAGE="$LOCAL_TEST_IMAGE" scripts/test-signed-plugins.sh
+```
+
+### Isolated development example
+
+Run the plugin on an absolute, version-specific socket in a directory controlled by the deployment operator. Add the installation to a local JSON catalog, for example `plugins.json`:
 
 ```json
 [
@@ -74,7 +95,7 @@ Run the plugin on an absolute, version-specific socket in a directory controlled
 ]
 ```
 
-Pass `--plugin-catalog-file /path/to/plugins.json` to Core. For separate CP and DP processes, configure a catalog on the CP and on every DP in the release group. Each DP must be able to connect to the socket in its own catalog. In Docker, mount the catalog and socket directory into the container and use the container's absolute socket path in the catalog. Restrict write access to the catalog and socket directory.
+Pass `--development-plugins --plugin-catalog-file /path/to/plugins.json` to Core. For separate CP and DP processes, configure a catalog on the CP and on every DP in the release group. Each DP must be able to connect to the socket in its own catalog. In Docker, mount the catalog and socket directory into the container and use the container's absolute socket path in the catalog. Restrict write access to the catalog and socket directory.
 
 Create the `PluginVersion` draft with `PUT /admin/v1/namespaces/{ns}/plugins/demo-score/versions/v1` using the [Admin REST API](../api/admin/v1/openapi.yaml):
 

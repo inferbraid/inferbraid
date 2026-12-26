@@ -53,7 +53,7 @@ func quotaGateway(t *testing.T, client *http.Client, addr, upstream, version, bi
 	if err := os.WriteFile(catalog, []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) { opt.PluginCatalogFile = catalog })
+	p := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) { opt.DevelopmentPlugins = true; opt.PluginCatalogFile = catalog })
 	t.Cleanup(func() { p.stop(t) })
 	set := putFullDeclarations(t, client, p.admin, upstream, upstream, "self_hosted")
 	ns := p.admin + "/admin/v1/namespaces/default"

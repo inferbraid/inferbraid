@@ -916,7 +916,6 @@ func (s *compileState) compileMount(
 		Version:          resolved.version,
 		ImplementationID: resolved.implementationID,
 	}
-	s.pinned[pluginKey(namespace, pinned.Name, pinned.Version)] = pinned
 	if !s.requireMountCapabilities(resolved, mount, where) {
 		return planv1.Stage{}, false
 	}
@@ -960,11 +959,24 @@ func (s *compileState) compileMount(
 		}
 	}
 	if resolved.carrier != string(plugin.RuntimeBuiltin) {
+		if factory, ok := s.registry.Get(mount.Active); ok {
+			if approved, ok := factory.(interface {
+				PlanIdentity() string
+				ApprovesConfig([]byte) bool
+			}); ok {
+				if !approved.ApprovesConfig(config) {
+					s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", "plugin configuration is not approved")
+					return planv1.Stage{}, false
+				}
+				pinned.ImplementationID = approved.PlanIdentity()
+			}
+		}
 		if err := s.registry.ValidateConfig(mount.Active, config); err != nil {
 			s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", err.Error())
 			return planv1.Stage{}, false
 		}
 	}
+	s.pinned[pluginKey(namespace, pinned.Name, pinned.Version)] = pinned
 	failurePolicy, ok := s.validateMountGovernance(resolved, mount, where, optional)
 	if !ok {
 		return planv1.Stage{}, false
@@ -1199,7 +1211,7 @@ func (s *compileState) resolvePlugin(namespace, active string) (resolvedPlugin, 
 		planCapability = builtin.planCapability
 	} else if s.executableExternalDeclaration(active, declaration.Spec) {
 		state = CapabilityExecutable
-		note = "external plugin matches a trusted gateway registration"
+		note = "external plugin matches a local gateway registration"
 	}
 	return resolvedPlugin{
 		name:             name,

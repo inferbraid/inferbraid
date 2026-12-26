@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -38,15 +39,22 @@ func dial(ctx context.Context, endpoint Endpoint, tlsCfg TLSConfig, limits Limit
 		var peerMu sync.Mutex
 		var peer PeerIdentity
 		var peerReady bool
+		var connected atomic.Bool
 		opts = append(opts,
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
 			grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+				if endpoint.singleUse && !connected.CompareAndSwap(false, true) {
+					return nil, fmt.Errorf("plugin transport lost, Prepare required")
+				}
 				var d net.Dialer
 				conn, err := d.DialContext(ctx, "unix", addr)
 				if err != nil {
 					return nil, err
 				}
 				identity, err := verifyUDSPeer(conn, endpoint)
+				if err == nil && endpoint.verify != nil {
+					err = endpoint.verify(identity)
+				}
 				if err != nil {
 					_ = conn.Close()
 					return nil, err

@@ -176,6 +176,7 @@ func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) {
+		opt.DevelopmentPlugins = true
 		opt.PluginCatalogFile = catalogFile
 	})
 	t.Cleanup(func() { process.stop(t) })

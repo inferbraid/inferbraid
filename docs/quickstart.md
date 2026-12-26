@@ -131,7 +131,8 @@ For SSE, use the same headers, add `"stream": true` to the JSON body, and pass `
 | `--allow-insecure-admin` | Allow non-loopback Admin without production configuration in merged mode. Development only; incompatible with `--production`. |
 | `--operator-token-file` | Optional, separate CRD sync token; merged or CP only. |
 | `--disable-dashboard` / `--dashboard-dir` | Disable the Dashboard, or override embedded assets with a directory containing `index.html`. |
-| `--plugin-catalog-file` | Trusted JSON catalog of installed external versions. See [plugin development](plugins.md). |
+| `--plugin-trust-file` / `--development-plugins` | Choose one with a catalog. The latter is restricted to isolated development. |
+| `--plugin-catalog-file` | Local JSON catalog of installed external versions. See [plugin development](plugins.md). |
 | `--metrics-addr` | Optional protected metrics listener. |
 | `--connect-timeout` / `--first-content-timeout` | Upstream connection / first useful response content timeout. Defaults: `5s` / `30s`. |
 | `--stream-idle-timeout` / `--request-timeout` | Stream idle / whole request timeout. Both default to `30s`; review both for long streams. |

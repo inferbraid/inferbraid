@@ -205,6 +205,7 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	catalog := governanceCatalog(t, dir, admitSocket, observerSocket)
 
 	process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) {
+		opt.DevelopmentPlugins = true
 		opt.PluginCatalogFile = catalog
 	})
 	t.Cleanup(func() { process.stop(t) })
@@ -470,7 +471,11 @@ func TestExternalTelemetryProjection(t *testing.T) {
 				observer := &testGovernancePlugin{mode: "observer", events: make(chan *pluginv1.Event, 8)}
 				serveGovernancePlugin(t, socket, observer)
 				catalog := governanceCatalog(t, dir, filepath.Join(dir, "unused"), socket)
-				process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) { opt.EnableTelemetry = host; opt.PluginCatalogFile = catalog })
+				process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) {
+					opt.EnableTelemetry = host
+					opt.DevelopmentPlugins = true
+					opt.PluginCatalogFile = catalog
+				})
 				t.Cleanup(func() { process.stop(t) })
 				client := &http.Client{Timeout: 5 * time.Second}
 				mock := mockopenai.New(mockopenai.WithUsage(mockopenai.Usage{PromptTokens: 1, CompletionTokens: 2, TotalTokens: 3}))

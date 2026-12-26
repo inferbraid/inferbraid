@@ -12,6 +12,7 @@
 | --- | --- | --- |
 | AI 推理网关 | 已实现 | 提供 OpenAI 兼容的 Chat（JSON 和 SSE 流式响应）及模型列表。切换后端模型或供应商时，对外模型名可保持不变。 |
 | 两级模型路由 | 已实现 | 先选服务池，再为自托管池选副本。支持静态或动态发现副本，也可接入第三方 HTTPS 模型 API。 |
+| 外置插件来源 | 限定实现 | 同架构 Linux 静态 ELF，独立部署审批、签名清单及连接固定。无证明仅限显式隔离开发。见[迁移步骤](plugins.zh-CN.md#部署审批与迁移)。 |
 | 可插拔路由 | 已实现 | 组合内置策略，或通过本地 gRPC socket 接入自定义的池匹配、过滤与选池，副本过滤、评分与选点。见[插件开发指南](plugins.zh-CN.md)。 |
 | 访问与凭证 | 已实现 | 设定调用方 API Key 的访问范围并轮换；独立管理上游凭证，无需重启网关即可撤销上游凭证或插件版本。 |
 | OpenAI Embeddings | 模拟验证 | POST `/v1/embeddings`，操作 `openai.embeddings`，入口与池均挂载 `openai-embeddings@builtin`。仅同协议，单条或批量文本、JSON 浮点向量，非流式，上游成功响应上限 4 MiB。恢复输入顺序及公开模型名。不支持 Token 数组和 base64。[网关测试](../tests/e2e/full/embeddings_test.go)。 |
