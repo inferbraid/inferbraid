@@ -13,8 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inferbraid/inferbraid/internal/control/admin"
+	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/internal/control/store/postgres"
+	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
 // TestPostgresBackupRevocationReplay keeps the original Store as the surviving
@@ -34,7 +37,7 @@ func TestPostgresBackupRevocationReplay(t *testing.T) {
 	ctx := t.Context()
 	docker := func(input []byte, args ...string) string {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd := exec.CommandContext(ctx, "docker", args...) // #nosec G702 -- Full hex container ID and generated schema, no shell.
 		cmd.Stdin = bytes.NewReader(input)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -46,7 +49,7 @@ func TestPostgresBackupRevocationReplay(t *testing.T) {
 	}
 	label := docker(nil, "inspect", "--format", `{{index .Config.Labels "inferbraid.recovery"}}`, id)
 	addr := strings.TrimSpace(docker(nil, "port", id, "5432/tcp"))
-	if strings.TrimSpace(label) != "b2" || !regexp.MustCompile(`^127\.0\.0\.1:[0-9]+$`).MatchString(addr) ||
+	if strings.TrimSpace(label) != "b2" || !regexp.MustCompile(`^127\.0\.0\.1:\d+$`).MatchString(addr) ||
 		base != "postgres://drill@"+addr+"/b2_source?sslmode=disable" {
 		t.Fatal("expected the dedicated b2 container and its exact loopback source DSN")
 	}
@@ -71,9 +74,9 @@ func TestPostgresBackupRevocationReplay(t *testing.T) {
 		return st
 	}
 	const group = "backup-drill"
-	snapshot := func(a *revocations.Authority, min uint64) revocations.Snapshot {
+	snapshot := func(a *revocations.Authority, minimum uint64) revocations.Snapshot {
 		t.Helper()
-		s, err := a.Refresh(ctx, group, min)
+		s, err := a.Refresh(ctx, group, minimum)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,13 +84,16 @@ func TestPostgresBackupRevocationReplay(t *testing.T) {
 	}
 	revoke := func(a *revocations.Authority, r revocations.Request) revocations.Record {
 		t.Helper()
-		rec, err := a.Revoke(ctx, r)
+		rec, err := a.RevokeWithActor(ctx, r, "operator")
 		if err != nil {
 			t.Fatal(err)
 		}
 		return rec
 	}
-	source := revocations.NewAuthority(open(dsn))
+	origin := open(dsn)
+	source := revocations.NewAuthority(origin)
+	admin.AttachRevocationAudit(source, origin)
+	source.SetWatermarkAdvancer(release.NewCoordinator(group, origin, nil).AdvanceRevocationWatermarkTx)
 	seed := revocations.Request{ReleaseGroup: group, Kind: revocations.KindCredential, VersionID: "K0", RequestID: "before"}
 	first := revoke(source, seed)
 	before := snapshot(source, 1)
@@ -95,17 +101,26 @@ func TestPostgresBackupRevocationReplay(t *testing.T) {
 		t.Fatalf("unexpected baseline: %+v", before)
 	}
 	dump := docker(nil, "exec", id, "pg_dump", "-U", "drill", "-d", "b2_source", "-Fc", "-n", schema)
-	request := revocations.Request{ReleaseGroup: group, Kind: revocations.KindCredential, VersionID: "K1", RequestID: "after", CancelInFlight: true}
+	request := revocations.Request{ReleaseGroup: group, Kind: revocations.KindCredential, VersionID: "K1", RequestID: "after", CancelInFlight: true, HardDeadline: time.Now().UTC().Add(time.Minute), Reason: "retired"}
 	last := revoke(source, request)
-	live := snapshot(source, 2)
-	if live.Watermark != 2 || !reflect.DeepEqual(live.Records, []revocations.Record{first, last}) {
+	repeat := request
+	repeat.RequestID = "later"
+	repeat.CancelInFlight = false
+	repeat.HardDeadline = time.Time{}
+	latest := revoke(source, repeat)
+	if !latest.CancelInFlight || latest.HardDeadline != request.HardDeadline {
+		t.Fatal("weaker request cleared cancellation")
+	}
+	live := snapshot(source, 3)
+	if live.Watermark != 3 || !reflect.DeepEqual(live.Records, []revocations.Record{first, latest}) {
 		t.Fatalf("unexpected authority: %+v", live)
 	}
 	docker(nil, "exec", id, "createdb", "-U", "drill", "--maintenance-db=b2_source", replica)
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := exec.CommandContext(cleanup, "docker", "exec", id, "dropdb", "-U", "drill", "--maintenance-db=b2_source", replica).Run(); err != nil {
+		cmd := exec.CommandContext(cleanup, "docker", "exec", id, "dropdb", "-U", "drill", "--maintenance-db=b2_source", replica) // #nosec G702 -- Validated container ID and generated database name.
+		if err := cmd.Run(); err != nil {
 			t.Errorf("drop recovery copy: %v", err)
 		}
 	})
@@ -131,39 +146,72 @@ func TestPostgresBackupRevocationReplay(t *testing.T) {
 		if err := view.Renew(stale, time.Now().Add(time.Minute)); !errors.Is(err, revocations.ErrStaleWatermark) {
 			t.Fatalf("stale renewal: %v", err)
 		}
-		if view.Watermark() != 2 || !view.ValidUntil().IsZero() || !view.IsRevoked(seed.Kind, "K0") || !view.IsRevoked(request.Kind, "K1") || view.IsRevoked(request.Kind, "K2") {
+		if view.Watermark() != 3 || !view.ValidUntil().IsZero() || !view.IsRevoked(seed.Kind, "K0") || !view.IsRevoked(request.Kind, "K1") || view.IsRevoked(request.Kind, "K2") {
 			t.Fatal("replay changed revocations, watermark or freshness")
 		}
 	}
-	// Probe request retries separately. Reissuing a request is not a ledger import.
-	local := revoke(restored, request)
-	expected := last
-	expected.RevokedAt = local.RevokedAt
-	if local != expected || local.RevokedAt.IsZero() {
-		t.Fatalf("unexpected local revocation: %+v", local)
+	point := revocations.RecoveryPoint{ReleaseGroup: group, Generation: "frozen-1", Watermark: 3}
+	ledger, err := revocations.ReadOfflineLedger(ctx, origin, point)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("PostgreSQL %s: backup=1 authority=2; exact original record after reissue=%t", version, local == last)
+	gate := release.NewCoordinator(group, copyStore, nil).AdvanceRevocationWatermarkTx
+	beforeCopy := recoveryObjects(t, copyStore)
+	failure := errors.New("injected failure after gate write")
+	err = ledger.RestoreOffline(ctx, copyStore, point, func(ctx context.Context, tx store.Txn, g string, w uint64) error {
+		if err := gate(ctx, tx, g, w); err != nil {
+			return err
+		}
+		return failure
+	})
+	if !errors.Is(err, failure) || !reflect.DeepEqual(recoveryObjects(t, copyStore), beforeCopy) {
+		t.Fatalf("incomplete rollback: %v", err)
+	}
+	if err := ledger.RestoreOffline(ctx, copyStore, point, gate); err != nil {
+		t.Fatal(err)
+	}
+	after := recoveryObjects(t, copyStore)
 	if err := copyStore.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	reopened := revocations.NewAuthority(open(parsed.String()))
-	if got := snapshot(reopened, 2); !reflect.DeepEqual(got.Records, []revocations.Record{first, local}) {
-		t.Fatalf("replica lost facts on reopen: %+v", got)
+	db := open(parsed.String())
+	coordinator := release.NewCoordinator(group, db, nil)
+	if coordinator.Snapshot().RevocationWatermark != 3 {
+		t.Fatal("release gate did not survive reopen")
 	}
-	if revoke(reopened, seed) != first || revoke(reopened, request) != local {
-		t.Fatal("request retry changed durable records")
+	if err := ledger.RestoreOffline(ctx, db, point, coordinator.AdvanceRevocationWatermarkTx); err != nil {
+		t.Fatal(err)
 	}
-	want := revocations.Snapshot{ReleaseGroup: group, Watermark: 2, Records: []revocations.Record{first, local}}
-	if got := snapshot(reopened, 2); !reflect.DeepEqual(got, want) {
-		t.Fatalf("retry changed replica: %+v", got)
+	reopened := revocations.NewAuthority(db)
+	admin.AttachRevocationAudit(reopened, db)
+	if revoke(reopened, seed) != first || revoke(reopened, request) != last || revoke(reopened, repeat) != latest {
+		t.Fatal("retry changed historical records")
 	}
-	if !reflect.DeepEqual(snapshot(source, 2), live) {
-		t.Fatal("source changed during recovery")
+	if !reflect.DeepEqual(after, recoveryObjects(t, db)) {
+		t.Fatal("duplicate recovery or retry mutated durable state")
 	}
-	// Run the full equality gate when evaluating a B1 recovery implementation.
-	if os.Getenv("INFERBRAID_REQUIRE_EXACT_RECOVERY") == "1" {
-		if got := snapshot(reopened, 2); !reflect.DeepEqual(got, live) {
-			t.Fatalf("replica differs from authority at watermark 2: recovered=%+v authoritative=%+v", got, live)
+	if !reflect.DeepEqual(snapshot(reopened, 3), live) || !reflect.DeepEqual(snapshot(source, 3), live) {
+		t.Fatal("exact snapshot mismatch")
+	}
+	for key, obj := range recoveryObjects(t, origin) {
+		if key.Kind == "revocation_state" || key.Kind == "revocation_audit" {
+			if !reflect.DeepEqual(after[key], obj) {
+				t.Fatalf("exact %s mismatch", key.Kind)
+			}
 		}
 	}
+	t.Logf("PostgreSQL %s: exact ledger, audit and retries verified at watermark 3", version)
+}
+
+func recoveryObjects(t *testing.T, db *postgres.Store) map[store.Key]store.Object {
+	t.Helper()
+	objects, err := db.List(t.Context(), store.ListFilter{Namespace: "_system"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[store.Key]store.Object)
+	for _, obj := range objects {
+		out[obj.Key] = obj
+	}
+	return out
 }

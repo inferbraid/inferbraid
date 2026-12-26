@@ -210,28 +210,8 @@ func (a *Authority) RevokeWithActor(ctx context.Context, request Request, actor 
 			replay = true
 		} else {
 			state.Watermark++
-			result = Record{
-				RequestID:      request.RequestID,
-				ReleaseGroup:   request.ReleaseGroup,
-				Kind:           request.Kind,
-				VersionID:      request.VersionID,
-				Watermark:      state.Watermark,
-				RevokedAt:      a.now().UTC(),
-				CancelInFlight: request.CancelInFlight,
-				HardDeadline:   request.HardDeadline,
-			}
 			targetKey := targetKey(request.Kind, request.VersionID)
-			if prior, exists := state.Records[targetKey]; exists {
-				// The target stays revoked. A later request may only strengthen
-				// in-flight cancellation, never clear an earlier hard revocation.
-				switch {
-				case prior.CancelInFlight && result.CancelInFlight:
-					result.HardDeadline = earlierHardDeadline(prior.HardDeadline, result.HardDeadline)
-				case prior.CancelInFlight:
-					result.HardDeadline = prior.HardDeadline
-				}
-				result.CancelInFlight = prior.CancelInFlight || result.CancelInFlight
-			}
+			result = effectiveRecord(request, state.Watermark, a.now().UTC(), state.Records[targetKey])
 			state.Records[targetKey] = result
 			state.Requests[request.RequestID] = requestEntry{
 				Request: request,
@@ -442,4 +422,29 @@ func earlierHardDeadline(left, right time.Time) time.Time {
 func cloneSnapshot(input Snapshot) Snapshot {
 	input.Records = append([]Record(nil), input.Records...)
 	return input
+}
+
+func effectiveRecord(request Request, watermark uint64, at time.Time, prior Record) Record {
+	result := Record{
+		RequestID:      request.RequestID,
+		ReleaseGroup:   request.ReleaseGroup,
+		Kind:           request.Kind,
+		VersionID:      request.VersionID,
+		Watermark:      watermark,
+		RevokedAt:      at,
+		CancelInFlight: request.CancelInFlight,
+		HardDeadline:   request.HardDeadline,
+	}
+
+	if prior.CancelInFlight {
+		// The target stays revoked. A later request may only strengthen
+		// in-flight cancellation, never clear an earlier hard revocation.
+		if result.CancelInFlight {
+			result.HardDeadline = earlierHardDeadline(prior.HardDeadline, result.HardDeadline)
+		} else {
+			result.HardDeadline = prior.HardDeadline
+		}
+		result.CancelInFlight = true
+	}
+	return result
 }

@@ -22,8 +22,14 @@ Run from the repository root with a local Docker daemon and cached postgres:16 i
 )
 ```
 
-The first run checks a schema dump at K0 (watermark 1), K1 revocation on the surviving source (2), and restore into a fresh database with the container's own tools. Refresh with minimum 0 returns stale state. Minimum 2 rejects it. Repeated source snapshots advance the local View without renewing freshness. Stale renewal fails, K0/K1 remain revoked and K2 remains unmarked. The copy retains request idempotency across reopen.
+Both commands require exact equality. The environment flag also fails when the dedicated container is missing. Run `go test ./internal/control/revocations -count=1` for stale, divergent, incomplete and wrong-generation cases.
 
-**The final command currently fails.** Reissuing K1 via Revoke assigns a new RevokedAt even at the same watermark. The surviving Store supplies the snapshot, and the test retains the input request. There is no demonstrated independent ledger recovery or zero data loss. Keep the copy offline.
+The container dumps the isolated schema after K0 (watermark 1). The surviving authority then revokes K1 twice (2 and 3). The weaker command retains the earlier cancellation deadline. A fresh database restores the dump. Refresh with minimum 0 returns the backup, while minimum 3 rejects it. Applying a View snapshot never restores the command history or renews freshness.
 
-For B1.R4 integration replace the reissue probe with authoritative recovery, repeat it and require exact equality. Verify unavailable ledger, stale trust roots and wrong-generation ACKs block admission before testing K1 rejection and K2 success. Traffic, mixed versions, migration across versions and performance remain untested.
+### Offline contract
+
+Freeze configuration and all writes on the trusted surviving authority. Keep the restored copy stopped and isolated. Independently establish the group, recovery generation and exact acknowledged watermark. The test fixes these inputs explicitly. The generation is supplied by the caller and checked again on import. The Store does not authenticate it. Discard the ledger if the freeze or trust expires.
+
+Use `revocations.ReadOfflineLedger` and `OfflineLedger.RestoreOffline` with the copy coordinator's transactional watermark hook. Both sides require a nonempty current-format ledger, original attributed Admin audits and a matching release gate. A missing prefix cannot prove continuity. The operation checks every original request, effective record and audit in the prefix. It copies the ledger and missing audits and advances the gate in one transaction. The drill injects failure after the gate write, checks rollback, then verifies exact ledger and audit bytes, retries and repeated recovery after reopening. Discard cached coordinators before subsequent checks.
+
+**Keep the copy offline.** B1.R4 still needs trust-root verification, unavailable ledger and wrong-generation ACK admission barriers, K1 rejection and K2 success. This drill establishes no independent disaster recovery, production RPO, traffic, mixed-version migration or performance result.
