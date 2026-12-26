@@ -72,7 +72,7 @@ jobs:
         run: make ci
 
       - name: Verify PostgreSQL storage, split deployment, and recovery
-        run: make test-store-pg test-integration-pg test-upgrade-required
+        run: make test-store-pg test-integration-pg test-upgrade-required test-backup-required
 
       - name: Install pinned API tools
         env:

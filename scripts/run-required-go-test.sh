@@ -43,4 +43,9 @@ if grep -q 'testing: warning: no tests to run' "$output" ||
   exit 1
 fi
 
+if [[ -n ${REQUIRED_CASES:-} ]]; then
+  read -r -a cases <<< "$REQUIRED_CASES"
+  "$(dirname "$0")/check-test-passes.sh" "$output" "${cases[@]}"
+fi
+
 echo "Required gate passed: $name"
