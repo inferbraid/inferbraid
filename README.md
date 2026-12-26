@@ -103,7 +103,7 @@ The control plane compiles configuration into versioned plans. The data plane au
 
 ![Control plane, data plane, routing stages and plugin boundaries](assets/architecture.svg)
 
-Start with one process and SQLite. The [architecture guide](docs/architecture.md) also covers separate control and data planes with PostgreSQL and mTLS.
+Start with one process and SQLite. When deployed separately, the control and data planes synchronize over mTLS. See the [architecture guide](docs/architecture.md).
 
 ## Choosing a gateway
 

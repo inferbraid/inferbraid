@@ -103,7 +103,7 @@ Core 内置管理界面。部署指南中，管理地址为 `http://127.0.0.1:90
 
 ![控制面、数据面、两级路由与插件边界](assets/architecture.svg)
 
-单机可从单进程和 SQLite 起步。[架构指南](docs/architecture.zh-CN.md)也介绍了控制面与数据面分离部署时如何使用 PostgreSQL 和 mTLS。
+单机部署可使用单进程和 SQLite。分离部署时，控制面和数据面通过 mTLS 同步，详见[架构指南](docs/architecture.zh-CN.md)。
 
 ## 网关选型
 
