@@ -4,10 +4,18 @@
 
 <h1 align="center">InferBraid</h1>
 
-<p align="center"><strong>一站式 AI 推理网关，路由、限流与观测按需插拔。</strong></p>
+<p align="center">
+  <strong>从自建推理到云端 API，切换后端无需改应用代码。</strong><br>
+  一站式开源 AI 推理网关，路由、限流与观测按需插拔。
+</p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> ·
+  <strong>自托管预设</strong> &nbsp; vLLM · SGLang · 其他兼容 OpenAI Chat 的推理框架<br>
+  <strong>外部 API 预设</strong> &nbsp; OpenAI · DeepSeek · 通义千问 · 自定义 OpenAI 兼容接口
+</p>
+
+<p align="center">
+  <a href="#运行本地示例">本地试用（无需 GPU）</a> ·
   <a href="#dashboard">Dashboard</a> ·
   <a href="#插件">插件</a> ·
   <a href="#架构">架构</a> ·
@@ -16,7 +24,7 @@
   <a href="README.md">English</a>
 </p>
 
-InferBraid 是一个开源 AI 推理网关。应用通过 OpenAI Chat 接口调用 `my-chat`，运维人员可以在网关里更换上游模型、调整后端池之间的流量分配，或修改副本选择策略，应用代码无需改动。
+应用通过 OpenAI Chat 接口调用 `my-chat`。InferBraid 先选后端池，如果选中自托管池，再从池内选择推理副本。你可以在 Dashboard 调整这两级路由策略，应用始终使用同一个模型名。
 
 **想先让少量请求试用新模型？** 把稳定池 `stable` 和灰度池 `canary` 的权重设为 90 和 10。预览并发布后，在请求日志中查看每次请求命中了哪个池。要把流量全部切回，只需发布一个仅指向 `stable` 的新修订。
 

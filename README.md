@@ -4,10 +4,18 @@
 
 <h1 align="center">InferBraid</h1>
 
-<p align="center"><strong>An all-in-one AI inference gateway with pluggable routing, rate limiting, and observability.</strong></p>
+<p align="center">
+  <strong>Switch between self-hosted models and cloud APIs without changing your app.</strong><br>
+  An all-in-one open-source AI gateway with pluggable routing, rate limiting, and observability.
+</p>
 
 <p align="center">
-  <a href="#getting-started">Quickstart</a> ·
+  <strong>Self-hosted presets</strong> &nbsp; vLLM · SGLang · Custom OpenAI Chat-compatible servers<br>
+  <strong>External API presets</strong> &nbsp; OpenAI · DeepSeek · Qwen · Custom OpenAI-compatible APIs
+</p>
+
+<p align="center">
+  <a href="#run-the-local-demo">Try locally without a GPU</a> ·
   <a href="#dashboard">Dashboard</a> ·
   <a href="#plugins">Plugins</a> ·
   <a href="#architecture">Architecture</a> ·
@@ -16,7 +24,7 @@
   <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-InferBraid is an open-source AI inference gateway. Your application calls `my-chat` through the OpenAI Chat API. You can change the model behind that name, split traffic between backend pools, or choose how to rank replicas without changing client code.
+Your app calls `my-chat` through the OpenAI Chat API. InferBraid selects a backend pool and, for self-hosted models, a replica within that pool. Change either routing policy in the Dashboard while your app keeps using the same model name.
 
 **Trying a new model?** Give the `stable` and `canary` pools weights of 90 and 10. Preview the change, publish it, then check which pool served each request. To move traffic back, publish a new revision targeting `stable`.
 
