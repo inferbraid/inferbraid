@@ -1,3 +1,4 @@
+from fractions import Fraction
 import unittest
 from pathlib import Path
 from random import Random
@@ -31,6 +32,87 @@ def synthetic(lock):
 
 
 class Verdict(unittest.TestCase):
+    def test_exact_tails(self):
+        self.assertEqual(stats.rank([0]*100+[1]*43900, .05/22), 0)
+        for m in range(1, 10001):
+            n = max(10000, 2000*m)
+            a = Fraction(1, 20*m)
+            self.assertEqual(stats.rank_index(n, a), (n-1)//(20*m))
+            self.assertEqual(stats.rank_index(n, 1-a), n-1-n//(20*m))
+        c = fixture()["cells"]["pilot"]
+        c.update(mode="sse")
+        c["slo"]["ttft95"] = 1000
+        self.assertEqual(2*len(v.limits(c))+4, 22)
+
+    def test_recovery(self):
+        reg = fixture()
+        c = reg["cells"]["pilot"]
+        reg["cells"] = {"pilot": c}
+        c.update(fault="uds", probes=1)
+        lock = v.freeze(reg)
+        raw = synthetic(lock)
+        e = raw["cells"]["pilot"]
+        e["probes"] = [True]
+        for pair in e["pairs"]:
+            for side in "AB":
+                pair[side]["observedFault"] = "uds"
+        for bad in (-1, None, False, True, "0", float("nan"), float("inf"), -float("inf")):
+            e["recoverySeconds"] = bad
+            result = v.replay(lock, raw, raw["lock"])
+            self.assertIn("invalid recoverySeconds", result["cells"]["pilot"]["missing"])
+            self.assertEqual(result["state"], "pending")
+        for value in (0, 30, 30.01):
+            e["recoverySeconds"] = value
+            failures, missing = v.safety(c, e)
+            self.assertEqual(bool(failures), value > 30)
+            self.assertFalse(missing)
+        self.assertNotIn("bypassRatio", v.limits(c))
+
+    def test_bypass(self):
+        reg = fixture()
+        c = reg["cells"]["pilot"]
+        c.update(fault="uds", probes=1)
+        b = reg["cells"]["bypass"] = c | dict(against="candidate", calibration="pilot")
+        for ref in ("uds", "another", None):
+            b["refFault"] = ref
+            with self.assertRaises(ValueError):
+                v.freeze(reg)
+        b["refFault"] = "none"
+        lock = v.freeze(reg)
+        self.assertEqual(v.limits(b)["extra"], (2., False))
+        self.assertEqual(v.limits(b)["bypassRatio"], (1.1, False))
+        e = synthetic(lock)["cells"]["pilot"]
+        e.update(probes=[True], recoverySeconds=5)
+        for i, pair in enumerate(e["pairs"]):
+            for side in "AB":
+                j = v.job(lock, "bypass", i, side)
+                self.assertEqual(j["Fault"], "none" if side == "A" else "uds")
+                self.assertEqual(j["Version"], reg["candidate"])
+                pair[side].update(Job=j, observedFault="uds")
+        result = v.cell_result(lock, "bypass", e)
+        self.assertEqual(result["state"], "pending")
+        self.assertIn("unverified injection 0A", result["missing"])
+        for pair in e["pairs"]:
+            pair["A"]["observedFault"] = "none"
+        self.assertEqual(v.cell_result(lock, "bypass", e)["state"], "pass")
+
+    def test_failure_precedence(self):
+        reg = fixture()
+        reg["cells"]["other"] = dict(reg["cells"]["pilot"])
+        lock = v.freeze(reg)
+        raw = synthetic(lock)
+        raw["cells"]["other"] = None
+        e = raw["cells"]["pilot"]
+        del e["probes"]
+        e["cycles"] = [dict(fd=[1, 99], rss=[10, 12]), None]
+        result = v.replay(lock, raw, raw["lock"])
+        self.assertEqual(result["state"], "fail")
+        self.assertEqual(result["cells"]["other"]["state"], "pending")
+        pilot = result["cells"]["pilot"]
+        self.assertIn("missing probes", pilot["missing"])
+        self.assertIn("invalid cycle 1", pilot["missing"])
+        self.assertEqual(pilot["failures"], ["cycle 0 fd", "cycle 0 rss"])
+
     def test_binomial(self):
         self.assertAlmostEqual(stats.upper(0, 200, .05), .014867, places=6)
         self.assertAlmostEqual(stats.upper(1, 10, .05), .3941633, places=6)

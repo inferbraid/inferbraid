@@ -18,12 +18,12 @@ func TestP1Replay(t *testing.T) {
 		t.Skip("set P1_REPLAY to a frozen replay job")
 	}
 	var j struct {
-		URL, Output                                           string `json:",omitempty"`
-		Model, Mode, Lock, Cell, Arm, Version, Path, Observer string
-		Pair                                                  int
-		Rate, Deadline                                        float64
-		Seconds                                               int64
-		Input, Tokens, Concurrency                            int
+		URL, Output                                                  string `json:",omitempty"`
+		Model, Mode, Lock, Cell, Arm, Version, Path, Observer, Fault string
+		Pair                                                         int
+		Rate, Deadline                                               float64
+		Seconds                                                      int64
+		Input, Tokens, Concurrency                                   int
 	}
 	if err := json.Unmarshal([]byte(raw), &j); err != nil {
 		t.Fatal(err)

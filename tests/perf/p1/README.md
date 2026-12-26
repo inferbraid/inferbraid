@@ -198,3 +198,29 @@ These are rejected calibration samples. No gateway comparison, warmup,
 independence proof, signed budgets or qualifying A/A windows were obtained.
 The offline synthetic replay returned pending, with identical output on two
 CPython 3.15.2 runs. Reproduce independently using the commands above.
+
+## Fault comparisons and replay validation
+
+Rebuild the driver and regenerate traces after the review update. Every
+job now records `Fault`. For any fault experiment, join `observedFault`
+on each arm from the independent injector log, including `"none"` for
+the healthy control. Keep the source log for review. The driver labels
+the planned condition and does not inject faults or attest to them.
+
+- Register fault A/A on the parent with the same fault in both arms.
+  Version comparisons also keep the fault fixed. Neither supplies a bypass
+  bound. A family without the corresponding bypass experiment stays pending
+  and reports the uncovered keys in `missingBypass`.
+- Copy that A/A cell for the bypass comparison, set `against` to `candidate`,
+  `calibration` to the fault A/A key and `refFault` to `none`. Use the same
+  candidate version, path and observer. A is healthy and B has the registered
+  fault. Require both 2 ms and 10% bounds. Reject mismatched jobs and absent
+  or inconsistent injection observations.
+- Record a finite nonnegative numeric `recoverySeconds` and at least one
+  preregistered probe for a fault. Values above 30 seconds fail. Invalid
+  durations are pending. Review `failures` and `missing` together. A recorded
+  hard failure takes precedence over absent or malformed evidence elsewhere.
+  Null cells cannot cancel evaluation of other cells.
+
+Bootstrap nearest ranks use exact fractions 1/(20m) and (20m−1)/(20m).
+For m=22 and 44,000 replicates, the one-based ranks are 100 and 43,900.

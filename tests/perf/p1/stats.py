@@ -1,4 +1,5 @@
 """P1 v1 statistics. All durations used by the verdict are milliseconds."""
+from fractions import Fraction
 from math import ceil, exp, lgamma, log, log1p
 from random import Random
 from statistics import fmean
@@ -9,9 +10,17 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def rank_index(n, p):
+    # Public callers also pass rounded floats such as .05/22. The bootstrap
+    # itself always supplies the exact rational, independent of family size.
+    if isinstance(p, float):
+        p = Fraction(p).limit_denominator(10**9)
+    require(n > 0 and 0 < p <= 1, "empty quantile")
+    return ceil(p*n) - 1
+
+
 def rank(values, p):
-    require(values and 0 < p <= 1, "empty quantile")
-    return sorted(values)[ceil(p * len(values)) - 1]
+    return sorted(values)[rank_index(len(values), p)]
 
 
 def decay(series):
@@ -98,7 +107,7 @@ def bootstrap(rounds, m, seed, statistic):
             draw.extend(rng.choices(pair, k=len(pair)))
         for key, value in statistic(draw).items():
             samples.setdefault(key, []).append(value)
-    a = .05/m
+    a = Fraction(1, 20*m)
     return {k: (rank(v, a), rank(v, 1-a)) for k, v in samples.items()}
 
 

@@ -20,6 +20,11 @@ def load(path):
     return json.loads(Path(path).read_text(), parse_constant=lambda v: require(False, v))
 
 
+def load_evidence(path):
+    # Preserve malformed numeric observations for per-cell rejection.
+    return json.loads(Path(path).read_text(), parse_constant=lambda _: None)
+
+
 def stable(means, seconds, longest):
     require(seconds >= max(90, 2*longest) and len(means) == 3, "short warmup")
     avg = fmean(means)
@@ -37,6 +42,10 @@ def metrics(c):
     return result
 
 
+def bypass(c):
+    return c["against"] == "candidate" and c["fault"] != "none"
+
+
 def limits(c):
     slo = c["slo"]
     keys = metrics(c)
@@ -47,14 +56,14 @@ def limits(c):
         if k in ("ttft", "frame", "engine") or (k == "total" and c["mode"] == "json"):
             bounds[k+"95"] = (slo[k+"95"], False)
     contrast = c["path"] != c["reference"] or c["observer"] != c["refObserver"]
-    if contrast:
+    if contrast or bypass(c):
         bounds = {k: v for k, v in bounds.items() if k.endswith("95") or k == "rps"}
         require(c["load"] == 60 or c["fault"] != "none", "unsigned path contrast")
-    if not contrast:
+    if not contrast and not bypass(c):
         for k in RESOURCES:
             bounds[k] = (1.10, False)
     path, ref = c["path"], c["reference"]
-    if c["fault"] != "none":
+    if bypass(c):
         bounds["extra"] = (2., False)
         bounds["bypassRatio"] = (1.1, False)
     elif c["load"] == 60 and path != ref:
@@ -69,7 +78,12 @@ def prepare(c, m):
             and c["reference"] in PATHS and c["observer"] in MODES
             and c["refObserver"] in MODES, "unsupported cell")
     contrast = c["path"] != c["reference"] or c["observer"] != c["refObserver"]
-    require(contrast == (c["against"] == "candidate"), "invalid comparator")
+    require(isinstance(c["fault"], str) and c["fault"].strip(), "invalid fault")
+    if bypass(c):
+        require(not contrast and c.get("refFault") == "none", "healthy reference required")
+    else:
+        require(c.get("refFault", c["fault"]) == c["fault"]
+                and contrast == (c["against"] == "candidate"), "invalid comparator")
     if c["observer"] != c["refObserver"]:
         require(c["refObserver"] == "off" and c["path"] == c["reference"], "mixed contrast")
     require(c["path"] in "GBEM" and c["reference"] in "GBEM", "reference-only path")
@@ -165,7 +179,7 @@ def arm(c, plan, trace):
 def pooled_rank(series, p):
     """Find an exact order statistic without materializing repeated blocks."""
     series = [v for v in series if v]
-    target = math.ceil(sum(map(len, series))*p/100)
+    target = (sum(map(len, series))*p + 99)//100
     require(target, "empty bootstrap sample")
     low, high = min(v[0] for v in series), max(v[-1] for v in series)
     while low < high:
@@ -312,6 +326,7 @@ def job(lock, key, index, arm):
     version = "parent" if c["against"] == "aa" else (
         c["against"] if arm == "A" else "candidate")
     return dict(Lock=digest(lock), Cell=key, Pair=index, Arm=arm,
+                Fault="none" if arm == "A" and bypass(c) else c["fault"],
                 Version=reg[version], Path=c["reference" if arm == "A" else "path"],
                 Observer=c["refObserver" if arm == "A" else "observer"],
                 Rate=c["rate"], Deadline=c["deadline"], Seconds=plan["seconds"],
@@ -319,34 +334,84 @@ def job(lock, key, index, arm):
                 Model=c["model"], Mode=c["mode"])
 
 
+def nonnegative(value):
+    return type(value) in (int, float) and value >= 0 and (
+        type(value) is int or math.isfinite(value))
+
+
+def safety(c, evidence):
+    """Collect independent checks even when another field is absent."""
+    failures, missing = [], []
+    violations = evidence.get("violations")
+    if not isinstance(violations, list):
+        missing.append("missing violations")
+    else:
+        failures.extend("violation: "+str(v) for v in violations)
+    probes = evidence.get("probes")
+    if not isinstance(probes, list):
+        missing.append("missing probes")
+    else:
+        if len(probes) != c["probes"] or any(type(x) is not bool for x in probes):
+            missing.append("invalid probe count or outcome")
+        failures.extend(f"probe {i}" for i, x in enumerate(probes) if x is False)
+    cycles = evidence.get("cycles")
+    if not isinstance(cycles, list) or len(cycles) != 3:
+        missing.append("missing drain cycles")
+    for i, cycle in enumerate(cycles if isinstance(cycles, list) else []):
+        if not isinstance(cycle, dict):
+            missing.append(f"invalid cycle {i}")
+            continue
+        for name in ("fd", "goroutines", "rss"):
+            pair = cycle.get(name)
+            label = f"cycle {i} {name}"
+            if not isinstance(pair, list) or len(pair) != 2 or not all(map(nonnegative, pair)):
+                missing.append("invalid "+label)
+                continue
+            start, end = pair
+            if (end*10 > start*11 if name == "rss"
+                    else end > start+5 and end*20 > start*21):
+                failures.append(label)
+        if cycle.get("growing") is True:
+            failures.append(f"cycle {i} sustained RSS growth")
+        elif cycle.get("growing") is not False:
+            missing.append(f"invalid cycle {i} growth")
+    if c["fault"] != "none":
+        recovery = evidence.get("recoverySeconds")
+        if not nonnegative(recovery):
+            missing.append("invalid recoverySeconds")
+        elif recovery > 30:
+            failures.append("slow recovery")
+    return failures, missing
+
+
 def cell_result(lock, key, evidence):
     c = lock["registration"]["cells"][key]
-    plan, m = lock["plans"].get(key), lock["m"]
     if c["status"] != "measure":
         return dict(state=c["status"], reason=c["reason"])
-    if evidence.get("violations") or any(x is False for x in evidence.get("probes", [])):
-        return dict(state="fail", reason="hard violation or failed probe")
-    require(evidence["violations"] == [] and len(evidence["probes"]) == c["probes"]
-            and all(p is True for p in evidence["probes"]),
-            "missing safety checks")
-    for cycle in evidence["cycles"]:
-        require(type(cycle["growing"]) is bool and all(
-            0 <= start and 0 <= end for start, end in
-            (cycle[k] for k in ("rss", "fd", "goroutines"))), "invalid drain")
-        for name in ("fd", "goroutines"):
-            start, end = cycle[name]
-            if end > start + max(5, .05*start):
-                return dict(state="fail", reason=name)
-        start, end = cycle["rss"]
-        if end > start*1.1 or cycle["growing"]:
-            return dict(state="fail", reason="RSS")
-    require(len(evidence["cycles"]) == 3, "missing drain cycles")
-    if c["fault"] != "none" and evidence["recoverySeconds"] > 30:
-        return dict(state="fail", reason="slow recovery")
-    for i, pair in enumerate(evidence["pairs"]):
-        for side in "AB":
-            require(pair[side]["Job"] == job(lock, key, i, side), "wrong job")
-    return evaluate(c, plan, evidence["pairs"], m, c["against"] == "aa")
+    if not isinstance(evidence, dict):
+        evidence = {}
+    failures, missing = safety(c, evidence)
+    pairs = evidence.get("pairs")
+    if not isinstance(pairs, list) or len(pairs) != 10:
+        missing.append("ten pairs required")
+    else:
+        for i, pair in enumerate(pairs):
+            for side in "AB":
+                trace = pair.get(side) if isinstance(pair, dict) else None
+                expected = job(lock, key, i, side)
+                if not isinstance(trace, dict) or trace.get("Job") != expected:
+                    missing.append(f"wrong job {i}{side}")
+                elif c["fault"] != "none" and trace.get("observedFault") != expected["Fault"]:
+                    missing.append(f"unverified injection {i}{side}")
+    if not failures and not missing:
+        try:
+            json.dumps(evidence, allow_nan=False)
+        except ValueError:
+            missing.append("non-finite observation")
+    if failures or missing:
+        return dict(state="fail" if failures else "pending", failures=failures,
+                    missing=missing, reason="; ".join(failures+missing))
+    return evaluate(c, lock["plans"][key], pairs, lock["m"], c["against"] == "aa")
 
 
 def replay(lock, raw, expected):
@@ -354,10 +419,13 @@ def replay(lock, raw, expected):
     reg = lock["registration"]
     require(freeze(reg) == lock, "schedule changed")
     cells = {}
+    inputs = raw.get("cells")
+    if not isinstance(inputs, dict):
+        inputs = {}
     for key, c in reg["cells"].items():
         try:
-            cells[key] = cell_result(lock, key, raw["cells"].get(key, {}))
-        except (ValueError, KeyError, TypeError, IndexError, ArithmeticError) as err:
+            cells[key] = cell_result(lock, key, inputs.get(key))
+        except (ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError) as err:
             cells[key] = dict(state="pending", reason=str(err))
     states = [v["state"] for v in cells.values() if v["state"] != "na"]
     if any(c["status"] == "measure" and c["against"] != "aa" for c in reg["cells"].values()):
@@ -365,10 +433,24 @@ def replay(lock, raw, expected):
             if c["status"] == "measure" and c["against"] != "aa":
                 aa = reg["cells"].get(c.get("calibration"))
                 if not aa or aa.get("against") != "aa" or cells[c["calibration"]]["state"] != "pass":
-                    if cells[key]["state"] != "fail":
-                        cells[key].update(state="pending", reason="A/A unresolved")
+                    result = cells[key]
+                    if result["state"] != "fail":
+                        result["state"] = "pending"
+                    result.setdefault("missing", []).append("A/A unresolved")
+                    result["reason"] = "; ".join(filter(None, (result.get("reason"), "A/A unresolved")))
                     states.append("pending")
-    return dict(state=combine(states), cells=cells, lock=expected, mergeApproved=False)
+    # Same-fault AA or version comparisons never establish the bypass budget.
+    missing_bypass = []
+    for key, c in reg["cells"].items():
+        if c["status"] == "measure" and c["fault"] != "none" and not bypass(c):
+            calibration = key if c["against"] == "aa" else c["calibration"]
+            if not any(x["status"] == "measure" and bypass(x)
+                       and x["calibration"] == calibration for x in reg["cells"].values()):
+                missing_bypass.append(key)
+    if missing_bypass:
+        states.append("pending")
+    return dict(state=combine(states), cells=cells, lock=expected,
+                missingBypass=missing_bypass, mergeApproved=False)
 
 
 if __name__ == "__main__":
@@ -381,7 +463,7 @@ if __name__ == "__main__":
         case ["job", path, key, index, arm, url, output]:
             print(json.dumps(job(load(path), key, int(index), arm) | dict(URL=url, Output=output)))
         case ["replay", path, source, expected]:
-            result = replay(load(path), load(source), expected)
+            result = replay(load(path), load_evidence(source), expected)
             print(json.dumps(result, sort_keys=True, allow_nan=False))
             sys.exit({"pass": 0, "fail": 1, "pending": 2}[result["state"]])
         case _:
