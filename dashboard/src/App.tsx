@@ -460,17 +460,8 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
     const completed: string[] = []
     try {
       for (const draft of drafts) {
-        let spec = draft.spec
-        let ifMatch = draft.ifMatch
-        try {
-          const existing = await client.getRoute(draft.namespace, draft.entryId, draft.routeKey)
-          ifMatch = existing.meta.revision
-          spec = { ...existing.spec, model: draft.spec.model, targets: draft.spec.targets }
-        } catch (err) {
-          // Never replace an unreadable declaration with a generated draft.
-          if (!(err instanceof AdminAPIError) || err.status !== 404 || ifMatch) throw err
-        }
-        await client.putRoute(draft.namespace, draft.entryId, draft.routeKey, spec, ifMatch)
+        // Never refresh If-Match here. The dialog pins the reviewed revision.
+        await client.putRoute(draft.namespace, draft.entryId, draft.routeKey, draft.spec, draft.ifMatch)
         completed.push(`${draft.namespace}/${draft.routeKey}`)
         setUnpublishedEdits(true)
       }

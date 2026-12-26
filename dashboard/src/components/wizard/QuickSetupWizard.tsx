@@ -1,16 +1,17 @@
 import { useI18n } from '../../i18n'
 import { setupCopy } from '../../i18n/setup'
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronRight, Zap } from 'lucide-react'
 import { AdminAPIError, type AdminClient } from '../../api/client'
 import type {
   BuiltinPluginInfo, Endpoint, ListedResource, ProbeUpstreamResponse,
 } from '../../api/types'
 import { knownNamespaces, namesInNamespace } from '../../lib/catalog'
-import { newEndpointID, type NewResource } from '../../lib/createResource'
+import { isSegment, newEndpointID, type NewResource } from '../../lib/createResource'
 import { pluginKey, mountActive, type L2StageName } from '../../lib/pluginSchema'
 import { providerPresetById, providerPresets } from '../../lib/providerPresets'
 import { validateBackendPoolSpec, validateEndpointAddress } from '../../lib/validation'
+import { useRouteReview } from '../pools/RouteReview'
 import { EditorDialog } from '../EditorDialog'
 import { NameSelect } from '../NameSelect'
 import {
@@ -48,6 +49,7 @@ export interface QuickSetupWizardProps {
 }
 
 interface ProbeState {
+  key?: string
   loading?: boolean
   result?: ProbeUpstreamResponse
   error?: string
@@ -78,7 +80,9 @@ export function QuickSetupWizard({
   const [selectedPlugins, setSelectedPlugins] = useState<WizardSelectedPlugins>(
     () => pluginRecommendations(builtinPlugins).recommended,
   )
-  const [probe, setProbe] = useState<ProbeState>({})
+  const [lastProbe, setProbe] = useState<ProbeState>({})
+  const probeSequence = useRef(0)
+  const review = useRouteReview(client, resources)
   const [selectedModels, setSelectedModels] = useState<Record<string, boolean>>({})
   const [modelMapping, setModelMapping] = useState<Record<string, string>>({})
   const [entryChoice, setEntryChoice] = useState(NEW_ENTRY)
@@ -94,15 +98,30 @@ export function QuickSetupWizard({
   const recommendations = useMemo(() => pluginRecommendations(builtinPlugins), [builtinPlugins])
   const preset = providerPresetById(presetId)
   const releaseGroup = groups.find((group) => group === 'default') ?? groups[0] ?? 'default'
+  const savedCredential = credentialMode === 'existing' ? resources.find(item => item.kind === 'credential' &&
+    item.meta.namespace === namespace && item.meta.name === credentialRef) : undefined
+  const probeInput = {
+    kind: 'external',
+    endpoint: baseUrl.trim(),
+    ...(savedCredential ? { credentialRef, upstreamAuth: 'credential' } : { upstreamAuth: 'none' }),
+    ...(preset?.probePath ? { probePath: preset.probePath } : {}),
+  }
+  const probeKey = JSON.stringify([path, namespace, presetId, poolName, probeInput,
+    credentialMode, savedCredential?.meta.revision])
+  const probe = lastProbe.key === probeKey ? lastProbe : {}
   const probeModels = probe.result?.ok ? (probe.result.models ?? []) : []
   const survey = probe.result ? describeProbe(probe.result, copy) : undefined
-  const probeCredentialRef = path === 'external'
-    ? credentialMode === 'new' ? credentialName.trim() : credentialMode === 'existing' ? credentialRef : ''
-    : ''
+  const synced = probeModels.filter(model => selectedModels[model])
+    .map(upstream => ({ upstream, publicName: modelMapping[upstream].trim() }))
   const firstSubStep = step === 'external-setup' || step === 'self-setup'
 
-  function isSegment(value: string): boolean {
-    return value !== '.' && value !== '..' && /^[^\s/\\]+$/u.test(value)
+  function resetProbe() {
+    probeSequence.current++
+    setProbe({})
+    setSelectedModels({})
+    setModelMapping({})
+    setModelName('')
+    review.reset()
   }
 
   function choosePath(next: WizardPath) {
@@ -119,10 +138,8 @@ export function QuickSetupWizard({
     setCredentialName('upstream-key')
     setMaterial('')
     setSelectedPlugins(pluginRecommendations(builtinPlugins).recommended)
-    setProbe({})
-    setSelectedModels({})
-    setModelMapping({})
-    setModelName(next === 'self_hosted' ? (first?.upstreamModel ?? '') : '')
+    resetProbe()
+    if (next === 'self_hosted') setModelName(first?.upstreamModel ?? '')
     setWritten([])
     setError(null)
     setStep(next === 'external' ? 'external-setup' : 'self-setup')
@@ -157,33 +174,34 @@ export function QuickSetupWizard({
   }
 
   async function runProbe() {
-    if (probe.loading || busy) return
-    setProbe({ loading: true })
+    if (probe.loading || busy || credentialMode === 'new') return
+    if (credentialMode === 'existing' && !savedCredential) {
+      setError(copy.selectACredentialInTheSame)
+      return
+    }
+    resetProbe()
+    const request = probeSequence.current
+    setProbe({ key: probeKey, loading: true })
     setError(null)
     try {
-      const result = await client.probeUpstream(namespace, {
-        kind: 'external',
-        endpoint: baseUrl.trim(),
-        ...(probeCredentialRef
-          ? { credentialRef: probeCredentialRef, upstreamAuth: 'credential' }
-          : { upstreamAuth: 'none' }),
-        ...(preset?.probePath ? { probePath: preset.probePath } : {}),
-      })
-      setProbe({ result })
+      const result = await client.probeUpstream(namespace, probeInput)
+      if (request !== probeSequence.current) return
+      const models = [...new Set(result.models)]
+      setProbe({ key: probeKey, result: { ...result, models } })
       if (result.ok) {
-        const models = result.models ?? []
         setSelectedModels(Object.fromEntries(models.map((model) => [model, true])))
         setModelMapping(Object.fromEntries(models.map((model) => [model, model])))
       }
     } catch (err) {
-      setProbe({ error: err instanceof Error ? err.message : copy.controlPlaneProbeFailed })
+      if (request !== probeSequence.current) return
+      setProbe({ key: probeKey, error: err instanceof Error ? err.message : copy.controlPlaneProbeFailed })
     }
   }
 
   function goConfirm() {
     setEntryChoice(entries.length ? entries[0] : NEW_ENTRY)
     if (!modelName.trim()) {
-      setModelName(path === 'external' ? (probeModels[0] ?? 'chat-model') : (upstreamModel.trim() || 'my-model'))
+      setModelName(path === 'external' ? 'chat-model' : (upstreamModel.trim() || 'my-model'))
     }
     setError(null)
     setStep(path === 'external' ? 'external-confirm' : 'self-confirm')
@@ -196,9 +214,10 @@ export function QuickSetupWizard({
     if (path === 'external') {
       const invalid = validateEndpointAddress(baseUrl.trim(), 'external')[0]
       if (invalid) return copy.endpointHint
-      if (credentialMode === 'existing' && !credentialRef) return copy.selectACredentialInTheSame
+      if (credentialMode === 'existing' && !savedCredential) return copy.selectACredentialInTheSame
       if (credentialMode === 'new') {
         if (!isSegment(credentialName.trim())) return copy.enterACredentialNameWithoutSpaces
+        if (credentials.includes(credentialName.trim())) return copy.existingCredentialName
         if (!material) return copy.credentialMaterialIsRequiredForA
       }
       return null
@@ -215,11 +234,10 @@ export function QuickSetupWizard({
     const entry = entryChoice === NEW_ENTRY ? entryName.trim() : entryChoice
     if (!isSegment(entry)) return { drafts: [], error: copy.selectAnEntryOrEnterA }
     const model = modelName.trim()
-    if (!isSegment(model)) return { drafts: [], error: copy.enterAPublicModelNameWithout }
-    const synced = path === 'external'
-      ? probeModels.filter((modelId) => selectedModels[modelId])
-        .map((modelId) => ({ upstream: modelId, publicName: (modelMapping[modelId] ?? modelId).trim() || modelId }))
-      : []
+    if (!synced.length && !isSegment(model)) return { drafts: [], error: copy.enterAPublicModelNameWithout }
+    if (synced.length > 1 && synced.some(item => item.publicName !== item.upstream)) {
+      return { drafts: [], error: copy.aliasError }
+    }
     if (synced.some((item) => !isSegment(item.publicName))) {
       return { drafts: [], error: copy.publicModelNamesMustNotContain }
     }
@@ -253,39 +271,25 @@ export function QuickSetupWizard({
     }
   }
 
-  /** Existing routes are updated with PUT + If-Match; new ones go through onCreate. */
-  async function writeDraft(draft: NewResource) {
-    if (draft.kind === 'route') {
-      const listed = resources.find((item) => item.kind === 'route' &&
-        item.meta.namespace === draft.namespace && item.meta.name === draft.name &&
-        item.summary.includes(`entry=${draft.entryId}`))
-      if (listed) {
-        let spec = draft.spec
-        let ifMatch = listed.meta.revision
-        try {
-          const existing = await client.getRoute(draft.namespace, draft.entryId, draft.name)
-          ifMatch = existing.meta.revision
-          spec = { ...existing.spec, model: draft.spec.model, targets: draft.spec.targets }
-        } catch (err) {
-          if (!(err instanceof AdminAPIError) || err.status !== 404) throw err
-          ifMatch = ''
-        }
-        await client.putRoute(draft.namespace, draft.entryId, draft.name, spec, ifMatch)
-        onUnpublished?.()
-        return
-      }
-    }
-    await onCreate(draft)
-  }
-
   async function writeDrafts(drafts: NewResource[]) {
     if (busy) return
     setBusy(true)
     setError(null)
     const labels: string[] = []
     try {
+      const writes = await review.prepare(drafts.flatMap(draft => draft.kind === 'route'
+        ? [{ namespace, entryId: draft.entryId, routeKey: draft.name, spec: draft.spec }]
+        : []))
+      if (!writes) return
+      const updates = new Map(writes.map(write => [write.routeKey, write]))
       for (const draft of drafts) {
-        await writeDraft(draft)
+        const update = draft.kind === 'route' ? updates.get(draft.name) : undefined
+        if (update?.ifMatch) {
+          await client.putRoute(namespace, update.entryId, update.routeKey, update.spec, update.ifMatch)
+          onUnpublished?.()
+        } else {
+          await onCreate(draft)
+        }
         labels.push(`${draft.kind} ${draft.namespace}/${draft.name}`)
         setWritten([...labels])
       }
@@ -298,7 +302,9 @@ export function QuickSetupWizard({
     } catch (err) {
       if (labels.length) {
         setMaterial('')
-        setError(`${copy.partial}: ${labels.join(', ')}. ${copy.stop}`)
+        const reason = err instanceof AdminAPIError && err.status === 412 && drafts[labels.length]?.kind === 'route'
+          ? copy.routeChanged : copy.stop
+        setError(`${copy.partial}: ${labels.join(', ')}. ${reason}`)
       } else if (err instanceof AdminAPIError && err.status === 412) {
         setError(copy.aResourceWithThatNameAlready)
       } else {
@@ -311,7 +317,7 @@ export function QuickSetupWizard({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy) return
+    if (busy || probe.loading) return
     const setupError = step === 'external-setup' || step === 'self-setup' ? validateSetup() : null
     if (setupError) { setError(setupError); return }
     if (step === 'external-setup') { setError(null); setStep('external-probe'); return }
@@ -323,6 +329,10 @@ export function QuickSetupWizard({
       return
     }
     if (step === 'external-confirm' || step === 'self-confirm') {
+      if (path === 'external') {
+        const invalid = validateSetup()
+        if (invalid) { setError(invalid); return }
+      }
       const result = confirmDrafts()
       if (result.error) { setError(result.error); return }
       setError(null)
@@ -333,12 +343,13 @@ export function QuickSetupWizard({
   function back() {
     if (busy) return
     setError(null)
+    review.reset()
     switch (step) {
       case 'external-setup':
       case 'self-setup':
         setStep('path')
         break
-      case 'external-probe': setStep('external-setup'); break
+      case 'external-probe': resetProbe(); setStep('external-setup'); break
       case 'external-confirm': setStep('external-probe'); break
       case 'self-plugins': setStep('self-setup'); break
       case 'self-confirm': setStep('self-plugins'); break
@@ -463,15 +474,17 @@ export function QuickSetupWizard({
     primaryLabel = copy.continue
     footerNote = survey ? survey.summary : copy.probeIsOptionalSkippingItStill
     footerExtra = (
-      <button type="button" className="btn" data-testid="wizard-run-probe" disabled={busy || probe.loading} onClick={() => void runProbe()}>
+      <button type="button" className="btn" data-testid="wizard-run-probe" disabled={busy || probe.loading || credentialMode === 'new'} onClick={() => void runProbe()}>
         <Zap size={14} aria-hidden="true" /> {copy.probeUpstream}
       </button>
     )
     body = (
       <fieldset className="stack gap-4" disabled={busy} data-testid="wizard-form">
-        <p className="hint">
-          {copy.calls} <code>client.probeUpstream</code> {copy.throughTheControlPlaneASuccessful}
-        </p>
+        {credentialMode === 'new' ? (
+          <p className="hint" role="status">{copy.saveBeforeProbe}</p>
+        ) : (
+          <p className="hint">{copy.calls} <code>client.probeUpstream</code> {copy.throughTheControlPlaneASuccessful}</p>
+        )}
         <p className="muted text-xs">{namespace}/{poolName} · {baseUrl} · probePath {preset?.probePath ?? '/v1/models'}</p>
         {probe.loading ? <p className="muted" role="status">{copy.probing}</p> : null}
         {survey ? (
@@ -617,10 +630,11 @@ export function QuickSetupWizard({
     )
   } else if (step === 'external-confirm' || step === 'self-confirm') {
     stepLabel = `${path === 'external' ? copy.external : copy.local} · ${copy.confirmStep}`
-    primaryLabel = copy.writeDrafts
+    primaryLabel = review.confirmLabel ?? copy.writeDrafts
     footerNote = copy.credentialOptionalBackendpoolEntryModelrouteDrafts
     body = (
-      <fieldset className="stack gap-4" disabled={busy} data-testid="wizard-form">
+      <fieldset className="stack gap-4" disabled={busy} data-testid="wizard-form" onChange={() => { review.reset(); setError(null) }}>
+        {review.notice}
         <div className="grid-2">
           <label>
             {copy.owningEntry}
@@ -635,14 +649,20 @@ export function QuickSetupWizard({
               <input value={entryName} data-testid="wizard-entry-name" onChange={(event) => setEntryName(event.target.value)} />
             </label>
           ) : null}
-          <label>
-            {copy.publicModelName}
-            <input value={modelName} data-testid="wizard-model-name" onChange={(event) => setModelName(event.target.value)} />
-          </label>
+          {!synced.length ? (
+            <label>
+              {copy.publicModelName}
+              <input value={modelName} data-testid="wizard-model-name" onChange={(event) => setModelName(event.target.value)} />
+            </label>
+          ) : null}
         </div>
         {path === 'external' ? (
           <div className="stack gap-2">
             <p className="text-sm font-medium">{copy.syncModelsFromTheProbeOptional}</p>
+            {probeModels.length ? <p className="hint">{copy.aliasHint}</p> : null}
+            {synced.length === 1 && synced[0].publicName !== synced[0].upstream ? (
+              <p className="warn">{copy.boundUpstream} <code>{synced[0].upstream}</code></p>
+            ) : null}
             {probeModels.length ? (
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="data-table" data-testid="wizard-model-mapping">
@@ -664,6 +684,7 @@ export function QuickSetupWizard({
                         <td><code className="wrap-anywhere">{model}</code></td>
                         <td>
                           <input
+                            disabled={!selectedModels[model]}
                             value={modelMapping[model] ?? model}
                             aria-label={`${copy.publicNameFor} ${model}`}
                             data-testid={`wizard-sync-name-${index}`}
@@ -733,7 +754,8 @@ export function QuickSetupWizard({
     <EditorDialog
       open
       wide
-      busy={busy || probe.loading}
+      busy={busy}
+      danger={Boolean(review.notice)}
       title={title}
       subtitle={subtitle}
       titleId="quick-setup-wizard-title"
