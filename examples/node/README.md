@@ -26,3 +26,16 @@ node examples/node/chat.mjs --stream --cancel
 For 404, check DNS, TLS name, port, prefix and proxy Host forwarding. Preserve the response X-Request-ID, disable SSE buffering and propagate disconnects. For 401, check the Entry's authentication method. Never send an Admin token. In Logs → Execution evidence, use namespace, release group and request ID. Attempt ID is optional. Unmatched hosts have no authorized Entry context. Missing evidence cannot establish a revision. Explain simulates supported stages and skips external scoring.
 
 Plugin Center → Manage declarations reads one authorized version and its impact per scope. Recheck dependencies after a conflict. Only approved schemas with a known deny policy allow editing. Discard edits restores local state. Deleting an unused draft requires permission and its revision. Ask a separate publisher to review the preview. The execution and impact views require corresponding Admin support. Local mock tests do not establish production readiness.
+
+## Four-hour functional gate
+
+Run once on the integration candidate after `npm ci` above. This uses the merged publication fixture with a new temporary SQLite database, loopback listeners, a trusted synthetic Entry and a test request lease. It does not measure production throughput.
+
+```sh
+report="$(mktemp -d)/sdk"
+echo "$report/summary.json"
+INFERBRAID_SDK_DURATION=4h INFERBRAID_SDK_REPORT="$report" \
+  go test ./internal/app -run '^TestNodeSDKSoak$' -count=1 -timeout=4h10m
+```
+
+One serial JSON, complete SSE and canceled SSE triplet is scheduled per second. Complete streams must return the expected content, stop reason and terminal `[DONE]`. At least 99.9% of scheduled complete streams must succeed. Each abort must stop the upstream and enter request lease OnFinish within 5 seconds, measured separately on the same host. Every request must reach the upstream exactly once and finish its lease. The report checkpoints every 60 cycles and retains up to 20 failure samples containing only sequence, mode and reason. Require a successful command and `passed_4h` with at least 14,400 cycles. Short durations such as `3s` yield at most `smoke_only`. A running checkpoint cannot establish success.

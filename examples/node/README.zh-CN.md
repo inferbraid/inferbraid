@@ -26,3 +26,16 @@ node examples/node/chat.mjs --stream --cancel
 404 时核对 DNS、TLS 域名、端口、前缀和代理 Host 转发。保留响应 X-Request-ID，关闭 SSE 缓冲并传播断连。401 时核对入口认证方式，禁止发送 Admin 令牌。在 Logs → Execution evidence 输入 namespace、发布组和请求 ID，可选填尝试 ID。未匹配 Host 没有授权入口上下文。缺少证据时无法还原版本。Explain 模拟支持的步骤，跳过外部评分。
 
 在 Plugin Center → Manage declarations 按授权范围逐项读取声明和影响。冲突后重新加载并复核依赖。仅批准的 schema 和明确的 deny 策略允许编辑。Discard edits 恢复本地编辑前状态，删除未引用草稿需权限和版本条件。交另一位发布者预览。执行与影响视图依赖对应 Admin 支持。本地 mock 测试不代表生产验收。
+
+## 四小时功能长稳验收
+
+完成上面的 `npm ci` 后，仅在集成候选上运行一次。使用合并部署发布夹具、全新临时 SQLite 库、回环监听、合成 trusted 入口和测试请求租约。结果不代表生产吞吐能力。
+
+```sh
+report="$(mktemp -d)/sdk"
+echo "$report/summary.json"
+INFERBRAID_SDK_DURATION=4h INFERBRAID_SDK_REPORT="$report" \
+  go test ./internal/app -run '^TestNodeSDKSoak$' -count=1 -timeout=4h10m
+```
+
+每秒计划一轮，串行执行 JSON、自然结束 SSE 和主动取消 SSE。完整流校验预期内容、停止原因和终止帧 `[DONE]`，按计划完整流数计算成功率，要求至少 99.9%。同机独立测量主动取消到上游停止、请求租约进入 OnFinish 的耗时，两者均须在 5 秒内。每次请求必须恰好到达上游一次并完成租约清理。报告每 60 轮更新，最多保留 20 个仅含序号、模式、原因的失败样本。验收要求命令成功、状态为 `passed_4h` 且至少完成 14,400 轮。使用 `3s` 等短时长最多得到 `smoke_only`。运行中的检查点不可作为通过证据。
