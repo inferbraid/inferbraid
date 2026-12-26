@@ -67,6 +67,10 @@ and removes the duplicate plugin package.
 
 ## Public Core releases
 
+Only a new, unforced `vMAJOR.MINOR.PATCH` tag enters the existing owner-operated
+publication path. Other `v*` tags run read-only checks. See the
+[manual prerelease drill](docs/prerelease.md) for packaging and replay checks.
+
 The tag-triggered release runs `make ci`, `make check-api`, `make test-contract`,
 the Dashboard test, lint, and build steps, and the PostgreSQL storage, split
 deployment, and recovery gates. The Protobuf comparison searches the tagged
@@ -81,6 +85,7 @@ Production-candidate verification uses the separate checks below.
 Build a reproducible Core release artifact, checksum, and build metadata with:
 
 ```bash
+(cd dashboard && npm ci && npm run build)
 make artifacts-core VERSION=dev
 VERSION=dev INFERBRAID_PUBLIC_DRILL_ARTIFACT_DIR=dist ./scripts/verify-public-release.sh
 make artifacts-image VERSION=dev          # requires Docker
