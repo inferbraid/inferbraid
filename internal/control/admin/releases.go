@@ -14,6 +14,7 @@ import (
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/api/configjson"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
 	"github.com/inferbraid/inferbraid/internal/control/release"
@@ -341,6 +342,13 @@ func (s *Server) loadSelection(
 			Code:    adminv1.ErrorDependencyUnsatisfied,
 			Message: fmt.Sprintf("selected %s %q revision is unavailable", key.Kind, key.Name),
 			Status:  http.StatusUnprocessableEntity,
+		}
+	}
+	// Older immutable revisions may predate validation on PUT.
+	switch key.Kind {
+	case "Entry", "ModelRoute", "BackendPool":
+		if err := configjson.Validate(object.Payload); err != nil {
+			return invalidArgumentError(err.Error())
 		}
 	}
 	if err := json.Unmarshal(object.Payload, output); err != nil {

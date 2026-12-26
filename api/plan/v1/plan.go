@@ -10,6 +10,8 @@ import (
 	"maps"
 	"slices"
 	"sort"
+
+	"github.com/inferbraid/inferbraid/api/configjson"
 )
 
 const (
@@ -429,9 +431,5 @@ func canonicalRawJSON(raw []byte) ([]byte, error) {
 	if len(raw) == 0 {
 		return raw, nil
 	}
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, err
-	}
-	return json.Marshal(value)
+	return configjson.Canonical(raw)
 }

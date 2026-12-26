@@ -57,6 +57,21 @@ namespace-scoped value supplied and filtered by the host. A plugin that
 requires an unsupported hint must fail preparation rather than receive raw
 extensions or silently use a weaker policy.
 
+### JSON configuration compatibility
+
+Entry, ModelRoute and BackendPool writes require unique member names in each
+JSON object, including objects in arrays. Names are case-sensitive after JSON
+escape decoding. The same name in separate objects is valid. Admin returns
+HTTP 400 before saving an ambiguous draft. Correct the source and submit a
+new revision if an older selection fails this check during preview or release.
+The CLI checks these declarations before decoding the input file.
+
+Plan configuration preserves integer literals exactly. Fractional and exponent
+forms keep v1 numeric normalization. Older readers can round large integers
+and compute a different digest. Upgrade all participating plan readers before
+publishing configurations with integers outside the exact float64 range.
+Previously rounded values cannot be recovered from an old plan.
+
 ## 3. Install and mount a version
 
 Run the plugin on an absolute, version-specific socket in a directory controlled by the deployment operator. Add the installation to a trusted JSON catalog, for example `plugins.json`:

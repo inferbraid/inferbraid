@@ -112,9 +112,9 @@ func TestScaffoldScoreRelease(t *testing.T) {
 	pickRev := putDeclaration(t, client, process.admin+ns+"/plugins/demo-pick/versions/v1", "", adminv1.PluginVersionSpec{
 		Category: "l2", Carrier: "grpc", ImplementationID: "example/picker/1", Stages: []string{"Pick"},
 	})
-	submit := func(id, base, config string) adminv1.Release {
-		t.Helper()
-		set.poolA = putDeclaration(t, client, process.admin+ns+"/pools/pool-a", set.poolA, adminv1.BackendPoolSpec{
+	poolURL := process.admin + ns + "/pools/pool-a"
+	poolSpec := func(config string) adminv1.BackendPoolSpec {
+		return adminv1.BackendPoolSpec{
 			Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"}, UpstreamAuth: "none",
 			Capabilities: map[string]string{"operation": "openai.chat", "streaming": "true"},
 			StaticEndpoints: []adminv1.Endpoint{
@@ -125,7 +125,11 @@ func TestScaffoldScoreRelease(t *testing.T) {
 				Score: []adminv1.PluginMount{{Active: "demo-score@v1", Config: json.RawMessage(config)}},
 				Pick:  []adminv1.PluginMount{{Active: "demo-pick@v1", Config: json.RawMessage(`{"mode":"highest"}`)}},
 			},
-		})
+		}
+	}
+	submit := func(id, base, config string) adminv1.Release {
+		t.Helper()
+		set.poolA = putDeclaration(t, client, poolURL, set.poolA, poolSpec(config))
 		sel := append(selections(set),
 			adminv1.ResourceSelection{Kind: "PluginVersion", Namespace: "default", Name: "demo-score@v1", Revision: scoreRev},
 			adminv1.ResourceSelection{Kind: "PluginVersion", Namespace: "default", Name: "demo-pick@v1", Revision: pickRev},
@@ -158,7 +162,9 @@ func TestScaffoldScoreRelease(t *testing.T) {
 		return rel
 	}
 	t.Logf("active history: %+v", readRelease(active.ID).History)
-	check := func(want int64) {
+	var want int64
+	check := func() {
+		want++
 		t.Helper()
 		resp := chat(t, client, process.dataURL)
 		_ = resp.Body.Close()
@@ -167,8 +173,32 @@ func TestScaffoldScoreRelease(t *testing.T) {
 			t.Fatalf("status=%s first=%d preferred=%d", resp.Status, first.ChatRequests.Load(), preferred.ChatRequests.Load())
 		}
 	}
-	check(1)
-	for i, tc := range []struct{ id, config string }{
+	check()
+	for _, raw := range []string{
+		`{"preferredId":"preferred","preferredId":"first"}`,
+		`{"preferredId":"preferred","preferred\u0049d":"first"}`,
+		`{"preferredId":"first","weight":0,"weight":1}`,
+		`{"preferredId":"first","nested":[{"a":0,"a":1}]}`,
+	} {
+		resp := adminRequest(t, client, http.MethodPut, poolURL, set.poolA, poolSpec(raw))
+		var failure adminv1.APIError
+		err := json.NewDecoder(resp.Body).Decode(&failure)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusBadRequest || !strings.Contains(failure.Message, "duplicate JSON") {
+			t.Fatalf("ambiguous PUT: %s %+v %v", resp.Status, failure, err)
+		}
+		got := adminRequest(t, client, http.MethodGet, poolURL, "", nil)
+		var pool adminv1.BackendPool
+		err = json.NewDecoder(got.Body).Decode(&pool)
+		_ = got.Body.Close()
+		if err != nil || got.StatusCode != http.StatusOK || pool.Meta.Revision != set.poolA || len(pool.Spec.L2Pipeline.Score) != 1 || !strings.Contains(string(pool.Spec.L2Pipeline.Score[0].Config), `"preferredId":"preferred"`) {
+			t.Fatalf("draft changed after rejected PUT: %s %v", pool.Meta.Revision, err)
+		}
+		t.Logf("ambiguous PUT=%d unchanged draft=%s", resp.StatusCode, pool.Meta.Revision)
+		waitAdmitted(t, client, process.admin, active.CandidateRevision)
+		check()
+	}
+	for _, tc := range []struct{ id, config string }{
 		{"scaffold-empty", `{}`},
 		{"scaffold-unknown", `{"preferredId":"first","extra":true}`},
 	} {
@@ -183,6 +213,6 @@ func TestScaffoldScoreRelease(t *testing.T) {
 		}
 		t.Logf("failed candidate: %+v", failed.History)
 		waitAdmitted(t, client, process.admin, active.CandidateRevision)
-		check(int64(i + 2))
+		check()
 	}
 }

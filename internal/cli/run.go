@@ -12,6 +12,7 @@ import (
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/api/configjson"
 )
 
 // Run dispatches inferbraid Admin CLI subcommands and writes a JSON Result.
@@ -154,6 +155,11 @@ func runApply(ctx context.Context, client *Client, flags applyFlags) (Result, er
 	raw, err := os.ReadFile(flags.specFile)
 	if err != nil {
 		return Result{}, fmt.Errorf("read --file: %w", err)
+	}
+	if kind == "entry" || kind == "route" || kind == "pool" {
+		if err := configjson.Validate(raw); err != nil {
+			return Result{}, fmt.Errorf("decode %s spec: %w", kind, err)
+		}
 	}
 	switch kind {
 	case "entry":

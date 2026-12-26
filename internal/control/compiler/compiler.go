@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/api/configjson"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/backendpool"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
@@ -853,6 +854,13 @@ func (s *compileState) compileMount(
 	mount adminv1.PluginMount,
 	where mountContext,
 ) (planv1.Stage, bool) {
+	// Direct compiler users can supply raw configs without going through Admin.
+	if len(mount.Config) > 0 {
+		if err := configjson.Validate(mount.Config); err != nil {
+			s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", err.Error())
+			return planv1.Stage{}, false
+		}
+	}
 	if mount.Active == "" {
 		s.addIssue(IssuePluginVersionUnavailable, where.resource, where.field, "plugin reference is required")
 		return planv1.Stage{}, false
