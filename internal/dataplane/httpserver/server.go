@@ -31,6 +31,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/gemini"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaichat"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaiembeddings"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaireponses"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/rerank"
@@ -733,9 +734,13 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			outbound.Header.Del("Anthropic-Version")
 		}
 		var validation *nativejson.Stream
-		var validateFrame func(string) error
+		var validateFrame func(string) (bool, error)
 		if newStream != nil {
 			validation = newStream()
+		} else if operationID == "openai.chat" && planExecutor == nil {
+			validation = openaichat.NewStream()
+		}
+		if validation != nil {
 			validation.Usage.Availability = meta.UsageMissing
 			validateFrame = validation.Frame
 		}
@@ -766,7 +771,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			case "anthropic.messages":
 				usage, _ = meta.ParseAnthropicMessagesUsage(usagePayload, usageStream)
 			}
-			if validation != nil && usageStream {
+			if validation != nil && usageStream && proxyResult.StatusCode >= 200 && proxyResult.StatusCode < 300 {
 				usage = validation.Usage
 			}
 			trace.captureUsage(usage)
@@ -824,6 +829,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				CallerAuthFields: authResult.CredentialHeaders, HostRequestID: requestID,
 				StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
 				TotalTimeout: s.RequestTimeout, UsageSink: usageSink, TransformJSON: transformJSON, ValidateFrame: validateFrame,
+				AllowJSON: operationID == "openai.chat",
 			})
 		}
 		if unbind != nil {

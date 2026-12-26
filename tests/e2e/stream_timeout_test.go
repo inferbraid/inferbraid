@@ -19,12 +19,12 @@ func TestConfiguredStreamOutlivesLegacyTimeout(t *testing.T) {
 	streamUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		_, _ = io.WriteString(w, "data: first-frame\n\n")
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"first-frame"}}]}`+"\n\n")
 		w.(http.Flusher).Flush()
 		select {
 		case <-r.Context().Done():
 		case <-release:
-			_, _ = io.WriteString(w, "data: final-frame\n\ndata: [DONE]\n\n")
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"final-frame"}}]}`+"\n\ndata: [DONE]\n\n")
 		}
 	}))
 	t.Cleanup(streamUpstream.Close)
