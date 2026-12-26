@@ -9,14 +9,19 @@ class LabTest(unittest.TestCase):
         sample = {"cpu.max": "10000 100000", "memory.max": str(64 << 20),
                   "memory.peak": "1024", "cpuset.cpus.effective": "1",
                   "cpu.stat": "usage_usec 1\nnr_throttled 0\nthrottled_usec 0"}
-        row = dict(role="dut", affinity=[1], elapsed_ns=10, resolution=1e-9,
-                   before=sample, after=sample)
-        lab.validate(row, "dut", 1)
+        row = dict(role="dut", affinity=[1], start=1, end=11, elapsed_ns=10, resolution=1e-9,
+                   before=sample, after=sample | {"cpu.stat": "usage_usec 2\nnr_throttled 1\nthrottled_usec 3"})
+        result = lab.validate(row, "dut", 1)
+        self.assertTrue(result["throttled"])
+        self.assertFalse(result["accepted"])
+        for override in (dict(end=10), dict(after=sample), dict(resolution=.01)):
+            with self.assertRaises(ValueError):
+                lab.validate(row | override, "dut", 1)
         for key, value in (("memory.max", "max"), ("cpu.max", "max 100000"),
                            ("cpuset.cpus.effective", "0-1"), ("memory.peak", "0"),
                            ("cpu.stat", sample["cpu.stat"].replace("usec 1", "usec 0"))):
             with self.subTest(key=key), self.assertRaises(ValueError):
-                lab.validate(dict(row, after={**sample, key: value}), "dut", 1)
+                lab.validate(dict(row, after={**row["after"], key: value}), "dut", 1)
 
     @patch.dict("os.environ", {"DOCKER_HOST": "tcp://example.invalid"})
     @patch("lab.docker")
@@ -25,16 +30,25 @@ class LabTest(unittest.TestCase):
             lab.smoke()
         docker.assert_not_called()
 
-    @patch.dict("os.environ", {}, clear=True)
+    @patch("lab.time.sleep")
     @patch("builtins.print")
     @patch("lab.docker")
-    def test_start_failure(self, docker, _):
-        docker.side_effect = ["unix:///docker.sock", "linux 3 1000000000 2 arm64",
-                              "image arm64", "net", "cid", RuntimeError("start"), "", ""]
-        with self.assertRaisesRegex(RuntimeError, "start"):
-            lab.smoke()
-        self.assertEqual([call.args for call in docker.call_args_list[-2:]],
-                         [("rm", "-f", "cid"), ("network", "rm", "net")])
+    def test_owned_cleanup(self, docker, *_):
+        for error in (RuntimeError("start"), lab.subprocess.TimeoutExpired("create", 1)):
+            docker.reset_mock()
+            rows = ["cid run-model\nforeign run-other", "", "net run\nother run2", ""]
+            docker.side_effect = (["", ""] if isinstance(error, lab.subprocess.TimeoutExpired)
+                                  else []) + rows
+            with self.assertRaises(type(error)):
+                with lab.owned("run", "owner=nonce"):
+                    raise error
+            removes = []
+            for call in docker.call_args_list:
+                if "ls" in call.args:
+                    self.assertIn("label=owner=nonce", call.args)
+                else:
+                    removes.append(call.args)
+            self.assertEqual(removes, [("rm", "-f", "cid"), ("network", "rm", "net")])
 
     @patch("lab.platform.system", return_value="Linux")
     @patch("lab.os.sched_getaffinity", return_value=range(8), create=True)

@@ -18,14 +18,18 @@ persistent stores. One GET travels load → DUT stub → mock on private TCP
 Exit zero checks wiring, monotonic elapsed time and cgroup readback only.
 Server elapsed time includes waiting for the client. Before/after snapshots
 exclude interpreter startup from CPU deltas but peaks include it.
-Normal exits and Python exceptions remove owned IDs in reverse order.
-After a hard interruption inspect the unique ib- network and its containers
+Timing starts after the initial snapshot and ends before the final one.
+Zero CPU use invalidates the probe. Any throttle delta disqualifies the
+interval for calibration, even on exit zero. Cleanup selects full IDs by
+both exact name and a fresh owner label, including a second sweep on
+timeout. A daemon outage or still later create can require manual cleanup.
+After a hard interruption inspect the printed run name and owner label
 before manually removing only those IDs. Never prune the host.
 
 ## Dedicated lab
 
-Run the corresponding command directly on each of three **different** Linux
-hosts, saving stdout separately. Repeat before each arm.
+Three dedicated Linux hosts are recommended. Run the corresponding
+command on each host, saving stdout separately. Repeat before each arm.
 
 ```sh
 python3 -B tests/perf/lab/lab.py dut
@@ -36,7 +40,12 @@ python3 -B tests/perf/lab/lab.py model
 Exit 2 flags insufficient visible cores, memory or controllers. Missing files
 or unsupported hosts are errors. Require 8 physical cores and 16 GiB visible
 on DUT, 4 and 8 GiB on each peer, with at least 8 GiB available on each.
-Allow extra RAM for OS overhead. Zero only clears this screen. All records
+Allow extra RAM for OS overhead. These are conservative host screens.
+Other designs may use isolated Linux partitions or VMs with documented
+exclusive physical cores (including siblings), reserved non-overcommitted
+RAM, bounded network and storage contention, per-role cgroups and verified
+generator and model headroom under load. Guest inventories alone cannot
+establish isolation. Keep the same combined DUT quota in every design. Zero only clears this screen. All records
 retain accepted=false. Verify physical placement, native ISA, no shared
 siblings, IRQ placement, governor, co-tenancy, network and clock overhead
 independently. Archive kernel, image and binary hashes, configuration, seed,

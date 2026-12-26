@@ -30,7 +30,7 @@ def request(target):
 
 if __name__ == "__main__":
     role = sys.argv[1]
-    before = snapshot()
+
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -48,6 +48,7 @@ if __name__ == "__main__":
         server = HTTPServer(("", PORT), Handler)
         server.timeout = 25
         print("ready", flush=True)
+    before = snapshot()
     start = time.monotonic_ns()
     if role == "load":
         request("dut")
@@ -55,7 +56,9 @@ if __name__ == "__main__":
         server.handle_request()
         if not getattr(server, "done", False):
             raise RuntimeError("incomplete probe")
-    print(json.dumps(dict(role=role, before=before, after=snapshot(),
+    end = time.monotonic_ns()
+    after = snapshot()
+    print(json.dumps(dict(role=role, before=before, after=after, start=start, end=end,
                           affinity=sorted(os.sched_getaffinity(0)),
                           resolution=time.get_clock_info("monotonic").resolution,
-                          elapsed_ns=time.monotonic_ns() - start)))
+                          elapsed_ns=end - start)))

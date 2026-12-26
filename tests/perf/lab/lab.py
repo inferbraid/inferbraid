@@ -6,7 +6,7 @@ import platform
 import subprocess
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import contextmanager
 from pathlib import Path
 
 ROLES = ("model", "dut", "load")
@@ -43,7 +43,9 @@ def docker(*args):
 
 def validate(row, role, cpu):
     if (row["role"] != role or row["affinity"] != [cpu]
-            or row["elapsed_ns"] <= 0 or row["resolution"] <= 0):
+            or not 0 < row["start"] < row["end"]
+            or row["elapsed_ns"] != row["end"] - row["start"]
+            or not 0 < row["resolution"] <= row["elapsed_ns"] / 1e9):
         raise ValueError("unexpected role, affinity or timer")
     for sample in (row["before"], row["after"]):
         if (sample["cpu.max"] != "10000 100000"
@@ -51,11 +53,50 @@ def validate(row, role, cpu):
                 or int(sample["memory.max"]) != 64 << 20
                 or int(sample["memory.peak"]) <= 0):
             raise ValueError("unexpected cgroup limits or peak")
+    delta = {}
     for key in ("usage_usec", "nr_throttled", "throttled_usec"):
         values = [int(dict(line.split() for line in row[k]["cpu.stat"].splitlines())[key])
                   for k in ("before", "after")]
-        if values[1] < values[0]:
+        delta[key] = values[1] - values[0]
+        if values[0] < 0 or delta[key] < 0:
             raise ValueError("counter decreased")
+
+
+    if not delta["usage_usec"]:
+        raise ValueError("no CPU use observed")
+    return dict(delta=delta, throttled=bool(delta["nr_throttled"] or delta["throttled_usec"]),
+                accepted=False)
+
+
+def cleanup(name, label):
+    # A timed-out create can succeed without returning an ID. Only remove
+    # immutable IDs selected by both the private label and exact run name.
+    for kind, names, fmt, remove in (
+        (("container", "ls", "-a"), {name+"-"+r for r in ROLES}, "{{.Names}}", ("rm", "-f")),
+        (("network", "ls"), {name}, "{{.Name}}", ("network", "rm")),
+    ):
+        rows = docker(*kind, "--no-trunc", "--filter", "label="+label,
+                      "--format", "{{.ID}} "+fmt)
+        for line in rows.splitlines():
+            ident, actual = line.split()
+            if actual in names:
+                docker(*remove, ident)
+
+
+@contextmanager
+def owned(name, label):
+    print(json.dumps(dict(run=name, owner=label)), flush=True)
+    try:
+        yield
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        # Give the daemon a second chance to expose a late create.
+        try:
+            cleanup(name, label)
+        finally:
+            time.sleep(2)
+        raise
+    finally:
+        cleanup(name, label)
 
 
 def smoke():
@@ -74,19 +115,19 @@ def smoke():
     print(json.dumps(dict(image=image, isa=isa)), flush=True)
     name = "ib-" + uuid.uuid4().hex
     source = Path(__file__).with_name("probe.py").resolve()
-    with ExitStack() as cleanup:
-        net = docker("network", "create", "--internal", name)
-        cleanup.callback(docker, "network", "rm", net)
+    label = "com.inferbraid.perf.owner=" + uuid.uuid4().hex
+    with owned(name, label):
+        net = docker("network", "create", "--internal", "--label", label, name)
         containers = {}
         for cpu, role in enumerate(ROLES):
-            cid = docker("create", "--pull=never", "--network", net, "--network-alias", role,
+            cid = docker("create", "--name", name+"-"+role, "--label", label,
+                         "--pull=never", "--network", net, "--network-alias", role,
                          "--cpuset-cpus", str(cpu), "--cpus=.1", "--memory=64m",
                          "--memory-swap=64m", "--pids-limit=16", "--read-only",
                          "--cap-drop=ALL", "--security-opt=no-new-privileges",
                          "--user=65534:65534", "--cgroupns=private",
                          "--mount", f"type=bind,src={source},dst=/probe.py,readonly",
                          "--entrypoint=python", image, "-IB", "/probe.py", role)
-            cleanup.callback(docker, "rm", "-f", cid)
             containers[role] = cid
             docker("start", cid)
             if role != "load":
@@ -100,8 +141,7 @@ def smoke():
             if docker("wait", cid) != "0":
                 raise RuntimeError(f"{role} failed")
             row = json.loads(docker("logs", cid).splitlines()[-1])
-            print(json.dumps(row), flush=True)
-            validate(row, role, cpu)
+            print(json.dumps(row | validate(row, role, cpu)), flush=True)
 
 
 if __name__ == "__main__":
