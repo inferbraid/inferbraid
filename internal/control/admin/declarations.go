@@ -946,7 +946,7 @@ func (s *Server) saveDeclaration(
 		if current.Revision != "" {
 			expected = current.Revision
 		}
-		if err := GuardDeclaration(ctx, tx, key, current, source, revision); err != nil {
+		if err := GuardDeclaration(ctx, tx, key, current, source, revision, data); err != nil {
 			return err
 		}
 		return tx.Put(ctx, store.Object{Key: key, Revision: revision, Payload: data}, expected)
@@ -1007,7 +1007,7 @@ func (s *Server) deleteAuthorizedDeclaration(w http.ResponseWriter, r *http.Requ
 		if current.Revision != ifMatch {
 			return errPreconditionMismatch
 		}
-		if err := GuardDeclaration(r.Context(), tx, key, current, adminv1.Source{}, ""); err != nil {
+		if err := GuardDeclaration(r.Context(), tx, key, current, adminv1.Source{}, "", nil); err != nil {
 			return err
 		}
 		return tx.Delete(r.Context(), key, ifMatch)

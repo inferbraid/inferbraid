@@ -166,7 +166,7 @@ func (s *Store) PutCredential(
 			return fmt.Errorf("credentials: encode metadata: %w", err)
 		}
 		src, _ := admin.SourceFromContext(ctx)
-		if err := admin.GuardDeclaration(ctx, tx, key, current, src, revision); err != nil {
+		if err := admin.GuardDeclaration(ctx, tx, key, current, src, revision, metadataPayload); err != nil {
 			return err
 		}
 		if err := tx.Put(ctx, storeapi.Object{
@@ -229,7 +229,7 @@ func (s *Store) DeleteCredential(
 		if current.Revision != expectedRevision {
 			return preconditionMismatch()
 		}
-		if err := admin.GuardDeclaration(ctx, tx, key, current, adminv1.Source{}, ""); err != nil {
+		if err := admin.GuardDeclaration(ctx, tx, key, current, adminv1.Source{}, "", nil); err != nil {
 			return err
 		}
 		return tx.Delete(ctx, key, expectedRevision)

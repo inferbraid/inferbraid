@@ -124,6 +124,7 @@ func testOwnershipHandoff(t *testing.T, st store.Store) {
 	if err := check(); err != nil {
 		t.Fatal("unauthorized transfer froze group", err)
 	}
+	testForeignEntry(pub, t, s, batch, actor)
 	if err := s.TransferOperator(ctx, actor, transfer); !errors.Is(err, errScope) {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func testOwnershipHandoff(t *testing.T, st store.Store) {
 		t.Fatal("old release replay", err)
 	}
 	if err := st.Txn(old, func(tx store.Txn) error {
-		return GuardDeclaration(old, tx, key, before, adminv1.Source{Kind: "crd", ExternalID: "model-uid", Generation: "2"}, "late")
+		return GuardDeclaration(old, tx, key, before, adminv1.Source{Kind: "crd", ExternalID: "model-uid", Generation: "2"}, "late", nil)
 	}); !errors.Is(err, errScope) {
 		t.Fatal("late write", err)
 	}
@@ -166,8 +167,10 @@ func testOwnershipHandoff(t *testing.T, st store.Store) {
 	if err != nil || !reflect.DeepEqual(snapshot, after) {
 		t.Fatal("discovery state changed", err)
 	}
-	if _, err := st.Snapshot(ctx, store.Key{Namespace: "_system", Kind: "ownership_transfer", Name: "default/2"}); err != nil {
-		t.Fatal("missing handoff audit", err)
+	audit, err := st.Snapshot(ctx, store.Key{Namespace: "_system", Kind: "ownership_transfer", Name: "default/2"})
+	var event transferAudit
+	if err != nil || json.Unmarshal(audit.Payload, &event) != nil || event.Actor != actor.Subject || event.Previous != initial.Subject || event.Next != next.Subject || event.Generation != 2 || event.Group != "default" || event.Namespace != "default" || event.At.IsZero() {
+		t.Fatal("incorrect handoff audit", err, event)
 	}
 	c := release.NewCoordinator("default", st, nil)
 	if _, err := c.BeginRelease(ctx, release.ReleaseRequest{ReleaseID: "bypass", CandidateRevision: "r", PlanDigest: "digest", WarmDeadline: time.Now().Add(time.Minute)}); !errors.Is(err, store.ErrConflict) || len(c.Snapshot().Releases) != 0 {
@@ -225,5 +228,62 @@ func TestLegacyCRDRequiresExplicitMigration(t *testing.T) {
 	after, err := st.Snapshot(ctx, key)
 	if err != nil || !reflect.DeepEqual(legacy, after) {
 		t.Fatal("legacy state changed", err)
+	}
+}
+
+// Simulate a conflicting entry persisted by an older CP. Even the original
+// idempotency key must not recover a result while exclusivity is unproven.
+func testForeignEntry(pub context.Context, t *testing.T, s *Server, batch adminv1.ReleaseRequest, actor TokenGrant) {
+	t.Helper()
+	ctx := t.Context()
+	key := store.Key{Namespace: "other", Kind: "Entry", Name: "chat"}
+	obj := store.Object{Key: key, Revision: "legacy", Payload: []byte(`{"meta":{"name":"chat","namespace":"other","revision":"legacy"},"spec":{}}`)}
+	if err := s.Store.Txn(ctx, func(tx store.Txn) error { return tx.Put(ctx, obj, "") }); err != nil {
+		t.Fatal(err)
+	}
+	other := New(s.Store, nil)
+	other.Coordinator = release.NewCoordinator("other", s.Store, nil)
+	for _, method := range []string{"PUT", "DELETE"} {
+		r := httptest.NewRequestWithContext(ctx, method, "/admin/v1/namespaces/other/entries/chat", strings.NewReader(`{"releaseGroup":"other"}`))
+		r.Header.Set("Authorization", "Bearer test-token")
+		r.Header.Set("If-Match", "legacy")
+		w := httptest.NewRecorder()
+		other.Handler().ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Fatalf("foreign prior group %s: %d", method, w.Code)
+		}
+	}
+	if got, err := s.readReleaseIdempotency(pub, batch); !errors.Is(err, errScope) || got != nil {
+		t.Fatal("replayed across group conflict", got, err)
+	}
+	if err := s.BindOperator(ctx, "reopen", "default", "default", OperatorTokenGrant()); !errors.Is(err, errScope) {
+		t.Fatal("reopened conflicted group", err)
+	}
+	req := TransferRequest{Group: "default", Namespace: "default", ExpectedGeneration: 1, NextWriter: "replacement"}
+	for range 2 {
+		if err := s.TransferOperator(ctx, actor, req); !errors.Is(err, errScope) {
+			t.Fatal("transferred conflicted group", err)
+		}
+	}
+	raw, err := s.Store.Snapshot(ctx, registryKey)
+	var state registryState
+	if err != nil || json.Unmarshal(raw.Payload, &state) != nil {
+		t.Fatal("invalid registry", err)
+	}
+	o := state.Groups["default"]
+	if o == nil || !o.Frozen || o.Generation != 1 || o.Writer != "operator" {
+		t.Fatal("lost writer fence")
+	}
+	audit, err := s.Store.(store.Lister).List(ctx, store.ListFilter{Kind: "ownership_transfer"})
+	if err != nil || len(audit) != 0 {
+		t.Fatal("failed transfer emitted success audit", err)
+	}
+	got, err := s.Store.Snapshot(ctx, key)
+	if err != nil || !reflect.DeepEqual(got, obj) {
+		t.Fatal("conflict changed foreign entry", err)
+	}
+	// Remove only the test-injected legacy row, then retry the handoff.
+	if err := s.Store.Txn(ctx, func(tx store.Txn) error { return tx.Delete(ctx, key, obj.Revision) }); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -158,9 +158,11 @@ func (s *Server) BindOperator(ctx context.Context, token, ns, group string, g To
 		if err != nil {
 			return err
 		}
-		if state.Groups[group] != nil {
-			_, err = state.check(g, group, ns)
-			return err
+		if o := state.Groups[group]; o != nil {
+			if _, err := state.check(g, group, ns); err != nil {
+				return err
+			}
+			return o.checkMembership(ctx, tx, group)
 		}
 		if headErr != nil || head != "" || g.WriterGeneration != 1 {
 			return errScope
@@ -168,28 +170,11 @@ func (s *Server) BindOperator(ctx context.Context, token, ns, group string, g To
 		if _, err := state.check(TokenGrant{}, group, ns); err != nil {
 			return err
 		}
-		l, ok := tx.(store.Lister)
-		if !ok {
-			return store.ErrNotSupported
+		o := &owner{Fence: ownership.Fence{Namespace: ns, Writer: g.Subject, Generation: 1}, Objects: map[string]receipt{}}
+		if err := o.checkMembership(ctx, tx, group); err != nil {
+			return err
 		}
-		for _, kind := range declarationKinds {
-			rows, err := l.List(ctx, store.ListFilter{Kind: kind})
-			if err != nil {
-				return err
-			}
-			for _, row := range rows {
-				if row.Key.Namespace == ns {
-					return errScope
-				}
-				if kind == "Entry" {
-					var entry adminv1.Entry
-					if json.Unmarshal(row.Payload, &entry) != nil || defaultReleaseGroup(entry.Spec.ReleaseGroup) == group {
-						return errScope
-					}
-				}
-			}
-		}
-		state.Groups[group] = &owner{Fence: ownership.Fence{Namespace: ns, Writer: g.Subject, Generation: 1}, Objects: map[string]receipt{}}
+		state.Groups[group] = o
 		return state.save(ctx, tx)
 	})
 	if err == nil {
@@ -217,9 +202,71 @@ func DeclarationHead(ctx context.Context, tx store.Txn, key store.Key) (store.Ob
 	return tx.Get(ctx, key)
 }
 
+// entryGroup follows compiler defaulting. The listener group is not
+// evidence of which group an Entry actually declares.
+func entryGroup(payload []byte) (string, error) {
+	var entry struct {
+		Spec *struct{ ReleaseGroup string }
+	}
+	if json.Unmarshal(payload, &entry) != nil || entry.Spec == nil {
+		return "", errScope
+	}
+	return defaultReleaseGroup(entry.Spec.ReleaseGroup), nil
+}
+
+// checkMembership runs under the registry lock. An Entry can claim a
+// group from any namespace, so only other kinds can be listed locally.
+func (o *owner) checkMembership(ctx context.Context, tx store.Txn, group string) error {
+	lister, ok := tx.(store.Lister)
+	if !ok {
+		return store.ErrNotSupported
+	}
+	count := 0
+	for _, kind := range declarationKinds {
+		filter := store.ListFilter{Namespace: o.Namespace, Kind: kind}
+		if kind == "Entry" {
+			filter.Namespace = ""
+		}
+		rows, err := lister.List(ctx, filter)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			local := row.Key.Namespace == o.Namespace
+			if kind == "Entry" {
+				declared, err := entryGroup(row.Payload)
+				if err != nil || local != (declared == group) {
+					return errScope
+				}
+			}
+			if !local {
+				continue
+			}
+			r, ok := o.Objects[objectID(row.Key)]
+			if !ok || !r.matches(row) {
+				return errScope
+			}
+			count++
+		}
+	}
+	if count != len(o.Objects) {
+		return errScope
+	}
+	return nil
+}
+
+func (s *registryState) checkEntry(g TokenGrant, ns string, payload []byte) error {
+	group, err := entryGroup(payload)
+	if err != nil || !g.Allows(g.action, ns, group) {
+		return errScope
+	}
+	_, err = s.check(g, group, ns)
+	return err
+}
+
 // GuardDeclaration runs in the same transaction as the metadata head,
 // including for encrypted credentials. No API deletes a managed draft.
-func GuardDeclaration(ctx context.Context, tx store.Txn, key store.Key, current store.Object, src adminv1.Source, revision string) error {
+func GuardDeclaration(ctx context.Context, tx store.Txn, key store.Key, current store.Object, src adminv1.Source, revision string, candidate []byte) error {
 	g := requestGrant(ctx)
 	state, err := lockRegistry(ctx, tx)
 	if err != nil {
@@ -228,6 +275,18 @@ func GuardDeclaration(ctx context.Context, tx store.Txn, key store.Key, current 
 	o, err := state.check(g, g.group, key.Namespace)
 	if err != nil {
 		return err
+	}
+	if key.Kind == "Entry" {
+		if current.Revision != "" {
+			if err := state.checkEntry(g, key.Namespace, current.Payload); err != nil {
+				return err
+			}
+		}
+		if revision != "" {
+			if err := state.checkEntry(g, key.Namespace, candidate); err != nil {
+				return err
+			}
+		}
 	}
 	if o == nil {
 		var doc struct{ Meta adminv1.ResourceMeta }
@@ -266,19 +325,6 @@ func (s *Server) CurrentOperator(ctx context.Context, g TokenGrant) bool {
 	}
 	_, err = state.check(g, s.localGroup(), "")
 	return err == nil
-}
-
-func (o *owner) verify(ctx context.Context, tx store.Txn) error {
-	if len(o.Objects) == 0 {
-		return errScope
-	}
-	for id, r := range o.Objects {
-		obj, err := tx.Get(ctx, r.Key)
-		if err != nil || id != objectID(r.Key) || r.Key.Namespace != o.Namespace || !r.matches(obj) {
-			return errScope
-		}
-	}
-	return nil
 }
 
 // GuardPublication executes before looking up an idempotency result and
@@ -322,10 +368,21 @@ func guardPublication(ctx context.Context, tx store.Txn, req adminv1.ReleaseRequ
 			return errScope
 		}
 		if o == nil {
-			if g.Subject != "" && !g.Allows(PermissionRollback, key.Namespace, group) {
+			currentOnly := g.Subject != "" && !g.Allows(PermissionRollback, key.Namespace, group)
+			checkGroup := key.Kind == "Entry" && len(state.Groups) > 0
+			if currentOnly || checkGroup {
 				obj, err := tx.Get(ctx, key)
-				if err != nil || obj.Revision != sel.Revision {
+				if errors.Is(err, store.ErrNotFound) && !currentOnly {
+					continue
+				}
+				if err != nil || currentOnly && obj.Revision != sel.Revision {
 					return errScope
+				}
+				if checkGroup {
+					declared, err := entryGroup(obj.Payload)
+					if err != nil || state.Groups[declared] != nil {
+						return errScope
+					}
 				}
 			}
 			continue
@@ -340,10 +397,10 @@ func guardPublication(ctx context.Context, tx store.Txn, req adminv1.ReleaseRequ
 	if o == nil {
 		return nil
 	}
-	if len(seen) != len(o.Objects) {
+	if len(seen) == 0 || len(seen) != len(o.Objects) {
 		return errScope
 	}
-	return o.verify(ctx, tx)
+	return o.checkMembership(ctx, tx, group)
 }
 
 func (g TokenGrant) guardBinding(ctx context.Context, tx store.Txn, key discovery.BindingKey) error {
@@ -407,28 +464,19 @@ func (s *Server) TransferOperator(ctx context.Context, actor TokenGrant, req Tra
 				return errScope
 			}
 			if freeze {
+				if o.Frozen {
+					return nil
+				}
 				o.Frozen = true
 				return state.save(ctx, tx)
 			}
 			if headErr != nil || !o.Frozen || head != req.BaseRevision || strings.TrimSpace(req.NextWriter) == "" || req.NextWriter == o.Writer || o.Generation == math.MaxUint64 {
 				return errScope
 			}
-			lister, ok := tx.(store.Lister)
-			if !ok {
-				return store.ErrNotSupported
+			if len(o.Objects) == 0 {
+				return errScope
 			}
-			for _, kind := range declarationKinds {
-				rows, err := lister.List(ctx, store.ListFilter{Namespace: o.Namespace, Kind: kind})
-				if err != nil {
-					return err
-				}
-				for _, row := range rows {
-					if _, ok := o.Objects[objectID(row.Key)]; !ok {
-						return errScope
-					}
-				}
-			}
-			if err := o.verify(ctx, tx); err != nil {
+			if err := o.checkMembership(ctx, tx, req.Group); err != nil {
 				return err
 			}
 			for _, r := range o.Objects {
