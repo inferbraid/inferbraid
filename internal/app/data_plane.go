@@ -61,6 +61,7 @@ func newDataPlaneRuntime(host *pluginruntime.Host, runner *pipeline.Runner, sign
 }
 
 type splitDataPlane struct {
+	ingress         splitIngress
 	options         ServeOptions
 	urls            []string
 	client          *dpsync.Client
@@ -227,12 +228,14 @@ func newSplitDataPlane(
 		partitionMarks:  make(map[string]string),
 		activeDiscovery: make(map[string]syncv1.StreamScope),
 	}
+	runtime.ingress.view = dprev.NewView(opt.ReleaseGroup, nil, 5*time.Second)
 	dpClient, err := dpsync.NewClient(dpsync.Config{
-		InstanceID:   opt.ServiceID,
-		SyncVersions: []string{"sync/v1"},
-		PlanVersions: []string{planv1.SchemaVersion},
-		Capabilities: engine.caps.Hello(),
-		Revocations:  dprev.NewView(opt.ReleaseGroup, nil, 2*time.Minute),
+		AdmissionCheck: runtime.ingress.allowed,
+		InstanceID:     opt.ServiceID,
+		SyncVersions:   []string{"sync/v1"},
+		PlanVersions:   []string{planv1.SchemaVersion},
+		Capabilities:   engine.caps.Hello(),
+		Revocations:    runtime.ingress.view,
 		PrepareRuntime: func(ctx context.Context, plan planv1.Plan, restoring bool) (dpsync.PreparedRuntime, error) {
 			return engine.prepareRuntime(ctx, plan, runtime.warmCredentials, restoring)
 		},
@@ -264,6 +267,7 @@ func (d *splitDataPlane) run(ctx context.Context) {
 
 func (d *splitDataPlane) runSession(ctx context.Context) error {
 	d.session = d.client.BeginSession()
+	defer d.ingress.update(nil, time.Time{})
 	d.mu.Lock()
 	d.connectionID = ""
 	d.sessionGen = ""
@@ -293,6 +297,7 @@ func (d *splitDataPlane) runSession(ctx context.Context) error {
 			d.client.RetryRetiredReports(outbound)
 			return err
 		}
+		d.ingress.update(response.Admission, checkedAt)
 		outbound = nil
 		var callerKeyStatus string
 		orderedCallerKeys, callerKeyStatus = applyCallerKeyUpdate(d.callerKeys, response, checkedAt, orderedCallerKeys)
@@ -327,7 +332,7 @@ func (d *splitDataPlane) runSession(ctx context.Context) error {
 			lastAdmissionRequest = time.Now()
 		}
 		outbound = append(outbound, d.client.DrainReports()...)
-		refresh, refreshErr := d.session.BeginRevocationRefreshIfNeeded(30 * time.Second)
+		refresh, refreshErr := d.session.BeginRevocationRefreshIfNeeded(2 * time.Second)
 		if refreshErr != nil {
 			return refreshErr
 		}
@@ -395,8 +400,8 @@ func (d *splitDataPlane) exchange(
 	if err := json.NewDecoder(io.LimitReader(response.Body, maxControlBody)).Decode(&result); err != nil {
 		return controlExchangeResponse{}, fmt.Errorf("decode control exchange: %w", err)
 	}
-	if result.ConnectionID == "" {
-		return controlExchangeResponse{}, fmt.Errorf("control exchange omitted connection identity")
+	if result.ConnectionID == "" || (connectionID != "" && result.ConnectionID != connectionID) {
+		return controlExchangeResponse{}, fmt.Errorf("control exchange missing or mismatched connection identity")
 	}
 	return result, nil
 }
@@ -494,6 +499,9 @@ func (d *splitDataPlane) process(
 			next, err := d.session.HandleRevocationMessage(message)
 			if err != nil {
 				return nil, fmt.Errorf("split revocation update: %w", err)
+			}
+			if message.RefreshResult != nil && len(next) == 0 {
+				d.ingress.renewStreams()
 			}
 			replies = append(replies, next...)
 		case message.RefreshResult != nil && message.RefreshResult.Scope.Kind == syncv1.StreamEndpoints:
@@ -755,14 +763,15 @@ func (d *splitDataPlane) status() map[string]any {
 	connectionID := d.connectionID
 	callerKeySync := d.callerKeySync
 	d.mu.RUnlock()
+	admitted := d.client.IsAdmitted()
 	status := map[string]any{
 		"live":            true,
-		"ready":           applied && d.client.IsAdmitted() && lastErr == nil,
+		"ready":           applied && admitted && lastErr == nil,
 		"releaseGroup":    d.options.ReleaseGroup,
 		"connected":       connectionID != "",
 		"applied":         applied,
 		"appliedRevision": "",
-		"admitted":        d.client.IsAdmitted(),
+		"admitted":        admitted,
 		"callerKeySync":   callerKeySync,
 		"callerKeysFresh": d.callerKeys.Fresh(),
 	}
@@ -801,6 +810,15 @@ func splitDataHandler(base http.Handler, runtime *splitDataPlane, strict bool) h
 			}
 			writeAppJSON(w, http.StatusOK, runtime.status())
 		default:
+			if r.URL.Path != "/healthz" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+				ctx, done := runtime.ingress.track(r.Context())
+				defer done()
+				if ctx.Err() != nil {
+					writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "request_not_admitted", "reason": "request_not_admitted"})
+					return
+				}
+				r = r.WithContext(ctx)
+			}
 			base.ServeHTTP(w, r)
 		}
 	})

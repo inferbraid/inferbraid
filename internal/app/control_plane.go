@@ -51,7 +51,13 @@ type controlExchangeRequest struct {
 	CallerKeyGeneration *uint64                 `json:"callerKeyGeneration,omitempty"`
 }
 
+type admissionProof struct {
+	Grant     syncv1.AdmissionGranted `json:"grant"`
+	Watermark *uint64                 `json:"revocationWatermark"`
+}
+
 type controlExchangeResponse struct {
+	Admission          *admissionProof            `json:"admission,omitempty"`
 	ConnectionID       string                     `json:"connectionId"`
 	Messages           []syncv1.ControlMessage    `json:"messages,omitempty"`
 	PlanShards         []planShard                `json:"planShards,omitempty"`
@@ -516,6 +522,15 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 		PlanShards:         shards,
 		CallerKeys:         callerKeySnap,
 		CallerKeyAuthority: callerKeyProof,
+	}
+	// Only durable session membership and confirmed Apply can renew ingress.
+	if m, ok := snapshot.Members[session.instanceID]; ok && drain == nil && c.revocations != nil &&
+		m.SessionGeneration == session.generation && m.State == release.MemberReady && !m.AwaitingApply &&
+		m.AdmissionGeneration != "" && m.AdmissionRevision == m.AppliedRevision && m.AppliedPlanDigest != "" {
+		response.Admission = &admissionProof{Watermark: &snapshot.RevocationWatermark, Grant: syncv1.AdmissionGranted{
+			SessionGeneration: m.SessionGeneration, AdmissionGeneration: m.AdmissionGeneration,
+			Revision: m.AppliedRevision, PlanDigest: m.AppliedPlanDigest,
+		}}
 	}
 	writeAppJSON(w, http.StatusOK, response)
 }

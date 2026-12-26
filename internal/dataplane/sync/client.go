@@ -61,6 +61,8 @@ type WarmupHooks struct {
 
 // Config configures a data-plane control-sync client.
 type Config struct {
+	// AdmissionCheck optionally enforces a local split-mode lease under the client lock.
+	AdmissionCheck  func(syncv1.AdmissionGranted) bool
 	InstanceID      string
 	SyncVersions    []string
 	PlanVersions    []string
@@ -81,6 +83,7 @@ type PreparedRuntime interface {
 
 // Client owns the applied plan, admission gate, and one current control session.
 type Client struct {
+	admissionCheck  func(syncv1.AdmissionGranted) bool
 	instanceID      string
 	syncVersions    []string
 	planVersions    []string
@@ -145,6 +148,7 @@ func NewClient(cfg Config) (*Client, error) {
 		holder = &plan.Holder{}
 	}
 	client := &Client{
+		admissionCheck:  cfg.AdmissionCheck,
 		instanceID:      cfg.InstanceID,
 		syncVersions:    append([]string(nil), cfg.SyncVersions...),
 		planVersions:    append([]string(nil), cfg.PlanVersions...),
@@ -169,6 +173,9 @@ func (c *Client) BeginSession() *Session {
 	c.mu.Lock()
 	c.nextSession++
 	c.currentSession = c.nextSession
+	if c.admissionCheck != nil {
+		c.admitted = false
+	}
 	c.releaseGroup = ""
 	c.sessionGeneration = ""
 	c.pendingRevocation = nil
@@ -638,7 +645,21 @@ func (c *Client) IsAdmitted() bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.admitted && c.draining == nil
+	if !c.admitted || c.draining != nil || c.closed {
+		return false
+	}
+	if c.admissionCheck == nil {
+		return true
+	}
+	p, ok := c.holder.Load()
+	return ok && c.authorizedLocked(p.Revision, p.Digest)
+}
+
+func (c *Client) authorizedLocked(revision, digest string) bool {
+	return c.admissionCheck == nil || c.admissionCheck(syncv1.AdmissionGranted{
+		SessionGeneration: c.sessionGeneration, AdmissionGeneration: c.admissionGeneration,
+		Revision: revision, PlanDigest: digest,
+	})
 }
 
 // NeedsAdmission distinguishes an unadmitted instance from a withdrawn one.
@@ -694,12 +715,19 @@ func (c *Client) PinHTTP(allowDemo bool) (*plan.PinnedPlan, func(), error) {
 		return nil, nil, ErrNotAdmitted
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	var rejected *plan.PinnedPlan
+	defer func() {
+		c.mu.Unlock()
+		// Release can invoke idle hooks which acquire c.mu.
+		if rejected != nil {
+			rejected.Release()
+		}
+	}()
 	if c.closed || c.draining != nil {
 		return nil, nil, ErrNotAdmitted
 	}
 	if !c.admitted {
-		if _, applied := c.holder.Load(); allowDemo && !applied {
+		if _, applied := c.holder.Load(); c.admissionCheck == nil && allowDemo && !applied {
 			c.demoRequests++
 			var once sync.Once
 			return nil, func() { once.Do(c.releaseDemo) }, nil
@@ -709,6 +737,11 @@ func (c *Client) PinHTTP(allowDemo bool) (*plan.PinnedPlan, func(), error) {
 	pinned, ok := c.holder.PinForRequest()
 	if !ok {
 		return nil, nil, ErrNoCurrentPlan
+	}
+	id := pinned.Identity()
+	if !c.authorizedLocked(id.Revision, id.Digest) {
+		rejected = pinned
+		return nil, nil, ErrNotAdmitted
 	}
 	pinned.InstanceID, pinned.SessionGeneration = c.instanceID, c.sessionGeneration
 	return pinned, pinned.Release, nil

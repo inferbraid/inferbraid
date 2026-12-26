@@ -252,7 +252,13 @@ func (s *Server) Handler() http.Handler {
 			writeJSON(w, status, map[string]string{"error": "overloaded", "reason": "admission_queue_full"})
 			return
 		}
-		defer release()
+		if release != nil {
+			defer release()
+		}
+		if release == nil || r.Context().Err() != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "request_not_admitted", "reason": "request_not_admitted"})
+			return
+		}
 		s.Mux.ServeHTTP(w, r)
 	})
 }

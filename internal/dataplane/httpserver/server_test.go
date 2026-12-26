@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
@@ -243,4 +244,37 @@ type rejectingAuth struct{}
 func (rejectingAuth) Close(context.Context) error { return nil }
 func (rejectingAuth) Authenticate(context.Context, plugin.AuthInput) (plugin.AuthResult, error) {
 	return plugin.AuthResult{Rejected: true, RejectCode: "invalid_key"}, nil
+}
+
+func TestCanceledQueueNeverPins(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		block := make(chan struct{})
+		var calls atomic.Int32
+		handler := httpserver.NewWithOptions(nil, httpserver.Options{MaxConcurrent: 1, QueueSlots: 1,
+			Pin: func(bool) (*plan.PinnedPlan, func(), error) {
+				calls.Add(1)
+				<-block
+				return nil, nil, context.Canceled
+			},
+		}).Handler()
+		serve := func(ctx context.Context) {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil))
+			if w.Code != http.StatusServiceUnavailable {
+				t.Errorf("status %d", w.Code)
+			}
+		}
+		go serve(t.Context())
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		go serve(ctx)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		close(block)
+		synctest.Wait()
+		if calls.Load() != 1 {
+			t.Fatalf("pins=%d", calls.Load())
+		}
+	})
 }

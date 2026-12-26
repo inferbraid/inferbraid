@@ -70,6 +70,12 @@ Human publication and rollback require an unchanged keyed preview and its proces
 
 Run `bash scripts/test-a2-functional.sh` with Go 1.26.12, Docker and Dashboard dependencies installed via `npm ci` in `dashboard/`. The Redis fixture holds one stream across failed preparation and recovery. Two independently built Score plugins rank the same endpoints with the built-in highest-score picker. Two slow observers, one fast observer and host telemetry run before the stream finishes and the fixture rolls back. Score faults, revocation and Dashboard tests run separately. These checks do not verify a multi-DP deployment or real browser sessions.
 
+### Split gateway admission (Beta.1, experimental)
+
+Upgrade the CP first. Its optional exchange response field `admission` carries the confirmed grant and release-group revocation watermark. Older DPs ignore this field and cannot provide the barrier. A new split DP rejects inference with HTTP 503 without matching evidence, including with an older CP. Merged mode is unchanged.
+
+Each request, including a new stream on an existing connection or a static key request, checks the local session, admission generation, applied revision and digest, and watermark. The grant lasts at most 30 seconds from local exchange start. A separate authoritative revocation refresh lasts at most 5 seconds from local refresh start. Heartbeats and pushes cannot renew it. Session loss closes new admission. In-flight handlers can finish while revocation coverage continues and receive context cancellation on expiry. Rejoining requires a current grant and a fresh, caught-up view. This assumes a trusted CP and authoritative ledger. It does not prove restored ledger currency, L7 isolation, backend stop times or lease cleanup.
+
 ## Roadmap
 
 The [iteration plan](iterations.md) lists dependencies and acceptance cases. The table above defines current support.
