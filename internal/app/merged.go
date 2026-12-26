@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -218,21 +217,6 @@ func (s *releaseSubmitter) planForRelease(id string) (planv1.Plan, bool) {
 }
 
 func (s *releaseSubmitter) adminRelease(record release.ReleaseRecord) adminv1.Release {
-	snapshot, err := s.snapshot()
-	if err != nil {
-		snapshot = s.coordinator.Snapshot()
-	}
-	members := make([]adminv1.ReleaseMemberStatus, 0, len(snapshot.Members))
-	for id, member := range snapshot.Members {
-		_, prepared := record.PreparedACKs[id]
-		members = append(members, adminv1.ReleaseMemberStatus{
-			InstanceID: id, SessionGeneration: member.SessionGeneration,
-			Prepared: prepared, AppliedRevision: member.AppliedRevision,
-		})
-	}
-	sort.Slice(members, func(i, j int) bool {
-		return members[i].InstanceID < members[j].InstanceID
-	})
 	return adminv1.Release{
 		ID:                record.ReleaseID,
 		RequestID:         record.ReleaseID,
@@ -241,7 +225,6 @@ func (s *releaseSubmitter) adminRelease(record release.ReleaseRecord) adminv1.Re
 		CandidateRevision: record.CandidateRevision,
 		PlanDigest:        record.PlanDigest,
 		State:             string(record.Status),
-		Members:           members,
 	}
 }
 

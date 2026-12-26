@@ -181,7 +181,7 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusAccepted, releaseView(submitted, grant))
+	writeJSON(w, http.StatusAccepted, releaseView(submitted))
 }
 
 func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
@@ -205,7 +205,7 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	currentRelease = releaseView(currentRelease, grant)
+	currentRelease = releaseView(currentRelease)
 	// Coordinator details are optional: deployments without a coordinator keep
 	// returning the original release state without an error.
 	if coordinator, ok := s.Coordinator.(ReleaseCoordinatorSnapshot); ok {
@@ -507,7 +507,7 @@ func (s *Server) writeIdempotentRelease(
 		})
 		return
 	}
-	writeJSON(w, http.StatusAccepted, releaseView(current, requestGrant(r.Context())))
+	writeJSON(w, http.StatusAccepted, releaseView(current))
 }
 
 func candidateRevision(

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
 	"github.com/inferbraid/inferbraid/internal/control/admin"
 	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/control/store/postgres"
@@ -113,7 +114,7 @@ func TestReleaseScopeHTTP(t *testing.T) {
 						t.Fatalf("%s %s changed durable state", token, path)
 					}
 					if method != "PUT" {
-						for _, marker := range []string{"private.example.test", "configJson", "failureReason", "inputFingerprint", "preparedAcks"} {
+						for _, marker := range []string{"private.example.test", "configJson", "failureReason", "inputFingerprint", "preparedAcks", "sessionGeneration", "admissionGeneration", "connectionGeneration", "dp-private-fixture", `"members"`, `"dataPlanes"`} {
 							if bytes.Contains(b, []byte(marker)) {
 								t.Fatalf("unsafe %s: %s", path, b)
 							}
@@ -149,6 +150,36 @@ func TestReleaseScopeHTTP(t *testing.T) {
 				}
 				call("root", "POST", "releases/preview", adminv1.PreviewRequest{ReleaseGroup: "default", Selections: initial.Selections}, "", 200)
 				rev := publish(initial)
+				ack, nack, err := coordinator.HandleHello(ctx, syncv1.Hello{InstanceID: "dp-private-fixture", SyncVersions: []string{"sync/v1"}})
+				if err != nil || nack != nil || ack.SessionGeneration == "" {
+					t.Fatal("missing live session", err, nack)
+				}
+				paths := []string{"releases/one", "release-groups/default/status"}
+				if mode == "cp" {
+					paths = append(paths, "status", "diagnostics")
+				}
+				for _, path := range paths {
+					body := call("root", "GET", path, nil, "", 200)
+					if path != "releases/one" {
+						var view struct {
+							Summary *admin.MemberSummary `json:"memberSummary"`
+							Status  struct {
+								Summary *admin.MemberSummary `json:"memberSummary"`
+							} `json:"status"`
+						}
+						if err := json.Unmarshal([]byte(body), &view); err != nil {
+							t.Fatal(err)
+						}
+						summary := view.Summary
+						if path == "diagnostics" {
+							summary = view.Status.Summary
+						}
+						if summary == nil || *summary != (admin.MemberSummary{Registered: 1}) {
+							t.Fatalf("%s: expected a registered but unadmitted DP, got %s", path, body)
+						}
+					}
+				}
+				call("root", "POST", "releases", initial, "", 202)
 				for _, path := range []string{"releases?limit=1", "releases/one", "release-groups/default/status"} {
 					call("root", "GET", path, nil, "", 200)
 					if strings.Contains(call("limited", "GET", path, nil, "", 200), b.Revision) {

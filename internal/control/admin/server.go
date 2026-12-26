@@ -263,7 +263,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request) {
-	_, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", r.PathValue("group"))
+	grant, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", r.PathValue("group"))
 	if !ok {
 		return
 	}
@@ -277,7 +277,11 @@ func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "release_group_not_found"})
 		return
 	}
-	snap := reader.Snapshot()
+	snap, err := groupSnapshot(r.Context(), reader)
+	if err != nil {
+		writeAPIError(w, unavailableError("release status unavailable"))
+		return
+	}
 	if group == "" || snap.ReleaseGroup != group {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "release_group_not_found"})
 		return
@@ -286,12 +290,16 @@ func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, unavailableError("release status unavailable"))
 		return
 	}
-	// Preserve the legacy containers without exposing ledger or session records.
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"releaseGroup": group, "committedRevision": snap.CommittedRevision,
 		"committedPlanDigest": snap.CommittedPlanDigest, "revocationWatermark": snap.RevocationWatermark,
-		"members": map[string]any{}, "releases": map[string]any{}, "commitRecords": []any{}, "planReferences": map[string]any{},
-	})
+		"memberSummary": GroupProgress(snap),
+		"releases":      map[string]any{}, "commitRecords": []any{}, "planReferences": map[string]any{},
+	}
+	if grant.AllowCRDSource {
+		out["members"] = operatorProgress(snap)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func allPermissions() map[string]bool {

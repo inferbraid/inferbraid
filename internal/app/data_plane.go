@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -750,24 +749,18 @@ func (d *splitDataPlane) status() map[string]any {
 	d.mu.RLock()
 	lastErr := d.lastErr
 	connectionID := d.connectionID
-	generation := d.sessionGen
 	callerKeySync := d.callerKeySync
-	partitions := make(map[string]string, len(d.partitionMarks))
-	maps.Copy(partitions, d.partitionMarks)
 	d.mu.RUnlock()
 	status := map[string]any{
-		"live":                 true,
-		"ready":                applied && d.client.IsAdmitted() && lastErr == nil,
-		"serviceIdentity":      d.options.ServiceID,
-		"releaseGroup":         d.options.ReleaseGroup,
-		"connected":            connectionID != "",
-		"connectionGeneration": generation,
-		"applied":              applied,
-		"appliedRevision":      "",
-		"admitted":             d.client.IsAdmitted(),
-		"partitionWatermarks":  partitions,
-		"callerKeySync":        callerKeySync,
-		"callerKeysFresh":      d.callerKeys.Fresh(),
+		"live":            true,
+		"ready":           applied && d.client.IsAdmitted() && lastErr == nil,
+		"releaseGroup":    d.options.ReleaseGroup,
+		"connected":       connectionID != "",
+		"applied":         applied,
+		"appliedRevision": "",
+		"admitted":        d.client.IsAdmitted(),
+		"callerKeySync":   callerKeySync,
+		"callerKeysFresh": d.callerKeys.Fresh(),
 	}
 	if applied {
 		status["appliedRevision"] = current.Revision

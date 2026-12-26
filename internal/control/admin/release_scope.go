@@ -281,12 +281,11 @@ func (s *Server) previewScope(ctx context.Context, r adminv1.PreviewRequest, p p
 	return err
 }
 
-func releaseView(r adminv1.Release, g TokenGrant) adminv1.Release {
-	v := adminv1.Release{ID: r.ID, RequestID: r.RequestID, ReleaseGroup: r.ReleaseGroup, BaseRevision: r.BaseRevision, CandidateRevision: r.CandidateRevision, PlanDigest: r.PlanDigest, State: r.State}
-	if !g.AllowCRDSource && len(g.Namespaces) == 0 && g.Allows(adminv1.PermissionStatusRead, "", r.ReleaseGroup) {
-		v.Members = r.Members
+func releaseView(r adminv1.Release) adminv1.Release {
+	return adminv1.Release{
+		ID: r.ID, RequestID: r.RequestID, ReleaseGroup: r.ReleaseGroup, BaseRevision: r.BaseRevision,
+		CandidateRevision: r.CandidateRevision, PlanDigest: r.PlanDigest, State: r.State,
 	}
-	return v
 }
 
 var issueField = regexp.MustCompile(`^spec\.(staticEndpoints(\[[0-9]+\]\.id)?|credentialRef|protocol|primaryAuth|releaseGroup)$`)
