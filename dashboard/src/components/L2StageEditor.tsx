@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 import type { BuiltinPluginInfo, PluginMount, StagePipeline } from '../api/types'
 import {
   l2PresetById,
@@ -39,13 +40,14 @@ interface StageOption {
  * Registered-only and host-managed plugins never appear as new mounts.
  */
 export function L2StageEditor({ pipeline, builtinPlugins, disabled, onChange }: L2StageEditorProps) {
+  const { copy, known } = useFormCopy()
   const preset = l2PresetForPipeline(pipeline)
   const presetOptions = withCurrent(l2Presets.map((item) => item.id), [preset])
 
   return (
     <div className="stack gap-2.5" data-testid="l2-stage-editor">
       <label>
-        Start from a preset (optional)
+        {copy("Start from a preset (optional)")}
         <select
           value={preset}
           disabled={disabled || (preset === 'custom' && Object.keys(pipeline).length > 0)}
@@ -60,24 +62,23 @@ export function L2StageEditor({ pipeline, builtinPlugins, disabled, onChange }: 
             const item = l2PresetById(id)
             return (
               <option value={id} key={id}>
-                {item?.label ?? 'Custom (your toggles below)'}
+                {known(item?.label) ?? copy("Custom (your toggles below)")}
               </option>
             )
           })}
         </select>
       </label>
       <p className="hint">
-        Presets only fill the checkboxes. Mounts below come from the live Admin catalog: publishable L2 plugins with a matching stage.
-        Registered-only plugins stay read-only in Plugin center.
+        {copy("Presets only fill the checkboxes. Mounts below come from the live Admin catalog: publishable L2 plugins with a matching stage. Registered-only plugins stay read-only in Plugin center.")}
       </p>
       <div className="stack gap-2">
         {(Object.keys(stageTitles) as L2StageKey[]).map((stage) => {
           const options = stageOptions(builtinPlugins, stage, pipeline)
           return (
             <fieldset key={stage} className="choice-card">
-              <legend>{stageTitles[stage]}</legend>
+              <legend>{known(stageTitles[stage])}</legend>
               <div className="stack gap-2">
-                {options.length ? null : <p className="hint">No publishable {stage} plugin in the current catalog.</p>}
+                {options.length ? null : <p className="hint">{copy("No publishable")} {stage} {copy("plugin in the current catalog.")}</p>}
                 {options.map((option) => {
                   const checked = pipelineHasMount(pipeline, stage, option.active)
                   return (
@@ -100,7 +101,7 @@ export function L2StageEditor({ pipeline, builtinPlugins, disabled, onChange }: 
                       <span>
                         <span className="font-medium text-slate-900">{option.label}</span>
                         <span className="muted mt-0.5 block font-mono text-[11px]">{option.active}</span>
-                        {option.retained ? <span className="muted block text-[11px]">Existing mount (not offered by the current catalog)</span> : null}
+                        {option.retained ? <span className="muted block text-[11px]">{copy("Existing mount (not offered by the current catalog)")}</span> : null}
                       </span>
                     </label>
                   )
@@ -115,7 +116,7 @@ export function L2StageEditor({ pipeline, builtinPlugins, disabled, onChange }: 
                   if (!schema) return null
                   return (
                     <div key={`${stage}-${option.active}-config`} className="mt-2 rounded-lg border border-slate-200 p-3">
-                      <p className="muted mb-2 text-xs"><code>{option.active}</code> configuration</p>
+                      <p className="muted mb-2 text-xs"><code>{option.active}</code> {copy("configuration")}</p>
                       <SchemaConfigEditor
                         schema={schema}
                         mount={mount}

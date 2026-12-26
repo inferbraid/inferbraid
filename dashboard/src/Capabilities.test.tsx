@@ -1,3 +1,4 @@
+import { LocaleProvider, LOCALE_STORAGE_KEY } from './i18n'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import App from './App'
@@ -21,7 +22,7 @@ function harness(intercept?: (url: URL) => Response | Promise<Response> | undefi
     window.history.replaceState(null, '', hash)
     render(<App useFixture fetchImpl={fetchImpl} />)
     fireEvent.change(screen.getByTestId('token-input'), { target: { value: 'test-token' } })
-    fireEvent.click(screen.getByRole('button', { name: /sign in/i }))
+    fireEvent.click(screen.getByRole('button', { name: /sign in|登录/i }))
   }
   const client = new AdminClient({ getToken: () => 'test-token', fetchImpl })
   return { urls, view, client, open, queries: () => urls.filter((url) => url.pathname.endsWith('/logs')) }
@@ -184,4 +185,27 @@ it.each(['en', 'zh-CN'])('opens offline Core help without requesting data (%s)',
   expect(details.querySelector('a')).toBeNull()
   expect(urls).toHaveLength(before)
   localStorage.removeItem('inferbraid.ui.locale')
+})
+
+it.each([
+  [true, true, '仅导出'],
+  [true, false, '内置请求监控已关闭'],
+  [false, true, '没有此范围的访问权限'],
+] as const)('distinguishes disabled collection and scoped export (%s, %s)', async (read, exportAllowed, message) => {
+  const { client, view, queries } = harness()
+  const logs = view.features['telemetry.logs']
+  Object.assign(logs, { enabled: false, filters: [], actions: read ? logs.actions : [] })
+  Object.assign(view.features['observer.export'], {
+    enabled: true, applied: true, supported: true, actions: exportAllowed ? ['telemetry.export'] : [],
+  })
+  localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+  try {
+    render(<LocaleProvider><LogsPage client={client} /></LocaleProvider>)
+    await screen.findByText(new RegExp(message))
+    if (!read || !exportAllowed) expect(document.body).not.toHaveTextContent('仅导出')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(queries()).toHaveLength(0)
+  } finally {
+    localStorage.removeItem(LOCALE_STORAGE_KEY)
+  }
 })

@@ -85,6 +85,9 @@ describe('Overview telemetry dashboard', () => {
     expect(within(kpis).getByTestId('kpi-latency')).toHaveTextContent(/sampleSize/)
     expect(within(kpis).getByTestId('overview-convergence')).toHaveTextContent(/1 \/ 1 converged/)
 
+    expect(within(kpis).getByTestId('overview-drafts-badge')).toHaveTextContent('configuration resources')
+    expect(kpis).not.toHaveTextContent(/drafts · unpublished/)
+
     expect(screen.getByTestId('overview-requests-chart').querySelector('svg')).toBeTruthy()
     expect(screen.getByTestId('overview-tokens-chart').querySelector('svg')).toBeTruthy()
     expect(screen.getAllByTestId(/^top-models-row-/)).toHaveLength(3)
@@ -102,6 +105,7 @@ describe('Overview telemetry dashboard', () => {
     const urls: string[] = []
     renderOverview(state, urls)
     expect(await screen.findByTestId('telemetry-disabled')).toHaveTextContent(/Request volume is unknown/i)
+    expect(screen.getByTestId('lifecycle-strip')).toHaveTextContent('The total includes published resources.')
     expect(screen.getByTestId('overview-convergence')).toHaveTextContent(/Gateway Convergence/i)
     expect(screen.getByTestId('policy-guide')).toBeInTheDocument()
     expect(screen.queryByTestId('telemetry-kpis')).not.toBeInTheDocument()
@@ -264,7 +268,9 @@ describe('Request logs', () => {
     const urls: string[] = []
     const user = userEvent.setup()
     render(<LogsPage client={makeClient(undefined, urls)} />)
-    await user.click(await screen.findByTestId('log-row-106'))
+    const row = await screen.findByTestId('log-row-106')
+    within(row).getByRole('button', { name: /Request detail/ }).focus()
+    await user.keyboard('{Enter}')
     expect(await screen.findByTestId('request-log-drawer')).toBeInTheDocument()
     await user.click(screen.getAllByRole('button', { name: 'Filter logs' })[0])
     await waitFor(() => {

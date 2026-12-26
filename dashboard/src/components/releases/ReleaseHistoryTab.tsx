@@ -1,3 +1,4 @@
+import { useFormCopy } from '../formCopy'
 import { ReleaseLink } from './ReleaseLink'
 import { useContext, useLayoutEffect, useState } from 'react'
 import { LoaderCircle, RotateCcw, Send } from 'lucide-react'
@@ -17,6 +18,7 @@ export interface ReleaseHistoryTabProps {
 }
 
 export function ReleaseHistoryTab({ client, status, initialGroup, currentSelections, onPublished }: ReleaseHistoryTabProps) {
+  const { copy, known } = useFormCopy()
   const groups = getReleaseGroups(status).filter(group => group.releaseGroup)
   const [selected, setGroup] = useState(initialGroup)
   const group = selected || groups[0]?.releaseGroup || ''
@@ -77,43 +79,43 @@ export function ReleaseHistoryTab({ client, status, initialGroup, currentSelecti
   return (
     <div className="stack gap-4" data-testid="release-history">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <label className="stack gap-1 text-sm">
-          <span className="font-medium text-slate-700">Release group</span>
-          <select className="input" value={group} disabled={intent.busy || intent.pending?.releaseGroup === group} onChange={event => setGroup(event.target.value)}>
+        <label className="stack min-w-0 max-w-full gap-1 text-sm">
+          <span className="font-medium text-slate-700">{copy("Release group")}</span>
+          <select className="input min-w-0 max-w-full" value={group} disabled={intent.busy || intent.pending?.releaseGroup === group} onChange={event => setGroup(event.target.value)}>
             {groups.map(g => g.releaseGroup).map(name => (
               <option key={name} value={name}>{name}</option>
             ))}
           </select>
         </label>
-        <button type="button" className="btn" onClick={() => setRefresh(n => n + 1)} disabled={loading || blocked || !liveGroup}>Refresh history</button>
+        <button type="button" className="btn" onClick={() => setRefresh(n => n + 1)} disabled={loading || blocked || !liveGroup}>{copy("Refresh history")}</button>
       </div>
       {!accessDenied && liveGroup ? <p className="muted text-xs" data-testid="release-current-plan">
-        Desired revision <code>{baseRevision || '(none)'}</code> · {liveGroup?.converged == null ? 'application unknown' : liveGroup?.converged ? 'converged' : 'not converged'}
-        {current ? ` · ${current.length} declaration(s) in the current selection` : ''}.
+        {copy("Desired revision")} <code>{baseRevision || copy("(none)")}</code> · {liveGroup?.converged == null ? copy("application unknown") : liveGroup?.converged ? copy("converged") : copy("not converged")}
+        {current ? copy(" · {0} declaration(s) in the current selection", current.length) : ''}.
       </p> : null}
-      {problem ? <p role="alert" className="error" data-testid={problem.startsWith('422') ? 'rollback-422' : undefined}>{problem}</p> : null}
-      {!problem && readOnly ? <p className="warn">{managed}</p> : null}
-      {intent.pending && intent.pending.releaseGroup !== group ? <p className="warn">Select the original group to check the pending result.</p> : null}
-      {!liveGroup ? <p>Choose an authorized release group.</p> : null}
+      {problem ? <p role="alert" className="error" data-testid={problem.startsWith('422') ? 'rollback-422' : undefined}>{known(problem)}</p> : null}
+      {!problem && readOnly ? <p className="warn">{known(managed)}</p> : null}
+      {intent.pending && intent.pending.releaseGroup !== group ? <p className="warn">{copy("Select the original group to check the pending result.")}</p> : null}
+      {!liveGroup ? <p>{copy("Choose an authorized release group.")}</p> : null}
       {!accessDenied && intent.pending && intent.pending.releaseGroup === group && liveGroup ? (
-        <div className="warn">{intent.message} <button className="btn" disabled={intent.busy} onClick={() => intent.lookup()}>Check original request</button></div>
+        <div className="warn">{known(intent.message)} <button className="btn" disabled={intent.busy} onClick={() => intent.lookup()}>{copy("Check original request")}</button></div>
       ) : null}
-      {published && !problem ? <p role="status" data-testid={`rollback-published-${expanded}`}><ReleaseLink {...published} /> Release {published.id} · revision {published.candidateRevision}. {intent.message}
-        <button className="btn" onClick={() => intent.lookup()}>Refresh release</button></p> : null}
+      {published && !problem ? <p role="status" data-testid={`rollback-published-${expanded}`}><ReleaseLink {...published} /> {copy("Release")} {published.id} {copy("· revision")} {published.candidateRevision}. {known(intent.message)}
+        <button className="btn" onClick={() => intent.lookup()}>{copy("Refresh release")}</button></p> : null}
       {accessDenied || error || !liveGroup ? null : loading ? (
-        <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> Loading…</p>
+        <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> {copy("Loading…")}</p>
       ) : (
-        <div className="overflow-x-auto">
-          <p className="muted text-xs">Showing up to 50 authorized releases.</p>
+        <div className="overflow-x-auto" role="region" tabIndex={0} aria-label={copy("History & Rollback")}>
+          <p className="muted text-xs">{copy("Showing up to 50 authorized releases.")}</p>
           <table className="w-full min-w-[880px] table-fixed text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 text-xs font-semibold tracking-wide text-slate-500 uppercase">
-                <th className="py-2 pr-3">Release ID</th>
-                <th className="py-2 pr-3">Committed</th>
-                <th className="w-28 py-2 pr-3">State</th>
-                <th className="py-2 pr-3">Revision</th>
-                <th className="py-2 pr-3">Digest</th>
-                <th className="w-48 py-2">Actions</th>
+                <th className="py-2 pr-3">{copy("Release ID")}</th>
+                <th className="py-2 pr-3">{copy("Committed")}</th>
+                <th className="w-28 py-2 pr-3">{copy("State")}</th>
+                <th className="py-2 pr-3">{copy("Revision")}</th>
+                <th className="py-2 pr-3">{copy("Digest")}</th>
+                <th className="w-48 py-2">{copy("Actions")}</th>
               </tr>
             </thead>
             <tbody>
@@ -141,7 +143,7 @@ export function ReleaseHistoryTab({ client, status, initialGroup, currentSelecti
               })}
             </tbody>
           </table>
-          {items.length === 0 ? <p className="muted mt-3 text-sm">No releases on this page.</p> : null}
+          {items.length === 0 ? <p className="muted mt-3 text-sm">{copy("No releases on this page.")}</p> : null}
         </div>
       )}
     </div>
@@ -168,6 +170,7 @@ function ReleaseRow({
   onPreview: () => void
   onPublish: () => void
 }) {
+  const { copy } = useFormCopy()
   const selections = item.selections ?? []
   return (
     <>
@@ -180,17 +183,17 @@ function ReleaseRow({
         <td className="py-2">
           <div className="flex flex-wrap gap-2">
             <button type="button" className="btn btn-secondary text-xs" data-testid={`expand-release-${item.id}`} disabled={blocked} onClick={onToggle}>
-              {expanded ? 'Hide details' : 'Details'}
+              {expanded ? copy("Hide details") : copy("Details")}
             </button>
             <button
               type="button"
               className="btn btn-ghost text-xs"
               data-testid={`rollback-${item.id}`}
               disabled={!selections.length || blocked || readOnly}
-              title={selections.length ? undefined : 'No selection projection in this release record'}
+              title={selections.length ? undefined : copy("No selection projection in this release record")}
               onClick={onPreview}
             >
-              <RotateCcw size={13} aria-hidden="true" /> Rollback to this release
+              <RotateCcw size={13} aria-hidden="true" /> {copy("Rollback to this release")}
             </button>
           </div>
         </td>
@@ -199,9 +202,9 @@ function ReleaseRow({
         <tr className="border-b border-slate-100 bg-slate-50">
           <td colSpan={6} className="p-3" data-testid={`release-details-${item.id}`}>
             <div className="stack gap-2 text-xs wrap-anywhere">
-              <p>Release ID <code>{item.id}</code></p>
+              <p>{copy("Release ID")} <code>{item.id}</code></p>
               <div data-testid={`release-selections-${item.id}`}>
-                <p className="font-semibold">Selections at this release ({item.selections ? selections.length : 'unknown'})</p>
+                <p className="font-semibold">{copy("Selections at this release (")}{item.selections ? selections.length : copy("unknown")})</p>
                 {selections.length ? (
                   <ul className="mt-1 flex flex-wrap gap-1 font-mono">
                     {selections.map((selection) => (
@@ -210,24 +213,23 @@ function ReleaseRow({
                       </li>
                     ))}
                   </ul>
-                ) : <p className="muted">No selection projection was returned for this record.</p>}
+                ) : <p className="muted">{copy("No selection projection was returned for this record.")}</p>}
               </div>
               <div data-testid={`release-compare-${item.id}`}>
-                <p className="font-semibold">Compare with current state / plan</p>
+                <p className="font-semibold">{copy("Compare with current state / plan")}</p>
                 <p className="muted break-all">
-                  Desired revision <code>{baseRevision || '(none)'}</code> · {converged == null ? 'application unknown' : converged ? 'converged' : 'not converged'} ·
-                  this release <code>{item.candidateRevision}</code> · digest <code>{item.planDigest}</code>
+                  {copy("Desired revision")} <code>{baseRevision || copy("(none)")}</code> · {converged == null ? copy("application unknown") : converged ? copy("converged") : copy("not converged")} {copy("· this release")} <code>{item.candidateRevision}</code> {copy("· digest")} <code>{item.planDigest}</code>
                 </p>
-                {current && item.selections ? <SelectionComparison history={selections} current={current} /> : <p className="muted">Current selection is not available in this view.</p>}
+                {current && item.selections ? <SelectionComparison history={selections} current={current} /> : <p className="muted">{copy("Current selection is not available in this view.")}</p>}
               </div>
               {approved ? (
                 <div className="rounded-lg border border-slate-200 bg-white p-3" data-testid={`rollback-preview-${item.id}`}>
-                  <p className="font-semibold">Preview approved for rollback selection</p>
+                  <p className="font-semibold">{copy("Preview approved for rollback selection")}</p>
                   <p className="muted">
-                    Publish creates a new revision. The historical record stays unchanged.
+                    {copy("Publish creates a new revision. The historical record stays unchanged.")}
                   </p>
                   <button type="button" className="btn btn-primary mt-2" data-testid={`publish-rollback-${item.id}`} disabled={blocked} onClick={onPublish}>
-                    <Send size={14} aria-hidden="true" /> Publish rollback (new revision)
+                    <Send size={14} aria-hidden="true" /> {copy("Publish rollback (new revision)")}
                   </button>
                 </div>
               ) : null}
@@ -240,6 +242,7 @@ function ReleaseRow({
 }
 
 function SelectionComparison({ history, current }: { history: ResourceSelection[]; current: ResourceSelection[] }) {
+  const { copy } = useFormCopy()
   const key = (selection: ResourceSelection) => `${selection.namespace}/${selection.kind}/${selection.name}`
   const currentByKey = new Map(current.map((selection) => [selectionKey(selection), selection]))
   const historyByKey = new Map(history.map((selection) => [selectionKey(selection), selection]))
@@ -251,9 +254,9 @@ function SelectionComparison({ history, current }: { history: ResourceSelection[
   })
   return (
     <div className="stack gap-1">
-      <p>Removed since this release: {onlyHistory.length ? onlyHistory.map(key).join(', ') : '—'}</p>
-      <p>Added since this release: {onlyCurrent.length ? onlyCurrent.map(key).join(', ') : '—'}</p>
-      <p>Revision changed: {changed.length ? changed.map((selection) => `${key(selection)} ${selection.revision} → ${currentByKey.get(selectionKey(selection))?.revision}`).join(', ') : '—'}</p>
+      <p>{copy("Removed since this release:")} {onlyHistory.length ? onlyHistory.map(key).join(', ') : '—'}</p>
+      <p>{copy("Added since this release:")} {onlyCurrent.length ? onlyCurrent.map(key).join(', ') : '—'}</p>
+      <p>{copy("Revision changed:")} {changed.length ? changed.map((selection) => `${key(selection)} ${selection.revision} → ${currentByKey.get(selectionKey(selection))?.revision}`).join(', ') : '—'}</p>
     </div>
   )
 }

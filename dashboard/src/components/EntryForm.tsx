@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 import { useState, type FormEvent } from 'react'
 import type { BuiltinPluginInfo, Entry, EntrySpec, PluginMount } from '../api/types'
 import type { WorkspaceView } from './SideNav'
@@ -54,6 +55,7 @@ type EntryWithAuthMode = Entry & { authMode?: 'public' | 'trusted' }
 export function EntryForm({
   entry, builtinPlugins, onSave, disabled, groups = [], routes, onAddRoute, onEditRoute, onOpenView,
 }: EntryFormProps) {
+  const { copy } = useFormCopy()
   const savedWithMode = entry as EntryWithAuthMode
   const [draft, setDraft] = useState<EntrySpec>({
     ...entry.spec,
@@ -130,7 +132,7 @@ export function EntryForm({
       return
     }
     if (entryAuthMode === 'public' && !auth.mount) {
-      setFormError('A public entry requires a primary authentication plugin.')
+      setFormError(copy("A public entry requires a primary authentication plugin."))
       return
     }
     const next: EntrySpec = {
@@ -167,7 +169,7 @@ export function EntryForm({
         setConflict(kept)
         setFormError(kept.message)
       } else {
-        setFormError(err instanceof Error ? err.message : 'save failed')
+        setFormError(err instanceof Error ? err.message : copy("save failed"))
       }
     } finally {
       setBusy(false)
@@ -182,13 +184,13 @@ export function EntryForm({
           <SourceBadge source={entry.meta.source} />
         </div>
         <p className="muted mt-1 text-xs">
-          Entry · {entry.meta.namespace} · <code data-testid="entry-revision">{revision}</code>
+          {copy("Entry ·")} {entry.meta.namespace} · <code data-testid="entry-revision">{revision}</code>
         </p>
       </div>
-      {duplicateObserver && <p role="alert">Read-only. Multiple observer mounts share the same plugin.</p>}
+      {duplicateObserver && <p role="alert">{copy("Read-only. Multiple observer mounts share the same plugin.")}</p>}
       {readOnlySource ? (
         <p className="warn" role="status" data-testid="crd-readonly-warning">
-          This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.
+          {copy("This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.")}
         </p>
       ) : null}
 
@@ -201,21 +203,21 @@ export function EntryForm({
 
       <div className="stack">
         <label>
-          Host
+          {copy("Host")}
           <input
             value={draft.host}
             disabled={locked}
             onChange={(ev) => update('host', ev.target.value)}
             data-testid="field-host"
-            placeholder="* or api.example.test"
+            placeholder={copy("* or api.example.test")}
           />
         </label>
         <p className="hint">
-          Exact host, <code>*.example.test</code>, or <code>*</code> for any Host header. A literal <code>127.0.0.1</code> will not match requests to the machine IP.
+          {copy("Exact host,")} <code>*.example.test</code>{copy(", or")} <code>*</code> {copy("for any Host header. A literal")} <code>127.0.0.1</code> {copy("will not match requests to the machine IP.")}
         </p>
       </div>
       <label>
-        Path prefix
+        {copy("Path prefix")}
         <input
           value={draft.pathPrefix}
           disabled={locked}
@@ -224,20 +226,20 @@ export function EntryForm({
         />
       </label>
       <label>
-        Match by
+        {copy("Match by")}
         <select
           value={draft.matchMode}
           disabled={locked}
           onChange={(ev) => update('matchMode', ev.target.value)}
           data-testid="field-matchMode"
         >
-          <option value="by_model">Model name in the request</option>
-          <option value="by_path">URL path</option>
-          <option value="passthrough">Path passthrough</option>
+          <option value="by_model">{copy("Model name in the request")}</option>
+          <option value="by_path">{copy("URL path")}</option>
+          <option value="passthrough">{copy("Path passthrough")}</option>
         </select>
       </label>
       <label>
-        Entry access mode
+        {copy("Entry access mode")}
         <select
           value={entryAuthMode}
           disabled={locked}
@@ -249,13 +251,13 @@ export function EntryForm({
           }}
           data-testid="field-entry-auth-mode"
         >
-          <option value="public">Public — primary authentication required</option>
-          <option value="trusted">Trusted ingress — anonymous callers allowed</option>
+          <option value="public">{copy("Public — primary authentication required")}</option>
+          <option value="trusted">{copy("Trusted ingress — anonymous callers allowed")}</option>
         </select>
-        <span className="muted text-xs">Trust is declared here, never inferred from the request Host.</span>
+        <span className="muted text-xs">{copy("Trust is declared here, never inferred from the request Host.")}</span>
       </label>
       <label>
-        Caller authentication
+        {copy("Caller authentication")}
         <select
           value={authMode}
           disabled={locked}
@@ -266,24 +268,23 @@ export function EntryForm({
           }}
           data-testid="field-caller-auth"
         >
-          <option value="anonymous" disabled={entryAuthMode === 'public'}>No authentication (trusted ingress only)</option>
-          <option value="plugin">Authentication plugin</option>
+          <option value="anonymous" disabled={entryAuthMode === 'public'}>{copy("No authentication (trusted ingress only)")}</option>
+          <option value="plugin">{copy("Authentication plugin")}</option>
         </select>
         {entryAuthMode === 'public' ? (
           <span className="muted text-xs" data-testid="public-anonymous-disabled">
-            A public entry requires primary authentication; anonymous callers are disabled.
+            {copy("A public entry requires primary authentication; anonymous callers are disabled.")}
           </span>
         ) : null}
       </label>
       {authMode === 'plugin' && (unavailableAuthPlugins as readonly string[]).includes(authPlugin) ? (
-        <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="status">
-          <code>{authPlugin}</code> is retained for migration but is not publishable on the formal request path.
-          Switch to <code>api-key@builtin</code> before the next preview/publish.
+        <p className="warn text-xs" role="status">
+          <code>{authPlugin}</code> {copy("is retained for migration but is not publishable on the formal request path. Switch to")} <code>api-key@builtin</code> {copy("before the next preview/publish.")}
         </p>
       ) : null}
       {authMode === 'plugin' ? (
         <label>
-          Authentication plugin
+          {copy("Authentication plugin")}
           <select
             value={authPlugin}
             disabled={locked}
@@ -297,7 +298,7 @@ export function EntryForm({
             {authOptions.map((plugin) => (
               <option key={plugin} value={plugin}>
                 {(unavailableAuthPlugins as readonly string[]).includes(plugin)
-                  ? `${plugin} (unsupported — migrate)`
+                  ? copy("{0} (unsupported — migrate)", plugin)
                   : plugin}
               </option>
             ))}
@@ -320,7 +321,7 @@ export function EntryForm({
       ) : null}
       {authMode === 'plugin' && schemaForPlugin(builtinPlugins, authPlugin) ? (
         <div className="rounded-lg border border-slate-200 p-3" data-testid="auth-schema-config">
-          <p className="muted mb-2 text-xs"><code>{authPlugin}</code> configuration</p>
+          <p className="muted mb-2 text-xs"><code>{authPlugin}</code> {copy("configuration")}</p>
           <SchemaConfigEditor
             schema={schemaForPlugin(builtinPlugins, authPlugin)}
             mount={draft.primaryAuth?.active === authPlugin ? draft.primaryAuth : { active: authPlugin }}
@@ -332,7 +333,7 @@ export function EntryForm({
 
       {groupOptions.length > 1 ? (
         <label>
-          Publish ring
+          {copy("Publish ring")}
           <select
             value={draft.releaseGroup}
             disabled={locked}
@@ -343,13 +344,13 @@ export function EntryForm({
               <option key={group} value={group}>{group}</option>
             ))}
           </select>
-          <span className="muted text-xs">Which data-plane ring gets this entry when you publish.</span>
+          <span className="muted text-xs">{copy("Which data-plane ring gets this entry when you publish.")}</span>
         </label>
       ) : (
         <>
           <input type="hidden" name="releaseGroup" value={draft.releaseGroup} data-testid="field-releaseGroup" readOnly />
           <p className="muted text-xs">
-            Publish ring <code>{draft.releaseGroup || 'default'}</code> · listener <code>{draft.listener || DEFAULT_LISTENER}</code> · protocol{' '}
+            {copy("Publish ring")} <code>{draft.releaseGroup || 'default'}</code> {copy("· listener")} <code>{draft.listener || DEFAULT_LISTENER}</code> {copy("· protocol")}{' '}
             <code>{draft.protocol.active || DEFAULT_PROTOCOL}</code>. Saving keeps these stored values. New entries use listener <code>{DEFAULT_LISTENER}</code>.
           </p>
         </>
@@ -357,16 +358,15 @@ export function EntryForm({
 
       {groupOptions.length > 1 ? (
         <p className="muted text-xs">
-          Listener <code>{draft.listener || DEFAULT_LISTENER}</code> and protocol <code>{draft.protocol.active || DEFAULT_PROTOCOL}</code> stay
-          as stored. The local data plane matches listener <code>{DEFAULT_LISTENER}</code>.
+          {copy("Listener")} <code>{draft.listener || DEFAULT_LISTENER}</code> {copy("and protocol")} <code>{draft.protocol.active || DEFAULT_PROTOCOL}</code> {copy("stay as stored. The local data plane matches listener")} <code>{DEFAULT_LISTENER}</code>.
         </p>
       ) : null}
 
       <fieldset className="choice-card" data-testid="field-observers">
-        <legend>Observers</legend>
+        <legend>{copy("Observers")}</legend>
         <p className="hint">
-          Async access logs / metrics selected from the live Admin catalog (publishable Observer / ConsumeEvents only).
-          <code>telemetry@builtin</code> is host-managed and never appears in a publish list.
+          {copy("Async access logs / metrics selected from the live Admin catalog (publishable Observer / ConsumeEvents only).")}
+          <code>telemetry@builtin</code> {copy("is host-managed and never appears in a publish list.")}
         </p>
         <div className="stack gap-2">
           {observerOptions.map((plugin) => {
@@ -398,7 +398,7 @@ export function EntryForm({
           if (!schema || !known || !dynamicObservers.includes(plugin)) return null
           return (
             <div key={`${plugin}-config`} className="mt-2 rounded-lg border border-slate-200 p-3" data-testid={`observer-config-${plugin}`}>
-              <p className="muted mb-2 text-xs"><code>{plugin}</code> configuration</p>
+              <p className="muted mb-2 text-xs"><code>{plugin}</code> {copy("configuration")}</p>
               <SchemaConfigEditor
                 schema={schema}
                 mount={observerMount(plugin)}
@@ -417,8 +417,7 @@ export function EntryForm({
       ))}
       {conflict ? (
         <p className="warn" role="alert" data-testid="conflict-banner">
-          Version conflict ({conflict.code}). Your input was kept; refresh intentionally if you want the
-          server copy. Server revision hint: {conflict.serverRevision ?? 'unknown'}.
+          {copy("Version conflict (")}{conflict.code}{copy("). Your input was kept; refresh intentionally if you want the server copy. Server revision hint:")} {conflict.serverRevision ?? copy("unknown")}.
         </p>
       ) : null}
       {formError && !conflict ? (
@@ -426,10 +425,10 @@ export function EntryForm({
           {formError}
         </p>
       ) : null}
-      {saved ? <p className="ok" role="status">Draft saved. Publish a release to apply the change.</p> : null}
+      {saved ? <p className="ok" role="status">{copy("Draft saved. Publish a release to apply the change.")}</p> : null}
       <div className="border-t border-slate-200 pt-3">
         <button type="submit" className="btn btn-primary" disabled={locked}>
-          {busy ? 'Saving…' : 'Save draft'}
+          {busy ? copy("Saving…") : copy("Save draft")}
         </button>
       </div>
     </form>
@@ -483,13 +482,14 @@ function EntryRoutesSection({
   onEditRoute?: (route: EntryRouteSummary) => void
   onOpenView?: (view: WorkspaceView) => void
 }) {
+  const { copy } = useFormCopy()
   if (!routes.length && !onAddRoute) return null
   return (
     <fieldset className="choice-card" data-testid="entry-routes">
-      <legend>Model routes under this entry</legend>
+      <legend>{copy("Model routes under this entry")}</legend>
       <p className="hint">
         <span className="badge badge-neutral" data-testid="entry-route-count">{routes.length}</span>{' '}
-        {routes.length === 1 ? 'route' : 'routes'} declared under this entry. Each route is a draft until published.
+        {routes.length === 1 ? copy('route') : copy('routes')} {copy("declared under this entry. Each route is a draft until published.")}
       </p>
       {routes.length ? (
         <ul className="stack gap-1">
@@ -498,7 +498,7 @@ function EntryRoutesSection({
               <code className="wrap-anywhere">{route.model ?? route.name}</code>
               {route.revision ? <span className="muted font-mono">{route.revision}</span> : null}
               {onEditRoute ? (
-                <button type="button" className="btn py-1" data-testid={`entry-route-edit-${route.name}`} onClick={() => onEditRoute(route)}>Edit route</button>
+                <button type="button" className="btn py-1" data-testid={`entry-route-edit-${route.name}`} onClick={() => onEditRoute(route)}>{copy("Edit route")}</button>
               ) : null}
             </li>
           ))}
@@ -506,10 +506,10 @@ function EntryRoutesSection({
       ) : null}
       <div className="flex flex-wrap gap-2">
         {onAddRoute ? (
-          <button type="button" className="btn" data-testid="entry-add-route" onClick={onAddRoute}>Add route</button>
+          <button type="button" className="btn" data-testid="entry-add-route" onClick={onAddRoute}>{copy("Add route")}</button>
         ) : null}
         {onOpenView ? (
-          <button type="button" className="btn btn-secondary" data-testid="entry-view-routes" onClick={() => onOpenView('route')}>View model routes</button>
+          <button type="button" className="btn btn-secondary" data-testid="entry-view-routes" onClick={() => onOpenView('route')}>{copy("View model routes")}</button>
         ) : null}
       </div>
     </fieldset>

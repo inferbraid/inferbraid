@@ -1,3 +1,5 @@
+import { useI18n } from '../../i18n'
+import { setupCopy } from '../../i18n/setup'
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronRight, Zap } from 'lucide-react'
 import { AdminAPIError, type AdminClient } from '../../api/client'
@@ -29,7 +31,6 @@ type WizardStep =
 type CredentialMode = 'skip' | 'existing' | 'new'
 
 const NEW_ENTRY = '__new_entry__'
-const DRAFTS_WRITTEN = '已写入草稿，请前往 Releases 预览并发布'
 
 export interface QuickSetupWizardProps {
   resources: ListedResource[]
@@ -61,6 +62,7 @@ export function QuickSetupWizard({
   resources, groups, builtinPlugins, client, onCreate, onUnpublished,
   onRefreshInventory, onClose, onGoPublish,
 }: QuickSetupWizardProps) {
+  const copy = setupCopy[useI18n().locale]
   const [step, setStep] = useState<WizardStep>('path')
   const [path, setPath] = useState<WizardPath | null>(null)
   const [presetId, setPresetId] = useState('')
@@ -93,7 +95,7 @@ export function QuickSetupWizard({
   const preset = providerPresetById(presetId)
   const releaseGroup = groups.find((group) => group === 'default') ?? groups[0] ?? 'default'
   const probeModels = probe.result?.ok ? (probe.result.models ?? []) : []
-  const survey = probe.result ? describeProbe(probe.result) : undefined
+  const survey = probe.result ? describeProbe(probe.result, copy) : undefined
   const probeCredentialRef = path === 'external'
     ? credentialMode === 'new' ? credentialName.trim() : credentialMode === 'existing' ? credentialRef : ''
     : ''
@@ -174,7 +176,7 @@ export function QuickSetupWizard({
         setModelMapping(Object.fromEntries(models.map((model) => [model, model])))
       }
     } catch (err) {
-      setProbe({ error: err instanceof Error ? err.message : 'Control-plane probe failed.' })
+      setProbe({ error: err instanceof Error ? err.message : copy.controlPlaneProbeFailed })
     }
   }
 
@@ -189,38 +191,39 @@ export function QuickSetupWizard({
 
   function validateSetup(): string | null {
     if (!isSegment(namespace) || !isSegment(poolName)) {
-      return 'Namespace and pool name must not contain spaces or slashes, or be "." or "..".'
+      return copy.namespaceAndPoolNameMustNot
     }
     if (path === 'external') {
       const invalid = validateEndpointAddress(baseUrl.trim(), 'external')[0]
-      if (invalid) return `${invalid.field}: ${invalid.message}`
-      if (credentialMode === 'existing' && !credentialRef) return 'Select a credential in the same namespace.'
+      if (invalid) return copy.endpointHint
+      if (credentialMode === 'existing' && !credentialRef) return copy.selectACredentialInTheSame
       if (credentialMode === 'new') {
-        if (!isSegment(credentialName.trim())) return 'Enter a credential name without spaces or slashes.'
-        if (!material) return 'Credential material is required for a new credential draft.'
+        if (!isSegment(credentialName.trim())) return copy.enterACredentialNameWithoutSpaces
+        if (!material) return copy.credentialMaterialIsRequiredForA
       }
       return null
     }
     if (!upstreamModel.trim()) return 'upstreamModel is required for self-hosted replicas.'
     const resolved = endpoints.map((item) => ({ ...item, address: item.address.trim() })).filter((item) => item.address)
-    if (!resolved.length) return 'Add at least one replica endpoint.'
+    if (!resolved.length) return copy.addAtLeastOneReplicaEndpoint
     const invalid = validateBackendPoolSpec({ kind: 'self_hosted', staticEndpoints: resolved, l2Pipeline: {} })[0]
-    return invalid ? `${invalid.field}: ${invalid.message}` : null
+    if (!invalid) return null
+    return `${invalid.field}: ${invalid.field.endsWith('.id') ? copy.idHint : copy.replicaHint}`
   }
 
   function confirmDrafts(): { drafts: NewResource[]; error?: string } {
     const entry = entryChoice === NEW_ENTRY ? entryName.trim() : entryChoice
-    if (!isSegment(entry)) return { drafts: [], error: 'Select an entry or enter a new entry name.' }
+    if (!isSegment(entry)) return { drafts: [], error: copy.selectAnEntryOrEnterA }
     const model = modelName.trim()
-    if (!isSegment(model)) return { drafts: [], error: 'Enter a public model name without spaces or slashes.' }
+    if (!isSegment(model)) return { drafts: [], error: copy.enterAPublicModelNameWithout }
     const synced = path === 'external'
       ? probeModels.filter((modelId) => selectedModels[modelId])
         .map((modelId) => ({ upstream: modelId, publicName: (modelMapping[modelId] ?? modelId).trim() || modelId }))
       : []
     if (synced.some((item) => !isSegment(item.publicName))) {
-      return { drafts: [], error: 'Public model names must not contain spaces or slashes.' }
+      return { drafts: [], error: copy.publicModelNamesMustNotContain }
     }
-    if (!preset) return { drafts: [], error: 'Choose a provider preset.' }
+    if (!preset) return { drafts: [], error: copy.chooseAProviderPreset }
     const mounts = buildRecommendedMounts(builtinPlugins, selectedPlugins)
     const credential = path === 'external' && credentialMode === 'new'
       ? { name: credentialName.trim(), material }
@@ -295,11 +298,11 @@ export function QuickSetupWizard({
     } catch (err) {
       if (labels.length) {
         setMaterial('')
-        setError(`Drafts written: ${labels.join(', ')}. Setup stopped. Review the drafts before retrying.`)
+        setError(`${copy.partial}: ${labels.join(', ')}. ${copy.stop}`)
       } else if (err instanceof AdminAPIError && err.status === 412) {
-        setError('A resource with that name already exists. Choose a different name.')
+        setError(copy.aResourceWithThatNameAlready)
       } else {
-        setError(err instanceof Error ? err.message : 'Could not write the drafts.')
+        setError(err instanceof Error ? err.message : copy.couldNotWriteTheDrafts)
       }
     } finally {
       setBusy(false)
@@ -348,30 +351,30 @@ export function QuickSetupWizard({
   let primaryLabel: string | undefined
   let footerNote: ReactNode
   let footerExtra: ReactNode
-  let title = 'Quick Setup Wizard'
-  let subtitle = '快速接入向导 · 从空配置到首次发布，只写草稿，不绕过 Preview → Publish。'
+  let title = copy.quickSetupWizard
+  let subtitle = copy.configureTheUpstreamAndRouteThen
 
   if (step === 'path') {
-    stepLabel = 'Step 1 · choose a path / 选择接入路线'
-    footerNote = 'Both paths write standard drafts in dependency order; publish happens only in Releases.'
+    stepLabel = copy.step1Of4ChooseA
+    footerNote = copy.bothPathsWriteStandardDraftsIn
     primaryLabel = undefined
     body = (
       <div className="stack gap-4" data-testid="wizard-path-list">
         <p className="hint">
-          Credential (optional) → BackendPool → Entry → ModelRoute → Publish. Sub-steps stay inside this dialog.
+          {copy.credentialOptionalBackendpoolEntryModelroutePublish}
         </p>
         <div className="grid gap-3 sm:grid-cols-2">
           <PathCard
             testId="wizard-path-external"
-            title="接入外部 API 厂商 / External API"
-            description="Base URL, optional same-namespace credential, control-plane probe and upstream model sync."
+            title={copy.externalApi}
+            description={copy.baseUrlOptionalSameNamespaceCredential}
             presets={providerPresets.filter((item) => item.group === 'external').map((item) => item.label)}
             onClick={() => choosePath('external')}
           />
           <PathCard
             testId="wizard-path-self_hosted"
-            title="接入本地自托管 / Self-hosted"
-            description="upstreamModel, replica endpoints, publishable L2 / Metrics recommendations."
+            title={copy.selfHosted}
+            description={copy.upstreammodelReplicaEndpointsPublishableL2Metrics}
             presets={providerPresets.filter((item) => item.group === 'self_hosted').map((item) => item.label)}
             onClick={() => choosePath('self_hosted')}
           />
@@ -379,14 +382,14 @@ export function QuickSetupWizard({
       </div>
     )
   } else if (step === 'external-setup') {
-    stepLabel = 'External API · Step 2 of 4 · upstream & credential'
-    primaryLabel = 'Continue'
-    footerNote = 'The credential value is write-only: kept in memory, never stored or echoed.'
+    stepLabel = copy.externalApiStep2Of4
+    primaryLabel = copy.continue
+    footerNote = copy.theCredentialValueIsWriteOnly
     body = (
       <fieldset className="stack gap-4" disabled={busy} data-testid="wizard-form">
         <div className="grid-2">
           <label>
-            Namespace
+            {copy.namespace}
             <select value={namespace} data-testid="wizard-namespace" onChange={(event) => {
               setNamespace(event.target.value)
               setCredentialRef('')
@@ -395,7 +398,7 @@ export function QuickSetupWizard({
             </select>
           </label>
           <label>
-            Provider preset
+            {copy.providerPreset}
             <select value={presetId} data-testid="wizard-preset" onChange={(event) => applyPreset(event.target.value)}>
               {providerPresets.filter((item) => item.group === 'external').map((item) => (
                 <option key={item.id} value={item.id}>{item.label}</option>
@@ -403,43 +406,43 @@ export function QuickSetupWizard({
             </select>
           </label>
           <label>
-            Pool name
+            {copy.poolName}
             <input value={poolName} data-testid="wizard-pool-name" onChange={(event) => setPoolName(event.target.value)} />
           </label>
           <label>
-            Upstream base URL
+            {copy.upstreamBaseUrl}
             <input type="url" value={baseUrl} data-testid="wizard-base-url" placeholder="https://api.example.test/v1" onChange={(event) => setBaseUrl(event.target.value)} />
           </label>
         </div>
         <p className="hint">{preset?.authHint}</p>
         <label>
-          Credential draft
+          {copy.credentialDraft}
           <select value={credentialMode} data-testid="wizard-credential-mode" onChange={(event) => setCredentialMode(event.target.value as CredentialMode)}>
-            <option value="skip">Skip credential (no upstream authentication)</option>
-            <option value="existing">Select an existing credential in this namespace</option>
-            <option value="new">Write a new credential draft</option>
+            <option value="skip">{copy.skipCredentialNoUpstreamAuthentication}</option>
+            <option value="existing">{copy.selectAnExistingCredentialInThis}</option>
+            <option value="new">{copy.writeANewCredentialDraft}</option>
           </select>
         </label>
         {credentialMode === 'existing' ? (
           <NameSelect
-            label="Credential name"
+            label={copy.credentialName}
             values={credentials}
             value={credentialRef}
             allowEmpty
-            emptyLabel={credentials.length ? 'Select a credential' : 'No credential in this namespace'}
+            emptyLabel={credentials.length ? copy.selectACredential : copy.noCredentialInThisNamespace}
             testId="wizard-credential-select"
-            hint="Same namespace only; stored material is never shown."
+            hint={copy.sameNamespaceOnlyStoredMaterialIs}
             onChange={setCredentialRef}
           />
         ) : null}
         {credentialMode === 'new' ? (
           <div className="grid-2">
             <label>
-              Credential name
+              {copy.credentialName}
               <input value={credentialName} data-testid="wizard-credential-name" onChange={(event) => setCredentialName(event.target.value)} />
             </label>
             <label>
-              Credential material (write-only)
+              {copy.credentialMaterialWriteOnly}
               <input
                 type="password"
                 value={material}
@@ -451,27 +454,26 @@ export function QuickSetupWizard({
             </label>
           </div>
         ) : null}
-        <p className="muted text-xs">External API pools skip L2. Probe and model sync are optional sub-steps.</p>
+        <p className="muted text-xs">{copy.externalApiPoolsSkipL2Probe}</p>
         {error ? <p className="error" role="alert" data-testid="wizard-error">{error}</p> : null}
       </fieldset>
     )
   } else if (step === 'external-probe') {
-    stepLabel = 'External API · Step 3 of 4 · control-plane probe (optional)'
-    primaryLabel = 'Continue'
-    footerNote = survey ? survey.summary : 'Probe is optional. Skipping it still writes standard drafts.'
+    stepLabel = copy.externalApiStep3Of4
+    primaryLabel = copy.continue
+    footerNote = survey ? survey.summary : copy.probeIsOptionalSkippingItStill
     footerExtra = (
       <button type="button" className="btn" data-testid="wizard-run-probe" disabled={busy || probe.loading} onClick={() => void runProbe()}>
-        <Zap size={14} aria-hidden="true" /> Probe upstream
+        <Zap size={14} aria-hidden="true" /> {copy.probeUpstream}
       </button>
     )
     body = (
       <fieldset className="stack gap-4" disabled={busy} data-testid="wizard-form">
         <p className="hint">
-          Calls <code>client.probeUpstream</code> through the control plane. A successful probe does not prove
-          data-plane reachability; failure may mean the control plane could not reach the target.
+          {copy.calls} <code>client.probeUpstream</code> {copy.throughTheControlPlaneASuccessful}
         </p>
         <p className="muted text-xs">{namespace}/{poolName} · {baseUrl} · probePath {preset?.probePath ?? '/v1/models'}</p>
-        {probe.loading ? <p className="muted" role="status">Probing…</p> : null}
+        {probe.loading ? <p className="muted" role="status">{copy.probing}</p> : null}
         {survey ? (
           <p className={survey.ok ? 'ok wrap-anywhere' : 'error wrap-anywhere'} role="status" data-testid="wizard-probe-result">
             {survey.summary}
@@ -479,39 +481,38 @@ export function QuickSetupWizard({
         ) : null}
         {survey?.controlPlaneUnreachable ? (
           <p className="error" data-testid="wizard-probe-cp-unreachable">
-            Control-plane network unreachable · 控制面网络不可达. This is a control-plane network failure,
-            not a channel/provider fault.
+            {copy.controlPlaneNetworkUnreachableCheckControl}
           </p>
         ) : null}
         {!survey?.ok && survey ? (
           <p className="warn" data-testid="wizard-probe-failed">
-            Upstream probe failed{probe.result?.errorCode ? ` · ${probe.result.errorCode}` : ''}. Drafts can still be written.
+            {copy.upstreamProbeFailed}{probe.result?.errorCode ? ` · ${probe.result.errorCode}` : ''}{copy.draftsCanStillBeWritten}
           </p>
         ) : null}
         {probe.error ? <p className="error" role="alert" data-testid="wizard-error">{probe.error}</p> : null}
         {probeModels.length ? (
           <p className="muted text-xs" data-testid="wizard-probe-models">
-            {probeModels.length} upstream model(s) available for sync: {probeModels.join(', ')}
+            {probeModels.length} {copy.upstreamModelSAvailableForSync} {probeModels.join(', ')}
           </p>
         ) : null}
         {error ? <p className="error" role="alert" data-testid="wizard-error">{error}</p> : null}
       </fieldset>
     )
   } else if (step === 'self-setup') {
-    stepLabel = 'Self-hosted · Step 2 of 4 · upstream model & replicas'
-    primaryLabel = 'Continue'
-    footerNote = 'Replica addresses are not public model names; those are declared in ModelRoute.'
+    stepLabel = copy.selfHostedStep2Of4
+    primaryLabel = copy.continue
+    footerNote = copy.replicaAddressesAreNotPublicModel
     body = (
       <fieldset className="stack gap-4" disabled={busy} data-testid="wizard-form">
         <div className="grid-2">
           <label>
-            Namespace
+            {copy.namespace}
             <select value={namespace} data-testid="wizard-namespace" onChange={(event) => setNamespace(event.target.value)}>
               {namespaces.map((item) => <option key={item} value={item}>{item}</option>)}
             </select>
           </label>
           <label>
-            Provider preset
+            {copy.providerPreset}
             <select value={presetId} data-testid="wizard-preset" onChange={(event) => applyPreset(event.target.value)}>
               {providerPresets.filter((item) => item.group === 'self_hosted').map((item) => (
                 <option key={item.id} value={item.id}>{item.label}</option>
@@ -519,7 +520,7 @@ export function QuickSetupWizard({
             </select>
           </label>
           <label>
-            Pool name
+            {copy.poolName}
             <input value={poolName} data-testid="wizard-pool-name" onChange={(event) => setPoolName(event.target.value)} />
           </label>
           <label>
@@ -528,12 +529,12 @@ export function QuickSetupWizard({
           </label>
         </div>
         <div className="stack gap-2">
-          <p className="text-sm font-medium">Replica endpoints</p>
+          <p className="text-sm font-medium">{copy.replicaEndpoints}</p>
           {endpoints.map((endpoint, index) => (
             <div key={index} className="stack gap-2 rounded-lg border border-slate-200 p-3" data-testid={`wizard-endpoint-${index}`}>
               <div className="grid-2">
                 <label>
-                  Endpoint ID
+                  {copy.endpointId}
                   <input value={endpoint.id} data-testid={`wizard-endpoint-id-${index}`} onChange={(event) => updateEndpoint(index, { id: event.target.value })} />
                 </label>
                 <label className="choice self-end">
@@ -543,16 +544,16 @@ export function QuickSetupWizard({
                     data-testid={`wizard-endpoint-selectable-${index}`}
                     onChange={(event) => updateEndpoint(index, { selectable: event.target.checked })}
                   />
-                  <span>selectable</span>
+                  <span>{copy.selectable}</span>
                 </label>
               </div>
               <div className="flex items-end gap-2">
                 <label className="min-w-0 flex-1">
-                  Address
+                  {copy.address}
                   <input value={endpoint.address} data-testid={`wizard-endpoint-address-${index}`} placeholder="http://127.0.0.1:8000" onChange={(event) => updateEndpoint(index, { address: event.target.value })} />
                 </label>
                 {endpoints.length > 1 ? (
-                  <button type="button" className="btn" onClick={() => setEndpoints((prev) => prev.filter((_, at) => at !== index))}>Remove</button>
+                  <button type="button" className="btn" onClick={() => setEndpoints((prev) => prev.filter((_, at) => at !== index))}>{copy.remove}</button>
                 ) : null}
               </div>
             </div>
@@ -563,21 +564,21 @@ export function QuickSetupWizard({
             data-testid="wizard-add-endpoint"
             onClick={() => setEndpoints((prev) => [...prev, { id: newEndpointID(prev), generation: '1', address: '', selectable: true }])}
           >
-            Add endpoint
+            {copy.addEndpoint}
           </button>
         </div>
         {error ? <p className="error" role="alert" data-testid="wizard-error">{error}</p> : null}
       </fieldset>
     )
   } else if (step === 'self-plugins') {
-    stepLabel = 'Self-hosted · Step 3 of 4 · publishable L2 / Metrics'
-    primaryLabel = 'Continue'
-    footerNote = 'Only publishable === true plugins with matching category and stages can be mounted.'
+    stepLabel = copy.selfHostedStep3Of4
+    primaryLabel = copy.continue
+    footerNote = copy.onlyPublishableTruePluginsWithMatching
     body = (
       <fieldset className="stack gap-4" disabled={busy} data-testid="wizard-form">
         <fieldset className="choice-card" data-testid="wizard-metrics-collectors">
-          <legend>Metrics collectors (CollectSignals)</legend>
-          {metricsOptions(builtinPlugins).length ? null : <p className="hint">No publishable metrics collector in the current Admin catalog.</p>}
+          <legend>{copy.metricsCollectorsCollectsignals}</legend>
+          {metricsOptions(builtinPlugins).length ? null : <p className="hint">{copy.noPublishableMetricsCollectorInThe}</p>}
           {metricsOptions(builtinPlugins).map((plugin) => (
             <label key={pluginKey(plugin)} className="choice">
               <input
@@ -586,14 +587,14 @@ export function QuickSetupWizard({
                 data-testid={`wizard-metrics-${mountActive(plugin)}`}
                 onChange={(event) => toggleSelectedPlugin('metrics', mountActive(plugin), '', event.target.checked)}
               />
-              <span><code>{mountActive(plugin)}</code> <span className="muted">· Publishable</span></span>
+              <span><code>{mountActive(plugin)}</code> <span className="muted">{copy.publishable}</span></span>
             </label>
           ))}
         </fieldset>
         {L2_STAGES.map((stage) => (
           <fieldset key={stage} className="choice-card" data-testid={`wizard-l2-${stage}`}>
             <legend>L2 {stage} ({stageOptionsLabel(stage)})</legend>
-            {l2Options(builtinPlugins, stage).length ? null : <p className="hint">No publishable {stage} plugin in the current Admin catalog.</p>}
+            {l2Options(builtinPlugins, stage).length ? null : <p className="hint">{copy.noPublishable} {stage} {copy.pluginInTheCurrentAdminCatalog}</p>}
             {l2Options(builtinPlugins, stage).map((plugin) => (
               <label key={pluginKey(plugin)} className="choice">
                 <input
@@ -602,51 +603,51 @@ export function QuickSetupWizard({
                   data-testid={`wizard-l2-${stage}-${mountActive(plugin)}`}
                   onChange={(event) => toggleSelectedPlugin('l2', mountActive(plugin), stage, event.target.checked)}
                 />
-                <span><code>{mountActive(plugin)}</code> <span className="muted">· Publishable · {plugin.stages?.join(', ')}</span></span>
+                <span><code>{mountActive(plugin)}</code> <span className="muted">{copy.publishableStage} {plugin.stages?.join(', ')}</span></span>
               </label>
             ))}
           </fieldset>
         ))}
         <p className="hint" data-testid="wizard-registered-only">
-          Registered-only plugins stay read-only and cannot be mounted
+          {copy.registeredOnlyPluginsStayReadOnly}
           {recommendations.registeredOnly.length ? `: ${recommendations.registeredOnly.join(', ')}` : '.'}
         </p>
         {error ? <p className="error" role="alert" data-testid="wizard-error">{error}</p> : null}
       </fieldset>
     )
   } else if (step === 'external-confirm' || step === 'self-confirm') {
-    stepLabel = `${path === 'external' ? 'External API' : 'Self-hosted'} · Step 4 of 4 · entry & public model`
-    primaryLabel = 'Write drafts'
-    footerNote = 'Credential (optional) → BackendPool → Entry → ModelRoute. Drafts are not live until published.'
+    stepLabel = `${path === 'external' ? copy.external : copy.local} · ${copy.confirmStep}`
+    primaryLabel = copy.writeDrafts
+    footerNote = copy.credentialOptionalBackendpoolEntryModelrouteDrafts
     body = (
       <fieldset className="stack gap-4" disabled={busy} data-testid="wizard-form">
         <div className="grid-2">
           <label>
-            Owning Entry
+            {copy.owningEntry}
             <select value={entryChoice} data-testid="wizard-entry-select" onChange={(event) => setEntryChoice(event.target.value)}>
-              {entries.map((item) => <option key={item} value={item}>{item} (existing)</option>)}
-              <option value={NEW_ENTRY}>Create a new entry draft</option>
+              {entries.map((item) => <option key={item} value={item}>{item} {copy.existing}</option>)}
+              <option value={NEW_ENTRY}>{copy.createANewEntryDraft}</option>
             </select>
           </label>
           {entryChoice === NEW_ENTRY ? (
             <label>
-              New entry name
+              {copy.newEntryName}
               <input value={entryName} data-testid="wizard-entry-name" onChange={(event) => setEntryName(event.target.value)} />
             </label>
           ) : null}
           <label>
-            Public model name
+            {copy.publicModelName}
             <input value={modelName} data-testid="wizard-model-name" onChange={(event) => setModelName(event.target.value)} />
           </label>
         </div>
         {path === 'external' ? (
           <div className="stack gap-2">
-            <p className="text-sm font-medium">Sync models from the probe (optional)</p>
+            <p className="text-sm font-medium">{copy.syncModelsFromTheProbeOptional}</p>
             {probeModels.length ? (
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="data-table" data-testid="wizard-model-mapping">
                   <thead>
-                    <tr><th scope="col">Select</th><th scope="col">Upstream model</th><th scope="col">Public model name</th></tr>
+                    <tr><th scope="col">{copy.select}</th><th scope="col">{copy.upstreamModel}</th><th scope="col">{copy.publicModelName}</th></tr>
                   </thead>
                   <tbody>
                     {probeModels.map((model, index) => (
@@ -655,7 +656,7 @@ export function QuickSetupWizard({
                           <input
                             type="checkbox"
                             checked={Boolean(selectedModels[model])}
-                            aria-label={`Select ${model}`}
+                            aria-label={`${copy.select} ${model}`}
                             data-testid={`wizard-sync-model-${index}`}
                             onChange={(event) => setSelectedModels((prev) => ({ ...prev, [model]: event.target.checked }))}
                           />
@@ -664,7 +665,7 @@ export function QuickSetupWizard({
                         <td>
                           <input
                             value={modelMapping[model] ?? model}
-                            aria-label={`Public name for ${model}`}
+                            aria-label={`${copy.publicNameFor} ${model}`}
                             data-testid={`wizard-sync-name-${index}`}
                             onChange={(event) => setModelMapping((prev) => ({ ...prev, [model]: event.target.value }))}
                           />
@@ -675,20 +676,20 @@ export function QuickSetupWizard({
                 </table>
               </div>
             ) : (
-              <p className="hint" data-testid="wizard-no-models">No measured upstream models to sync. Only the public model route is written.</p>
+              <p className="hint" data-testid="wizard-no-models">{copy.noMeasuredUpstreamModelsToSync}</p>
             )}
           </div>
         ) : (
-          <p className="hint" data-testid="wizard-self-no-sync">Self-hosted pools do not support Sync Models; replicas are not public model names.</p>
+          <p className="hint" data-testid="wizard-self-no-sync">{copy.selfHostedPoolsDoNotSupport}</p>
         )}
         {error ? <p className="error" role="alert" data-testid="wizard-error">{error}</p> : null}
       </fieldset>
     )
   } else {
-    stepLabel = 'Drafts written · Preview → Publish in Releases'
-    title = 'Quick Setup Wizard · drafts written'
-    subtitle = `${namespace}/${poolName} · ${written.length} standard draft declaration(s).`
-    footerNote = 'Preview locks the selection before Publish; nothing here bypasses the release pipeline.'
+    stepLabel = copy.draftsWrittenPreviewPublishInReleases
+    title = copy.quickSetupWizardDraftsWritten
+    subtitle = `${namespace}/${poolName} · ${written.length} ${copy.draftCount}`
+    footerNote = copy.previewLocksTheSelectionBeforePublish
     footerExtra = (
       <button
         type="button"
@@ -696,16 +697,16 @@ export function QuickSetupWizard({
         data-testid="wizard-go-publish"
         onClick={() => { onClose(); onGoPublish() }}
       >
-        Go to Releases · Go to Publish <ChevronRight size={15} aria-hidden="true" />
+        {copy.goToReleasesGoToPublish} <ChevronRight size={15} aria-hidden="true" />
       </button>
     )
     body = (
       <div className="stack gap-4" data-testid="wizard-done">
         <p className="ok" role="status" data-testid="wizard-drafts-written">
-          {DRAFTS_WRITTEN}。Drafts written. Go to Releases to preview and publish; nothing is live yet.
+          {copy.done}
         </p>
         <ul className="muted text-sm" data-testid="wizard-written-drafts">
-          {written.map((label, index) => <li key={`${label}-${index}`}>{index + 1}. {label} (draft)</li>)}
+          {written.map((label, index) => <li key={`${label}-${index}`}>{index + 1}. {label} {copy.draft}</li>)}
         </ul>
       </div>
     )
@@ -721,7 +722,7 @@ export function QuickSetupWizard({
           disabled={busy || probe.loading}
           onClick={() => { setError(null); setStep('path') }}
         >
-          ← 重选路线 · Reselect path
+          {copy.reselectPath}
         </button>
         {footerExtra}
       </>
@@ -739,11 +740,11 @@ export function QuickSetupWizard({
       testId="quick-setup-wizard"
       step={stepLabel}
       onBack={step !== 'path' && step !== 'done' ? back : undefined}
-      backLabel={firstSubStep ? '← 重选路线 · Reselect path' : '← 上一步 · Back'}
+      backLabel={firstSubStep ? copy.reselectPath : copy.back}
       onSubmit={primaryLabel ? submit : undefined}
       primaryLabel={primaryLabel}
       primaryDisabled={busy || probe.loading}
-      secondaryLabel="Cancel"
+      secondaryLabel={copy.cancel}
       footerNote={footerNote}
       footerExtra={footerExtra}
       onClose={onClose}
@@ -760,11 +761,12 @@ function PathCard({ testId, title, description, presets, onClick }: {
   presets: string[]
   onClick: () => void
 }) {
+  const copy = setupCopy[useI18n().locale]
   return (
-    <button type="button" className="choice-card stack gap-2 text-left" data-testid={testId} onClick={onClick}>
-      <span className="font-semibold text-slate-950">{title}</span>
+    <button type="button" className="choice-card stack min-w-0 gap-2 wrap-anywhere text-left" data-testid={testId} onClick={onClick}>
+      <span className="font-semibold text-slate-950 [[data-theme=dark]_&]:text-slate-100">{title}</span>
       <span className="muted text-xs">{description}</span>
-      <span className="muted text-[11px]">Presets: {presets.join(' · ')}</span>
+      <span className="muted text-[11px]">{copy.presets} {presets.join(' · ')}</span>
     </button>
   )
 }

@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 import { useState, type FormEvent } from 'react'
 import type { Credential, CredentialWrite } from '../api/types'
 import { isRedactedMetadataValue, redactSecretEcho } from '../lib/secrets'
@@ -11,6 +12,7 @@ export interface CredentialFormProps {
 }
 
 export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormProps) {
+  const { copy } = useFormCopy()
   const [material, setMaterial] = useState('')
   const [errors, setErrors] = useState<FieldError[]>([])
   const [submitted, setSubmitted] = useState(false)
@@ -34,7 +36,7 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
       setMaterial(redactSecretEcho(material))
       setSubmitted(true)
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'save failed')
+      setFormError(err instanceof Error ? err.message : copy("save failed"))
       // Keep material on failure so the operator can retry without retyping.
     } finally {
       setBusy(false)
@@ -43,18 +45,18 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
 
   return (
     <form className="stack" onSubmit={handleSubmit} aria-busy={busy} data-testid="credential-form">
-      <h3 className="wrap-anywhere">{existing?.meta.name ?? 'New credential'}</h3>
+      <h3 className="wrap-anywhere">{existing?.meta.name ?? copy("New credential")}</h3>
       {readOnlySource ? (
         <p className="warn" role="status" data-testid="crd-readonly-warning">
-          This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.
+          {copy("This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.")}
         </p>
       ) : null}
       {existing ? (
         <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
           <p className="muted">
-            Credential · {existing.meta.namespace} · <code>{existing.meta.revision}</code>
+            {copy("Credential ·")} {existing.meta.namespace} · <code>{existing.meta.revision}</code>
           </p>
-          <p className="font-medium">Version metadata</p>
+          <p className="font-medium">{copy("Version metadata")}</p>
           <ul className="space-y-1">
             {existing.versions.map((v) => (
               <li className="muted wrap-anywhere" key={v.version}>
@@ -76,7 +78,7 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
         </div>
       ) : null}
       <label>
-        New credential material
+        {copy("New credential material")}
         <input
           type="password"
           name="material"
@@ -91,7 +93,7 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
           data-testid="credential-material"
         />
       </label>
-      <p className="muted text-xs" id="credential-hint">Write-only. Material is not stored in the browser.</p>
+      <p className="muted text-xs" id="credential-hint">{copy("Write-only. Material is not stored in the browser.")}</p>
       {errors.map((err) => (
         <p key={err.field} className="error" role="alert">
           {err.field}: {err.message}
@@ -104,12 +106,12 @@ export function CredentialForm({ existing, onSubmit, disabled }: CredentialFormP
       ) : null}
       {submitted ? (
         <p className="ok" role="status" data-testid="credential-cleared">
-          Credential written and material cleared from the form. Enter new material above to rotate again.
+          {copy("Credential written and material cleared from the form. Enter new material above to rotate again.")}
         </p>
       ) : null}
       <div className="border-t border-slate-200 pt-3">
         <button type="submit" className="btn btn-primary" disabled={locked}>
-          {busy ? 'Writing…' : 'Write credential version'}
+          {busy ? copy("Writing…") : copy("Write credential version")}
         </button>
       </div>
     </form>

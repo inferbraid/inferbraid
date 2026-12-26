@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import {
   ChevronRight, LoaderCircle, Plus, RefreshCw, Route, Search,
@@ -81,6 +82,7 @@ export function ResourceWorkspace({
   onCloseInspector, onDeleteRequest, onDeleteRequestWithReferences, onOpenView, loading, error, client,
   onProbeUpstream, onSyncModels, pools, routes, children,
 }: ResourceWorkspaceProps) {
+  const { copy } = useFormCopy()
   const [queryState, setQueryState] = useState<{ view: ResourceWorkspaceProps['view']; text: string }>({
     view, text: '',
   })
@@ -103,8 +105,8 @@ export function ResourceWorkspace({
   const probeUpstream = useCallback((namespace: string, request: ProbeUpstreamRequest) => {
     if (onProbeUpstream) return onProbeUpstream(namespace, request)
     if (client) return client.probeUpstream(namespace, request)
-    return Promise.reject(new Error('Probe is not available without an Admin client.'))
-  }, [onProbeUpstream, client])
+    return Promise.reject(new Error(copy("Probe is not available without an Admin client.")))
+  }, [onProbeUpstream, client, copy])
   const probeAvailable = Boolean(onProbeUpstream || client)
 
   const openCreate = useCallback((kind: NewResourceKind, entryId?: string) => {
@@ -130,9 +132,9 @@ export function ResourceWorkspace({
       .then((result) => setProbes((prev) => ({ ...prev, [key]: { loading: false, result } })))
       .catch((err) => setProbes((prev) => ({
         ...prev,
-        [key]: { loading: false, error: err instanceof Error ? err.message : 'Probe failed' },
+        [key]: { loading: false, error: err instanceof Error ? err.message : copy("Probe failed") },
       })))
-  }, [probeUpstream])
+  }, [probeUpstream, copy])
 
   const rowExtras = useMemo<((resource: ListedResource) => ReactNode) | undefined>(() => {
     if (catalogLocked) return undefined
@@ -175,7 +177,7 @@ export function ResourceWorkspace({
               data-testid={`entry-routes-badge-${resource.meta.name}`}
               onClick={() => openViewWithRouteFilter(resource.meta.name)}
             >
-              {total} {total === 1 ? 'route' : 'routes'}
+              {total} {total === 1 ? copy('route') : copy('routes')}
             </button>
             <button
               type="button"
@@ -183,14 +185,14 @@ export function ResourceWorkspace({
               data-testid={`entry-add-route-${resource.meta.name}`}
               onClick={() => openCreate('route', resource.meta.name)}
             >
-              Add route
+              {copy("Add route")}
             </button>
           </div>
         )
       }
     }
     return undefined
-  }, [catalogLocked, canSync, view, probeAvailable, pools, routes, resources, probes, onSelect, openCreate, openViewWithRouteFilter, probePool])
+  }, [catalogLocked, canSync, view, probeAvailable, pools, routes, resources, probes, onSelect, openCreate, openViewWithRouteFilter, probePool, copy])
 
   return (
     <>
@@ -200,7 +202,6 @@ export function ResourceWorkspace({
         canDelete={canDelete}
         catalogLocked={catalogLocked}
         resources={resources}
-        builtinPlugins={builtinPlugins}
         routes={routes}
         query={query}
         onQuery={setQuery}
@@ -283,7 +284,7 @@ export function ResourceWorkspace({
 }
 
 function KindPage({
-  kind, resources, canWrite, canDelete, catalogLocked, builtinPlugins, routes, query, onQuery, selectedKey, selectedResource, refreshing, onRefresh, onCreate,
+  kind, resources, canWrite, canDelete, catalogLocked, routes, query, onQuery, selectedKey, selectedResource, refreshing, onRefresh, onCreate,
   onOpenPreset, onSelect, onCloseInspector, onDeleteRequest, onOpenView, loading, error, children, rowExtras,
   routeFilter, onRouteFilter,
 }: {
@@ -292,7 +293,6 @@ function KindPage({
   canWrite?: boolean
   canDelete?: boolean
   catalogLocked?: boolean
-  builtinPlugins: BuiltinPluginInfo[]
   routes?: ModelRoute[]
   query: string
   onQuery: (query: string) => void
@@ -313,6 +313,7 @@ function KindPage({
   routeFilter: string
   onRouteFilter: (value: string) => void
 }) {
+  const { copy, known, zh } = useFormCopy()
   const search = query.trim().toLowerCase()
   const byKind = resources.filter((resource) => resource.kind === kind)
   const visible = byKind.filter((resource) => {
@@ -327,7 +328,7 @@ function KindPage({
   })
   const guide = guides[kind]
   const canCreate = canWrite && kind !== 'plugin' && (!catalogLocked || kind === 'credential')
-  const label = resourceKindLabels[kind].toLowerCase()
+  const label = known(resourceKindLabels[kind])!.toLowerCase()
   const entryNames = Array.from(new Set(kind === 'route'
     ? resources.filter((item) => item.kind === 'entry').map((item) => item.meta.name)
     : [])).sort()
@@ -335,48 +336,45 @@ function KindPage({
   return (
     <div className="stack gap-5">
       <section className="panel panel-body" data-testid={`guide-${kind}`}>
-        <p>{guide.body}</p>
+        <p>{known(guide.body)}</p>
         {guide.next ? (
           <button type="button" className="btn" onClick={() => onOpenView(guide.next!.view)}>
-            {guide.next.label} <ChevronRight size={15} aria-hidden="true" />
+            {known(guide.next.label)} <ChevronRight size={15} aria-hidden="true" />
           </button>
         ) : null}
       </section>
       {kind === 'pool' && canCreate ? (
         <section className="panel panel-body" data-testid="provider-presets">
-          <h2 className="text-base font-semibold">Provider presets</h2>
-          <p className="muted text-xs">Front-end templates only. Each opens a prefilled new-pool EditorDialog and saves a standard BackendPoolSpec draft.</p>
+          <h2 className="text-base font-semibold">{copy("Provider presets")}</h2>
+          <p className="muted text-xs">{copy("Front-end templates only. Each opens a prefilled new-pool EditorDialog and saves a standard BackendPoolSpec draft.")}</p>
           <div className="flex flex-wrap gap-2">
             {providerPresets.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 className="btn"
-                title={item.description}
+                title={known(item.description)}
                 data-testid={`provider-preset-${item.id}`}
                 onClick={() => onOpenPreset(item)}
               >
-                {item.label}
+                {known(item.label)}
               </button>
             ))}
           </div>
         </section>
       ) : null}
-      {kind === 'plugin' && !catalogLocked ? (
-        <BuiltinPluginsSection plugins={builtinPlugins} refreshing={refreshing} onRefresh={onRefresh} />
-      ) : null}
       <section className="panel min-w-0 overflow-hidden" aria-labelledby="inventory-title" aria-busy={refreshing}>
         <div className="p-4 sm:p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 id="inventory-title">{kind === 'plugin' ? 'Registered external plugin versions' : resourceKindLabels[kind]}</h2>
+            <h2 id="inventory-title">{kind === 'plugin' ? copy("Registered external plugin versions") : known(resourceKindLabels[kind])}</h2>
             <div className="flex flex-wrap gap-2">
               <button type="button" className="btn" disabled={refreshing} onClick={onRefresh}>
                 <RefreshCw size={15} className={refreshing ? 'motion-safe:animate-spin' : undefined} aria-hidden="true" />
-                {refreshing ? 'Refreshing…' : 'Refresh'}
+                {refreshing ? copy("Refreshing…") : copy("Refresh")}
               </button>
               {canCreate ? (
                 <button type="button" className="btn btn-primary" onClick={onCreate} data-testid="new-resource">
-                  <Plus size={16} aria-hidden="true" /> New {label}
+                  <Plus size={16} aria-hidden="true" /> {copy("New")} {label}
                 </button>
               ) : null}
             </div>
@@ -386,8 +384,8 @@ function KindPage({
               <Search size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-500" aria-hidden="true" />
               <input
                 type="search"
-                aria-label={`Search ${label}s`}
-                placeholder="Search namespace or name"
+                aria-label={copy("Search {0}s", label)}
+                placeholder={copy("Search namespace or name")}
                 className="pl-9"
                 value={query}
                 onChange={(event) => onQuery(event.target.value)}
@@ -395,19 +393,19 @@ function KindPage({
             </div>
             {kind === 'route' ? (
               <select
-                aria-label="Filter routes by entry"
+                aria-label={copy("Filter routes by entry")}
                 className="w-auto min-w-[160px]"
                 data-testid="route-entry-filter"
                 value={routeFilter}
                 onChange={(event) => onRouteFilter(event.target.value)}
               >
-                <option value="">All entries</option>
+                <option value="">{copy("All entries")}</option>
                 {entryNames.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
               </select>
             ) : null}
           </div>
           <p className="muted mt-2 text-xs tabular-nums" aria-live="polite">
-            {visible.length} of {byKind.length} {label}{byKind.length === 1 ? '' : 's'} shown{routeFilter && kind === 'route' ? ` · entry ${routeFilter}` : ''}
+            {visible.length} {copy("of")} {byKind.length} {label}{zh || byKind.length === 1 ? '' : 's'} {copy("shown")}{routeFilter && kind === 'route' ? copy(" · entry {0}", routeFilter) : ''}
           </p>
         </div>
         {visible.length ? (
@@ -422,21 +420,21 @@ function KindPage({
         ) : (
           <div className="empty-state border-t border-slate-200">
             <Route size={22} className="text-slate-500" aria-hidden="true" />
-            <p className="font-semibold">{byKind.length ? 'No matching resources' : `No ${label}s yet`}</p>
+            <p className="font-semibold">{byKind.length ? copy("No matching resources") : copy("No {0}s yet", label)}</p>
             <p className="muted max-w-sm text-sm">
               {byKind.length
-                ? 'Try another name.'
+                ? copy("Try another name.")
                 : kind === 'route'
-                  ? 'A model route is the routing policy. Create an entry and a pool first, or use Add routing policy on Overview.'
+                  ? copy("A model route is the routing policy. Create an entry and a pool first, or use Add routing policy on Overview.")
                   : canCreate
-                    ? `Create a ${label}, then publish before it affects callers.`
-                    : 'Plugin versions appear when registered with Admin.'}
+                    ? copy("Create a {0}, then publish before it affects callers.", label)
+                    : copy("Plugin versions appear when registered with Admin.")}
             </p>
             {query ? (
-              <button type="button" className="btn mt-2" onClick={() => onQuery('')}>Clear search</button>
+              <button type="button" className="btn mt-2" onClick={() => onQuery('')}>{copy("Clear search")}</button>
             ) : canCreate ? (
               <button type="button" className="btn btn-primary mt-2" onClick={onCreate}>
-                <Plus size={16} aria-hidden="true" /> New {label}
+                <Plus size={16} aria-hidden="true" /> {copy("New")} {label}
               </button>
             ) : null}
           </div>
@@ -469,16 +467,17 @@ function EditResourceDialog({
   onClose: () => void
   children?: ReactNode
 }) {
+  const { copy, known } = useFormCopy()
   const subtitle = resource
-    ? `${resource.meta.namespace}/${resource.displayName ?? resource.meta.name} · Changes stay drafts until you publish.`
-    : 'Changes stay drafts until you publish.'
+    ? copy("{0}/{1} · Changes stay drafts until you publish.", resource.meta.namespace, resource.displayName ?? resource.meta.name)
+    : copy("Changes stay drafts until you publish.")
 
   return (
     <EditorDialog
       open
       wide
       busy={loading}
-      title={`Edit ${resourceKindLabels[kind].toLowerCase()}`}
+      title={copy("Edit {0}", known(resourceKindLabels[kind])!.toLowerCase())}
       subtitle={subtitle}
       titleId="inspector-title"
       testId="edit-resource-dialog"
@@ -487,7 +486,7 @@ function EditResourceDialog({
       {loading ? (
         <div className="empty-state" role="status">
           <LoaderCircle size={21} className="text-accent motion-safe:animate-spin" aria-hidden="true" />
-          <p className="muted">Loading resource…</p>
+          <p className="muted">{copy("Loading resource…")}</p>
         </div>
       ) : error ? (
         <p className="error" role="alert">{error}</p>
@@ -495,140 +494,5 @@ function EditResourceDialog({
         <div className="min-w-0" key={selectedKey}>{children}</div>
       )}
     </EditorDialog>
-  )
-}
-
-function BuiltinPluginsSection({
-  plugins,
-  refreshing,
-  onRefresh,
-}: {
-  plugins: BuiltinPluginInfo[]
-  refreshing: boolean
-  onRefresh: () => void
-}) {
-  const [filter, setFilter] = useState<'all' | 'publishable' | 'registered'>('all')
-  const [category, setCategory] = useState<string>('all')
-  const [search, setSearch] = useState('')
-
-  const categories = [...new Set(plugins.map((p) => p.category))].sort()
-  const publishableCount = plugins.filter((p) => p.publishable).length
-  const registeredCount = plugins.length - publishableCount
-
-  const visible = plugins.filter((p) => {
-    if (filter === 'publishable' && !p.publishable) return false
-    if (filter === 'registered' && p.publishable) return false
-    if (category !== 'all' && p.category !== category) return false
-    const q = search.trim().toLowerCase()
-    if (!q) return true
-    return `${p.key} ${p.name} ${p.category} ${p.stages?.join(' ') ?? ''} ${p.note ?? ''}`.toLowerCase().includes(q)
-  })
-
-  return (
-    <section className="panel min-w-0 overflow-hidden" aria-labelledby="builtin-plugins-title" data-testid="builtin-plugins-section">
-      <div className="p-4 sm:p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="builtin-plugins-title">Built-in plugins</h2>
-            <p className="muted mt-0.5 text-xs">
-              Live catalog from <code>GET /admin/v1/plugins</code> — {plugins.length} total ({publishableCount} publishable, {registeredCount} registered only).
-            </p>
-          </div>
-          <div className="actions">
-            <button type="button" className="btn" onClick={onRefresh} disabled={refreshing}>
-              <RefreshCw size={15} className={refreshing ? 'motion-safe:animate-spin' : ''} aria-hidden="true" /> Refresh
-            </button>
-          </div>
-        </div>
-
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
-            {([
-              ['all', `All (${plugins.length})`],
-              ['publishable', `Publishable (${publishableCount})`],
-              ['registered', `Registered (${registeredCount})`],
-            ] as const).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                  filter === value
-                    ? 'bg-white text-slate-950 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-                onClick={() => setFilter(value)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <select
-            aria-label="Filter built-in plugins by category"
-            className="w-auto min-w-[140px] py-1.5 text-xs"
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-          >
-            <option value="all">All categories</option>
-            {categories.map((cat) => (
-              <option key={cat} value={cat}>{cat}</option>
-            ))}
-          </select>
-          <div className="relative min-w-[180px] flex-1">
-            <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-            <input
-              type="search"
-              className="py-1.5 pl-8 text-xs"
-              placeholder="Search built-in plugin…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search built-in plugins"
-            />
-          </div>
-        </div>
-      </div>
-
-      {visible.length === 0 ? (
-        <div className="border-t border-slate-200 p-6 text-center">
-          <p className="muted">No built-in plugins match the current filter.</p>
-        </div>
-      ) : (
-        <div className="overflow-x-auto border-t border-slate-200">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                <th className="px-4 py-2.5">Plugin</th>
-                <th className="px-4 py-2.5">Category</th>
-                <th className="px-4 py-2.5">Stages</th>
-                <th className="px-4 py-2.5">Status</th>
-                <th className="px-4 py-2.5">Notes</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {visible.map((plugin) => (
-                <tr key={plugin.key} className="hover:bg-slate-50/60">
-                  <td className="px-4 py-2.5 font-mono text-xs font-medium text-slate-900">{plugin.key}</td>
-                  <td className="px-4 py-2.5 text-xs text-slate-700">{plugin.category}</td>
-                  <td className="px-4 py-2.5">
-                    <div className="flex flex-wrap gap-1">
-                      {(plugin.stages && plugin.stages.length > 0) ? plugin.stages.map((stage) => (
-                        <span key={stage} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">
-                          {stage}
-                        </span>
-                      )) : <span className="muted text-xs">—</span>}
-                    </div>
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <span className={`badge ${plugin.publishable ? 'badge-active' : 'badge-pending'}`}>
-                      {plugin.publishable ? 'Publishable' : 'Registered'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-2.5 text-xs text-slate-600">{plugin.note || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
   )
 }

@@ -94,6 +94,15 @@ PLUGIN_TEST_IMAGE="$LOCAL_TEST_IMAGE" scripts/test-signed-plugins.sh
     "implementationId": "example/l2-score-grpc/1",
     "category": "l2",
     "stages": ["Score"],
+    "configSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"preferredId": {"type": "string", "enum": ["preferred"]}}
+    },
+    "sensitivePolicy": "deny",
+    "configScopes": [
+      {"namespace": "default", "releaseGroup": "plugin-demo", "resource": "pool/mock-pool", "mountId": "mock-pool-score", "stage": "Score"}
+    ],
     "socket": "/run/inferbraid/plugins/demo-score/v1/score.sock"
   }
 ]
@@ -101,7 +110,11 @@ PLUGIN_TEST_IMAGE="$LOCAL_TEST_IMAGE" scripts/test-signed-plugins.sh
 
 启动 Core 时传入 `--development-plugins --plugin-catalog-file /path/to/plugins.json`。拆分部署时，控制面和目标发布组中的每个数据面都要配置目录；每个数据面要能访问对应 socket。容器运行时，把目录文件和 socket 所在目录挂入容器，目录中写容器内的绝对 socket 路径。限制谁能写目录和替换 socket，只给网关进程连接权限。
 
-通过 [Admin REST API](../api/admin/v1/openapi.yaml) 的 `PUT /admin/v1/namespaces/{ns}/plugins/demo-score/versions/v1` 创建 `PluginVersion` 草稿：
+本例假设发布组为 `plugin-demo`、命名空间为 `default`，自托管池 `mock-pool` 的第一个评分器使用默认挂载 ID，目标端点 ID 为 `preferred`。替换这些值时要同步修改宿主授权范围。详情见[外置配置校验](admin-evidence.zh-CN.md)。
+
+在 Dashboard 的**插件中心**选择外部版本 `demo-score@v1`，核对命名空间、发布组、实现 ID 和阶段。若已有声明，先加载并检查影响范围。首次注册时，有读写权限的用户可以确认创建仅含目录元数据的草稿。此操作不会上传程序、编辑配置或发布流量。通用配置只读时，需要由有权限的管理员核对宿主策略并通过 Admin API 提交下方的池配置。发布后请核对目标组的实际应用情况与请求记录。
+
+也可以通过 [Admin REST API](../api/admin/v1/openapi.yaml) 的 `PUT /admin/v1/namespaces/{ns}/plugins/demo-score/versions/v1` 创建 `PluginVersion` 草稿：
 
 ```json
 {

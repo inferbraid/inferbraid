@@ -38,6 +38,11 @@ describe('plugin center', () => {
     expect(screen.getByTestId('plugin-card-healthy@builtin')).toHaveTextContent('Publishable')
     expect(screen.getByTestId('plugin-readonly-session-sticky@builtin')).toHaveTextContent(/cannot be mounted/)
     expect(screen.getByTestId('plugin-state-telemetry@builtin')).toHaveTextContent('Host-Managed')
+    const stickyCard = within(screen.getByTestId('plugin-card-session-sticky@builtin'))
+    const note = stickyCard.getByText('formal request path not wired')
+    expect(note).not.toBeVisible()
+    await user.click(stickyCard.getByText('Catalog note (original)'))
+    expect(note).toBeVisible()
 
     await user.selectOptions(screen.getByTestId('plugin-source-filter'), 'external')
     expect(screen.getByTestId('plugin-card-l2-score-grpc@v1')).toBeInTheDocument()

@@ -1,3 +1,5 @@
+import { useI18n } from '../../i18n'
+import { modelsCopy } from '../../i18n/models'
 import type { AdminClient } from '../../api/client'
 import { getReleaseGroups } from '../../lib/release'
 import { useMemo, useState } from 'react'
@@ -60,6 +62,7 @@ export function ModelsHubPage({
   dataBaseUrl,
   initialModel,
 }: ModelsHubPageProps) {
+  const copy = modelsCopy[useI18n().locale]
   const groups = useMemo(() => aggregateModelGroups(entries, routes, status, liveSelections), [entries, routes, status, liveSelections])
   const [connectModel, setConnectModel] = useState<ModelRow | null>(() => {
     if (!initialModel) return null
@@ -71,24 +74,24 @@ export function ModelsHubPage({
   return (
     <div className="stack gap-4" data-testid="models-hub">
       <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-        <span className="badge badge-ready">Published {publishedCount}</span>
-        <span className="badge badge-pending">Draft {draftCount}</span>
+        <span className="badge badge-ready">{copy.published} {publishedCount}</span>
+        <span className="badge badge-pending">{copy.draft} {draftCount}</span>
         <span className="muted">
           {liveSelections
-            ? 'Published state comes from the converged plan selection.'
-            : 'Open Quick Connect to check the applied entry and route against release history.'}
+            ? copy.publishedStateComesFromTheConverged
+            : copy.openQuickConnectToCheckThe}
         </span>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[960px] text-left text-sm">
           <thead>
             <tr className="border-b border-slate-200 text-xs font-semibold tracking-wide text-slate-500 uppercase">
-              <th className="py-2 pr-3">Model</th>
-              <th className="py-2 pr-3">State</th>
-              <th className="py-2 pr-3">Operation</th>
-              <th className="py-2 pr-3">Pools & weights</th>
-              <th className="py-2 pr-3">L1 policy</th>
-              <th className="py-2">Actions</th>
+              <th className="py-2 pr-3">{copy.model}</th>
+              <th className="py-2 pr-3">{copy.state}</th>
+              <th className="py-2 pr-3">{copy.operation}</th>
+              <th className="py-2 pr-3">{copy.poolsWeights}</th>
+              <th className="py-2 pr-3">{copy.l1Policy}</th>
+              <th className="py-2">{copy.actions}</th>
             </tr>
           </thead>
           <tbody>
@@ -103,7 +106,7 @@ export function ModelsHubPage({
           </tbody>
         </table>
       </div>
-      {groups.length === 0 ? <p className="muted text-sm">No model routes in the snapshot yet.</p> : null}
+      {groups.length === 0 ? <p className="muted text-sm">{copy.noModelRoutesInTheSnapshot}</p> : null}
       <QuickConnectDrawer client={client} key={JSON.stringify(connectModel)}
         row={connectModel}
         dataBaseUrl={dataBaseUrl ?? defaultDataBaseUrl()}
@@ -123,10 +126,11 @@ function ModelGroupRows({
   onConnect: (row: ModelRow) => void
   onOpenPlayground?: (model: string) => void
 }) {
+  const copy = modelsCopy[useI18n().locale]
   return (
     <>
       <tr className="border-b border-slate-200 bg-slate-50" data-testid={`models-hub-group-${group.namespace}-${group.entryId}`}>
-        <td colSpan={6} className="py-2 pr-3 text-xs font-semibold text-slate-700">
+        <td colSpan={6} className="py-2 pr-3 text-xs font-semibold text-slate-700 [[data-theme=dark]_&]:text-slate-300">
           <span className="font-mono">{group.namespace}</span> / <span className="font-mono">{group.entryId}</span>
           {group.entryHost ? <span className="muted ml-2 font-normal">{group.entryHost}</span> : null}
         </td>
@@ -136,7 +140,7 @@ function ModelGroupRows({
           <td className="py-2 pr-3 font-mono text-xs">{row.model}</td>
           <td className="py-2 pr-3">
             <span className={`badge ${row.published ? 'badge-ready' : 'badge-pending'}`} data-testid={`model-state-${row.model}`}>
-              {row.published ? 'Published' : 'Draft · application unverified'}
+              {row.published ? copy.published : copy.draftApplicationUnverified}
             </span>
           </td>
           <td className="py-2 pr-3 font-mono text-xs">{row.operationId || '—'}</td>
@@ -152,12 +156,12 @@ function ModelGroupRows({
             ) : '—'}
           </td>
           <td className="py-2 pr-3 text-xs">
-            {row.l1Summary.length ? <span className="muted">{row.l1Summary.join(' · ')}</span> : <span className="muted">Default</span>}
+            {row.l1Summary.length ? <span className="muted">{row.l1Summary.join(' · ')}</span> : <span className="muted">{copy.default}</span>}
           </td>
           <td className="py-2">
             <div className="flex flex-wrap gap-2">
               <button type="button" className="btn btn-secondary text-xs" data-testid={`quick-connect-${row.model}`} onClick={() => onConnect(row)}>
-                Quick connect
+                {copy.quickConnect}
               </button>
               {onOpenPlayground ? (
                 <button
@@ -166,7 +170,7 @@ function ModelGroupRows({
                   data-testid={`try-in-playground-${row.model}`}
                   onClick={() => onOpenPlayground(row.model)}
                 >
-                  Try in playground
+                  {copy.tryInPlayground}
                 </button>
               ) : null}
             </div>

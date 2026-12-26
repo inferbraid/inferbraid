@@ -1,3 +1,5 @@
+import { useI18n } from '../i18n'
+import { observeCopy, usageTitleFor } from '../i18n/observe'
 import { useState } from 'react'
 import { formatCanonicalHashRoute } from '../lib/hashRoute'
 import { Copy } from 'lucide-react'
@@ -10,7 +12,6 @@ import {
   formatTokenField,
   parseAttemptFailures,
   usageAvailabilityLabel,
-  usageAvailabilityTitle,
 } from '../lib/telemetry'
 
 export function RequestLogDrawer({
@@ -22,6 +23,7 @@ export function RequestLogDrawer({
   onClose: () => void
   onOpenLogsWithFilter?: (field: 'routeKey' | 'poolId' | 'subject', value: string) => void
 }) {
+  const copy = observeCopy[useI18n().locale]
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const copied = Boolean(row && copiedId === row.requestId)
 
@@ -29,7 +31,7 @@ export function RequestLogDrawer({
   const showFailures = Boolean(row && ((row.result && row.result !== 'completed') || attempts > 1))
   const failures = row ? parseAttemptFailures(row.attemptFailures) : []
   const failureKinds = row?.attemptsSummary?.failureKinds ?? attemptFailureKinds(failures)
-  const usageTitle = usageAvailabilityTitle(row?.usageAvailability)
+  const usageTitle = usageTitleFor(copy, row?.usageAvailability)
 
   async function copyRequestId(value: string) {
     try {
@@ -43,7 +45,7 @@ export function RequestLogDrawer({
   return (
     <Drawer
       open={Boolean(row)}
-      title="Request detail"
+      title={copy.requestDetail}
       subtitle={row?.requestId}
       onClose={onClose}
       testId="request-log-drawer"
@@ -52,7 +54,7 @@ export function RequestLogDrawer({
         <div className="stack gap-4 text-sm">
           <dl className="stack gap-3" data-testid="request-meta">
             <div>
-              <dt className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Request ID</dt>
+              <dt className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.requestId}</dt>
               <dd className="mt-0.5 flex items-center gap-2">
                 <code className="break-all text-xs">{row.requestId || '—'}</code>
                 <button
@@ -61,41 +63,41 @@ export function RequestLogDrawer({
                   data-testid="copy-request-id"
                   onClick={() => void copyRequestId(row.requestId)}
                 >
-                  <Copy size={14} aria-hidden="true" /> {copied ? 'Copied' : 'Copy'}
+                  <Copy size={14} aria-hidden="true" /> {copied ? copy.copied : copy.copy}
                 </button>
                 {row.requestId && row.namespace && row.releaseGroup &&
                   <a onClick={onClose} href={formatCanonicalHashRoute({ view: 'logs', logsFilter: {
                     requestId: row.requestId, namespace: row.namespace, releaseGroup: row.releaseGroup,
-                  } })}>Execution evidence</a>}
+                  } })}>{copy.executionEvidence}</a>}
               </dd>
             </div>
-            <Row label="Time" value={formatTimestamp(row.tsUnixMs)} />
-            <Row label="Status" value={row.statusCode ? String(row.statusCode) : '—'} />
-            <Row label="Result" value={row.result} />
-            <Row label="Release group" value={row.releaseGroup} />
-            <Row label="Entry ID" value={row.entryId} />
-            <Row label="Listener" value={row.listener} />
-            <Row label="Namespace" value={row.namespace} />
-            <Row label="Operation" value={row.operationId} />
-            <FilterRow label="Route" value={row.routeKey} onFilter={onOpenLogsWithFilter} field="routeKey" />
-            <FilterRow label="Pool" value={row.poolId} onFilter={onOpenLogsWithFilter} field="poolId" />
-            <Row label="Endpoint" value={row.endpointId} />
-            <FilterRow label="Subject" value={row.subject} onFilter={onOpenLogsWithFilter} field="subject" />
-            <Row label="Stream" value={row.stream ? 'yes' : 'no'} />
+            <Row label={copy.time} value={formatTimestamp(row.tsUnixMs)} />
+            <Row label={copy.status} value={row.statusCode ? String(row.statusCode) : '—'} />
+            <Row label={copy.result} value={row.result} />
+            <Row label={copy.releaseGroup} value={row.releaseGroup} />
+            <Row label={copy.entryId} value={row.entryId} />
+            <Row label={copy.listener} value={row.listener} />
+            <Row label={copy.namespace} value={row.namespace} />
+            <Row label={copy.operation} value={row.operationId} />
+            <FilterRow label={copy.route} value={row.routeKey} onFilter={onOpenLogsWithFilter} field="routeKey" />
+            <FilterRow label={copy.pool} value={row.poolId} onFilter={onOpenLogsWithFilter} field="poolId" />
+            <Row label={copy.endpoint} value={row.endpointId} />
+            <FilterRow label={copy.subject} value={row.subject} onFilter={onOpenLogsWithFilter} field="subject" />
+            <Row label={copy.stream} value={row.stream ? copy.yes : copy.no} />
           </dl>
 
           <section className="stack gap-2" data-testid="request-lifecycle">
-            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Duration & transfer lifecycle</p>
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.durationTransferLifecycle}</p>
             <LifecycleBar durationMs={row.durationMs} ttftMs={row.ttftMs} stream={row.stream} />
             <div className="flex flex-wrap gap-3 text-xs tabular-nums">
               <span>TTFT <strong>{row.ttftMs != null ? formatDuration(row.ttftMs) : '—'}</strong></span>
-              <span>Total <strong>{row.durationMs != null ? formatDuration(row.durationMs) : '—'}</strong></span>
+              <span>{copy.total} <strong>{row.durationMs != null ? formatDuration(row.durationMs) : '—'}</strong></span>
             </div>
           </section>
 
           <section className="rounded-lg border border-slate-200 p-3" data-testid="usage-card">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Authoritative usage</p>
+              <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.authoritativeUsage}</p>
               <span
                 className={`badge ${row.usageAvailability === 'reported' ? 'badge-ready' : row.usageAvailability === 'partial' ? 'badge-pending' : 'badge-neutral'}`}
                 data-testid="usage-availability"
@@ -104,26 +106,26 @@ export function RequestLogDrawer({
               </span>
             </div>
             <dl className="mt-2 grid grid-cols-2 gap-2">
-              <UsageField label="Availability" value={usageAvailabilityLabel(row.usageAvailability)} />
-              <UsageField label="Semantics" value={row.usageSemantics} />
-              <UsageField label="Input tokens" value={formatTokenField(row.inputTokens)} title={usageTitle} missing={row.inputTokens == null} />
-              <UsageField label="Output tokens" value={formatTokenField(row.outputTokens)} title={usageTitle} missing={row.outputTokens == null} />
-              <UsageField label="Total tokens" value={formatTokenField(row.totalTokens)} title={usageTitle} missing={row.totalTokens == null} />
+              <UsageField label={copy.availability} value={usageAvailabilityLabel(row.usageAvailability)} />
+              <UsageField label={copy.semantics} value={row.usageSemantics} />
+              <UsageField label={copy.inputTokens} value={formatTokenField(row.inputTokens)} title={usageTitle} missing={row.inputTokens == null} />
+              <UsageField label={copy.outputTokens} value={formatTokenField(row.outputTokens)} title={usageTitle} missing={row.outputTokens == null} />
+              <UsageField label={copy.totalTokens} value={formatTokenField(row.totalTokens)} title={usageTitle} missing={row.totalTokens == null} />
             </dl>
             <p className="muted mt-2 text-xs" title={usageTitle}>
-              {usageTitle} Estimates are for scheduling and admission only, never billed.
+              {usageTitle} {copy.estimatesAreForSchedulingAndAdmission}
             </p>
           </section>
 
           {showFailures ? (
             <section className="stack gap-2" data-testid="failure-diagnostics">
-              <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Failure & retry diagnostics</p>
-              <Row label="Failure kind" value={row.failureKind} />
-              <Row label="Attempts" value={String(attempts)} />
+              <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.failureRetryDiagnostics}</p>
+              <Row label={copy.failureKind} value={row.failureKind} />
+              <Row label={copy.attempts} value={String(attempts)} />
               {row.attemptsSummary ? (
                 <div className="rounded-lg bg-slate-50 p-2 text-xs" data-testid="attempts-summary">
-                  <p>Failed attempts: {row.attemptsSummary.failureCount ?? row.attemptsSummary.failedAttempts ?? '—'}</p>
-                  {failureKinds.length > 0 ? <p className="muted mt-1">Categories: {failureKinds.join(', ')}</p> : null}
+                  <p>{copy.failedAttempts} {row.attemptsSummary.failureCount ?? row.attemptsSummary.failedAttempts ?? '—'}</p>
+                  {failureKinds.length > 0 ? <p className="muted mt-1">{copy.categories} {failureKinds.join(', ')}</p> : null}
                 </div>
               ) : null}
               {failures.length > 0 ? (
@@ -137,12 +139,12 @@ export function RequestLogDrawer({
                   ))}
                 </ol>
               ) : (
-                <p className="muted text-xs">No classified failed attempts recorded.</p>
+                <p className="muted text-xs">{copy.noClassifiedFailedAttemptsRecorded}</p>
               )}
             </section>
           ) : null}
 
-          <p className="muted text-xs">Redacted terminal facts only — no prompts, completions, headers, or keys.</p>
+          <p className="muted text-xs">{copy.redactedTerminalFactsOnlyNoPrompts}</p>
         </div>
       ) : null}
     </Drawer>
@@ -150,16 +152,17 @@ export function RequestLogDrawer({
 }
 
 function LifecycleBar({ durationMs, ttftMs, stream }: { durationMs?: number; ttftMs?: number; stream?: boolean }) {
+  const copy = observeCopy[useI18n().locale]
   const duration = durationMs ?? 0
   const ttft = ttftMs ?? 0
   const percent = duration > 0 ? Math.min(100, (ttft / duration) * 100) : 0
   return (
     <div className="stack gap-1">
-      <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-100" role="img" aria-label="Routing to first token to completion lifecycle">
-        <div className="bg-indigo-500" style={{ width: `${percent}%` }} title={`First token (TTFT) ${formatDuration(ttft)}`} />
-        <div className="flex-1 bg-emerald-500" title={`${stream ? 'Stream' : 'Response'} completion ${formatDuration(duration)}`} />
+      <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-100" role="img" aria-label={copy.routingToFirstTokenToCompletion}>
+        <div className="bg-indigo-500" style={{ width: `${percent}%` }} title={`${copy.firstToken} ${formatDuration(ttft)}`} />
+        <div className="flex-1 bg-emerald-500" title={`${stream ? copy.stream : copy.response} ${copy.completion} ${formatDuration(duration)}`} />
       </div>
-      <p className="muted text-xs">Route decision → First token (TTFT) → {stream ? 'Stream' : 'Response'} complete</p>
+      <p className="muted text-xs">{copy.routeDecisionFirstTokenTtft} {stream ? copy.stream : copy.response} {copy.complete}</p>
     </div>
   )
 }
@@ -192,6 +195,7 @@ function FilterRow({
   field: 'routeKey' | 'poolId' | 'subject'
   onFilter?: (field: 'routeKey' | 'poolId' | 'subject', value: string) => void
 }) {
+  const copy = observeCopy[useI18n().locale]
   const trimmed = value?.trim()
   return (
     <div className="flex flex-wrap items-end justify-between gap-2">
@@ -201,7 +205,7 @@ function FilterRow({
       </div>
       {trimmed && onFilter ? (
         <button type="button" className="btn btn-secondary text-xs" onClick={() => onFilter(field, trimmed)}>
-          Filter logs
+          {copy.filterLogs}
         </button>
       ) : null}
     </div>

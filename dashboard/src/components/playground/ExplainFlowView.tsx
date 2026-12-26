@@ -1,3 +1,5 @@
+import { useI18n } from '../../i18n'
+import { playgroundCopy } from '../../i18n/playground'
 import type { ExplainResponse } from '../../api/types'
 
 interface TraceEvent {
@@ -22,11 +24,13 @@ interface FlowStep {
   details: string[]
 }
 
-const LANES: Array<Pick<FlowLane, 'id' | 'title' | 'subtitle'>> = [
-  { id: 'entry-match', title: 'Entry Match', subtitle: 'Entry, operation, route key' },
-  { id: 'l1', title: 'L1', subtitle: 'Match / Filter / Select' },
-  { id: 'l2', title: 'L2', subtitle: 'Filter / Score / Pick' },
-  { id: 'execution', title: 'Execution Plan', subtitle: 'Selected pool' },
+type FlowCopy = typeof playgroundCopy.en
+
+const lanesFor = (copy: FlowCopy): Array<Pick<FlowLane, 'id' | 'title' | 'subtitle'>> => [
+  { id: 'entry-match', title: copy.entryMatch, subtitle: copy.entryOperationRouteKey },
+  { id: 'l1', title: 'L1', subtitle: copy.matchFilterSelect },
+  { id: 'l2', title: 'L2', subtitle: copy.filterScorePick },
+  { id: 'execution', title: copy.executionPlan, subtitle: copy.selectedPool },
 ]
 
 /** Horizontal stage cards derived from the redacted Explain trace. */
@@ -35,18 +39,19 @@ export function ExplainFlowView({ response, model, entryId }: {
   model?: string
   entryId?: string
 }) {
-  const lanes = response ? buildFlowLanes(response, { model, entryId }) : emptyLanes()
+  const copy = playgroundCopy[useI18n().locale]
+  const lanes = response ? buildFlowLanes(copy, response, { model, entryId }) : emptyLanes(copy)
   return (
     <div className="overflow-x-auto" data-testid="explain-flow">
-      <div className="flex min-w-[880px] gap-3" role="list" aria-label="Routing stages">
+      <div className="flex min-w-0 flex-col gap-3 xl:min-w-[880px] xl:flex-row" role="list" aria-label={copy.routingStages}>
         {lanes.map((lane) => (
           <section
             key={lane.id}
             role="listitem"
-            className="min-w-[210px] flex-1 rounded-lg border border-slate-200 bg-white p-3"
+            className="min-w-[210px] flex-1 rounded-lg border border-slate-200 bg-white p-3 [[data-theme=dark]_&]:bg-slate-900"
             data-testid={`explain-stage-${lane.id}`}
           >
-            <h3 className="text-sm font-semibold text-slate-900">{lane.title}</h3>
+            <h3 className="text-sm font-semibold text-slate-900 [[data-theme=dark]_&]:text-slate-100">{lane.title}</h3>
             <p className="muted mt-0.5 text-xs">{lane.subtitle}</p>
             <div className="mt-3 stack gap-2">
               {lane.steps.length ? lane.steps.map((step) => (
@@ -63,7 +68,7 @@ export function ExplainFlowView({ response, model, entryId }: {
                     <p key={detail} className="mt-1 wrap-anywhere font-mono text-[11px]">{detail}</p>
                   ))}
                 </div>
-              )) : <p className="muted text-xs">No events reported.</p>}
+              )) : <p className="muted text-xs">{copy.noEventsReported}</p>}
             </div>
           </section>
         ))}
@@ -72,15 +77,16 @@ export function ExplainFlowView({ response, model, entryId }: {
   )
 }
 
-function emptyLanes(): FlowLane[] {
-  return LANES.map((lane) => ({ ...lane, steps: [] }))
+function emptyLanes(copy: FlowCopy): FlowLane[] {
+  return lanesFor(copy).map((lane) => ({ ...lane, steps: [] }))
 }
 
 function buildFlowLanes(
+  copy: FlowCopy,
   response: ExplainResponse,
   context: { model?: string; entryId?: string },
 ): FlowLane[] {
-  const lanes = emptyLanes()
+  const lanes = emptyLanes(copy)
   const byId = new Map(lanes.map((lane) => [lane.id, lane]))
   const entry = byId.get('entry-match')!
   const l1 = byId.get('l1')!
@@ -89,8 +95,8 @@ function buildFlowLanes(
 
   entry.steps.push({
     key: 'entry-0',
-    label: `Entry ${context.entryId || '(entry)'} · model ${context.model || '(any)'}`,
-    status: 'simulation input',
+    label: `${copy.entry} ${context.entryId || copy.any} · ${copy.model.toLowerCase()} ${context.model || copy.any}`,
+    status: copy.simulation,
     changed: false,
     details: [],
   })
@@ -105,7 +111,7 @@ function buildFlowLanes(
     const stage = event.stage ?? 'stage'
     const status = event.status ?? 'unknown'
     if (stage === 'Score' && status === 'unsupported') {
-      l2.steps.push({ key: 'skip-' + index, label: 'Score', status: 'Skipped · external scoring is not simulated', changed: false, details: [] })
+      l2.steps.push({ key: 'skip-' + index, label: 'Score', status: copy.skippedExternalScoringIsNotSimulated, changed: false, details: [] })
       return
     }
     if (!['Match', 'Filter', 'Select', 'Score', 'Pick'].includes(stage)) return
@@ -114,7 +120,7 @@ function buildFlowLanes(
     if (phase === 'l1' && stage === 'Select' && detail.selectedId) sawL1Select = true
     if (phase === 'l1' && sawL1Select && stage !== 'Select' && stage !== 'Failover') phase = 'l2'
     const target = stage === 'RequestAdmit' ? entry : phase === 'l2' ? l2 : l1
-    const { changed, details } = describeChange(detail)
+    const { changed, details } = describeChange(copy, detail)
     target.steps.push({
       key: `${stage}-${index}`,
       label: `${stage}${event.mountId ? ` · ${event.mountId}` : ''}`,
@@ -129,40 +135,40 @@ function buildFlowLanes(
     : {}
   execution.steps.push({
     key: 'execution-selected',
-    label: selected.poolId ? `Pool ${String(selected.poolId)}` : 'No pool selected',
+    label: selected.poolId ? `${copy.pool} ${String(selected.poolId)}` : copy.noPoolSelected,
     status: skippedL2 ? 'external_pool_skips_l2' : 'plan',
     changed: Boolean(selected.poolId),
     details: [
-      `revision: ${response.revision}`,
+      `${copy.revision}: ${response.revision}`,
     ],
   })
   return lanes
 }
 
-function describeChange(detail: Record<string, unknown>): { changed: boolean; details: string[] } {
+function describeChange(copy: FlowCopy, detail: Record<string, unknown>): { changed: boolean; details: string[] } {
   const details: string[] = []
   const before = stringList(detail.before)
   const after = stringList(detail.after)
   if (before && after) {
     const removed = before.filter((id) => !after.includes(id))
     const added = after.filter((id) => !before.includes(id))
-    details.push(`candidates ${before.length} → ${after.length}`)
-    if (removed.length) details.push(`removed: ${removed.join(', ')}`)
-    if (added.length) details.push(`added: ${added.join(', ')}`)
+    details.push(`${copy.candidates} ${before.length} → ${after.length}`)
+    if (removed.length) details.push(`${copy.removed}: ${removed.join(', ')}`)
+    if (added.length) details.push(`${copy.added}: ${added.join(', ')}`)
     return { changed: removed.length > 0 || added.length > 0, details }
   }
   if (Array.isArray(detail.scores)) {
     const scores = detail.scores
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
       .map((item) => `${String(item.candidateId ?? '?')}=${String(item.score ?? '?')}`)
-    details.push(`scores: ${scores.slice(0, 6).join(', ') || 'none'}`)
+    details.push(`${copy.scores}: ${scores.slice(0, 6).join(', ') || copy.none}`)
     return { changed: scores.length > 0, details }
   }
   if (detail.selectedId) {
-    details.push(`selected: ${String(detail.selectedId)}`)
+    details.push(`${copy.selected}: ${String(detail.selectedId)}`)
     return { changed: true, details }
   }
-  if (detail.candidateId) details.push(`candidate: ${String(detail.candidateId)}`)
+  if (detail.candidateId) details.push(`${copy.candidate}: ${String(detail.candidateId)}`)
   return { changed: false, details }
 }
 

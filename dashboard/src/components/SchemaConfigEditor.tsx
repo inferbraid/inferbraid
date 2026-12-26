@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 import { isRawNumber, parseConfigJson } from '../lib/configJson'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { PluginMount } from '../api/types'
@@ -19,6 +20,7 @@ export function SchemaConfigEditor({
   disabled?: boolean
   onChange: (next: PluginMount) => void
 }) {
+  const { copy } = useFormCopy()
   const [tab, setTab] = useState<'form' | 'json'>('form')
   const objectConfig = mount.config !== null && typeof mount.config === 'object' &&
     !Array.isArray(mount.config) && !isRawNumber(mount.config)
@@ -52,31 +54,31 @@ export function SchemaConfigEditor({
       setJson({ source: serialize(value), text, error: '' })
       onChange({ ...mount, config: value })
     } catch (err) {
-      setJson({ source, text, error: err instanceof Error ? err.message : 'Invalid JSON' })
+      setJson({ source, text, error: err instanceof Error ? err.message : copy("Invalid JSON") })
     }
   }
 
   return (
     <div ref={editor} className="stack gap-2" data-testid="schema-config-editor">
-      <div className="flex gap-4 border-b border-slate-200" role="tablist" aria-label="Plugin config view" data-testid="schema-config-tabs">
+      <div className="flex gap-4 border-b border-slate-200" role="tablist" aria-label={copy("Plugin config view")} data-testid="schema-config-tabs">
         {hasForm ? (
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'form'}
-            className={`-mb-px border-b-2 px-1 pb-2 text-sm font-semibold ${activeTab === 'form' ? 'border-accent text-slate-950' : 'border-transparent text-slate-500'}`}
+            className={`-mb-px border-b-2 px-1 pb-2 text-sm font-semibold ${activeTab === 'form' ? 'border-accent text-inherit' : 'border-transparent text-slate-500'}`}
             data-testid="schema-tab-form"
             disabled={Boolean(buffer.error)}
             onClick={() => setTab('form')}
           >
-            Form
+            {copy("Form")}
           </button>
         ) : null}
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'json'}
-          className={`-mb-px border-b-2 px-1 pb-2 text-sm font-semibold ${activeTab === 'json' ? 'border-accent text-slate-950' : 'border-transparent text-slate-500'}`}
+          className={`-mb-px border-b-2 px-1 pb-2 text-sm font-semibold ${activeTab === 'json' ? 'border-accent text-inherit' : 'border-transparent text-slate-500'}`}
           data-testid="schema-tab-json"
           onClick={() => { if (!editor.current?.querySelector('[role=alert]')) setTab('json') }}
         >
@@ -86,13 +88,13 @@ export function SchemaConfigEditor({
 
       {!hasForm ? (
         <p className="hint" data-testid="schema-fallback-hint">
-          No matching form for this config. Edit the config as JSON. Syntax is checked before the draft changes.
+          {copy("No matching form for this config. Edit the config as JSON. Syntax is checked before the draft changes.")}
         </p>
       ) : null}
 
       {activeTab === 'form' && parsed ? (
         <fieldset className="stack gap-3" disabled={disabled}>
-          <legend className="font-medium text-slate-950">Plugin config</legend>
+          <legend className="font-medium text-inherit">{copy("Plugin config")}</legend>
           {Object.entries(parsed.properties ?? {}).map(([key, prop]) => (
             <SchemaField
               key={key}
@@ -106,18 +108,18 @@ export function SchemaConfigEditor({
           ))}
           {missingRequired(parsed, config).length ? (
             <p className="warn text-xs" role="status" data-testid="schema-required-hint">
-              Required: {missingRequired(parsed, config).join(', ')}
+              {copy("Required:")} {missingRequired(parsed, config).join(', ')}
             </p>
           ) : null}
           <label className="stack gap-1 text-sm">
-            <span className="muted text-xs">Live JSON preview</span>
+            <span className="muted text-xs">{copy("Live JSON preview")}</span>
             <pre className="max-h-48 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-xs text-slate-100" data-testid="schema-json-preview">{source}</pre>
           </label>
         </fieldset>
       ) : (
         <div className="stack gap-1">
           <label className="stack gap-1 text-sm">
-            <span className="font-medium text-slate-700">Config (JSON)</span>
+            <span className="font-medium">{copy("Config (JSON)")}</span>
             <textarea
               className="input font-mono text-xs"
               rows={8}
@@ -130,7 +132,7 @@ export function SchemaConfigEditor({
           {buffer.error ? (
             <ConfigError message={buffer.error} />
           ) : (
-            <p className="hint">Valid JSON. The mount config stays in sync with this text.</p>
+            <p className="hint">{copy("Valid JSON. The mount config stays in sync with this text.")}</p>
           )}
         </div>
       )}
@@ -141,6 +143,7 @@ export function SchemaConfigEditor({
 // A failed edit must not submit the last valid (possibly partial) draft.
 // Capture direct submit events as well as clicks in every embedding dialog.
 function ConfigError({ message }: { message: string }) {
+  const { copy } = useFormCopy()
   const ref = useRef<HTMLParagraphElement>(null)
   useLayoutEffect(() => {
     const form = ref.current?.closest('form')
@@ -151,7 +154,7 @@ function ConfigError({ message }: { message: string }) {
     form?.addEventListener('submit', block, true)
     return () => form?.removeEventListener('submit', block, true)
   }, [])
-  return <p ref={ref} className="error text-xs" role="alert" data-testid="schema-json-error">Invalid JSON: {message}</p>
+  return <p ref={ref} className="error text-xs" role="alert" data-testid="schema-json-error">{copy("Invalid JSON:")} {message}</p>
 }
 
 function NumberField({ value, integer, disabled, onChange }: {
@@ -160,6 +163,7 @@ function NumberField({ value, integer, disabled, onChange }: {
   disabled?: boolean
   onChange: (value: unknown) => void
 }) {
+  const { copy } = useFormCopy()
   const source = typeof value === 'number' || isRawNumber(value) ? serialize(value) : ''
   const [invalid, setInvalid] = useState<{ text: string; error: string }>()
   return (
@@ -174,12 +178,12 @@ function NumberField({ value, integer, disabled, onChange }: {
           const text = event.target.value
           try {
             const next = text === '' ? undefined : parseConfigJson(text)
-            if (next !== undefined && typeof next !== 'number' && !isRawNumber(next)) throw new Error('Enter a JSON number.')
-            if (integer && text && !/^-?\d+$/.test(text)) throw new Error('Enter an integer.')
+            if (next !== undefined && typeof next !== 'number' && !isRawNumber(next)) throw new Error(copy("Enter a JSON number."))
+            if (integer && text && !/^-?\d+$/.test(text)) throw new Error(copy("Enter an integer."))
             setInvalid(undefined)
             onChange(next)
           } catch (error) {
-            setInvalid({ text, error: error instanceof Error ? error.message : 'Invalid number' })
+            setInvalid({ text, error: error instanceof Error ? error.message : copy("Invalid number") })
           }
         }}
       />
@@ -211,6 +215,7 @@ function SchemaField({
   disabled?: boolean
   onChange: (value: unknown) => void
 }) {
+  const { copy } = useFormCopy()
   const current = value ?? prop.default
   const label = `${fieldKey}${required ? ' *' : ''}`
   const description = prop.description
@@ -219,7 +224,7 @@ function SchemaField({
     const optionText = (item: unknown) => typeof item === 'string' ? item : serialize(item)
     return (
       <label className="stack gap-1 text-sm">
-        <span className="font-medium text-slate-700">{label}</span>
+        <span className="font-medium">{label}</span>
         {description ? <span className="muted text-xs">{description}</span> : null}
         <select
           className="input"
@@ -238,7 +243,7 @@ function SchemaField({
     return (
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={Boolean(current)} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
-        <span className="font-medium text-slate-700">{label}</span>
+        <span className="font-medium">{label}</span>
         {description ? <span className="muted text-xs">{description}</span> : null}
       </label>
     )
@@ -247,7 +252,7 @@ function SchemaField({
   if (prop.type === 'integer' || prop.type === 'number') {
     return (
       <label className="stack gap-1 text-sm">
-        <span className="font-medium text-slate-700">{label}</span>
+        <span className="font-medium">{label}</span>
         {description ? <span className="muted text-xs">{description}</span> : null}
         <NumberField integer={prop.type === 'integer'} value={current} disabled={disabled} onChange={onChange} />
       </label>
@@ -274,7 +279,7 @@ function SchemaField({
             onChange={(next) => onChange({ ...nested, [key]: next })}
           />
         ))}
-        {!Object.keys(properties).length ? <p className="hint">Free-form object — use the JSON tab to edit its values.</p> : null}
+        {!Object.keys(properties).length ? <p className="hint">{copy("Free-form object — use the JSON tab to edit its values.")}</p> : null}
       </fieldset>
     )
   }
@@ -303,7 +308,7 @@ function SchemaField({
               disabled={disabled}
               onClick={() => onChange(rows.filter((_, at) => at !== index))}
             >
-              Remove
+              {copy("Remove")}
             </button>
           </div>
         ))}
@@ -313,7 +318,7 @@ function SchemaField({
           disabled={disabled}
           onClick={() => onChange([...rows, defaultValue(item)])}
         >
-          Add item
+          {copy("Add item")}
         </button>
       </fieldset>
     )
@@ -321,7 +326,7 @@ function SchemaField({
 
   return (
     <label className="stack gap-1 text-sm">
-      <span className="font-medium text-slate-700">{label}</span>
+      <span className="font-medium">{label}</span>
       {description ? <span className="muted text-xs">{description}</span> : null}
       <input
         className="input"

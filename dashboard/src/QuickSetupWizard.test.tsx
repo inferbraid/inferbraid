@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { LocaleProvider, LOCALE_STORAGE_KEY } from './i18n'
 import type { AdminClient } from './api/client'
 import type { BuiltinPluginInfo, ListedResource, ProbeUpstreamResponse } from './api/types'
 import { QuickSetupWizard } from './components/wizard/QuickSetupWizard'
@@ -52,7 +53,7 @@ function renderWizard(probeResult: ProbeUpstreamResponse = successfulProbe) {
   const probeUpstream = vi.fn(async () => probeResult)
   const client = { probeUpstream, getRoute, putRoute } as unknown as AdminClient
   render(
-    <QuickSetupWizard
+    <LocaleProvider><QuickSetupWizard
       resources={resources}
       groups={['default', 'local']}
       builtinPlugins={catalog}
@@ -62,7 +63,7 @@ function renderWizard(probeResult: ProbeUpstreamResponse = successfulProbe) {
       onRefreshInventory={onRefreshInventory}
       onClose={onClose}
       onGoPublish={onGoPublish}
-    />,
+    /></LocaleProvider>,
   )
   return { onCreate, onClose, onGoPublish, onUnpublished, onRefreshInventory, probeUpstream, getRoute, putRoute }
 }
@@ -157,7 +158,7 @@ describe('Quick Setup Wizard (two onboarding paths)', () => {
     await user.type(screen.getByTestId('wizard-sync-name-0'), 'public-gpt-4o')
     await user.click(screen.getByRole('button', { name: 'Write drafts' }))
 
-    expect(await screen.findByTestId('wizard-drafts-written')).toHaveTextContent('已写入草稿，请前往 Releases 预览并发布')
+    expect(await screen.findByTestId('wizard-drafts-written')).toHaveTextContent('Drafts written. Go to Releases to preview and publish.')
     const drafts = w.onCreate.mock.calls.map(([draft]) => draft)
     expect(drafts.map((draft) => draft.kind)).toEqual(['credential', 'pool', 'entry', 'route', 'route'])
     expect(drafts[0]).toMatchObject({ kind: 'credential', name: 'wizard-key', write: { material: 'plain-secret-value' } })
@@ -206,7 +207,7 @@ describe('Quick Setup Wizard (two onboarding paths)', () => {
     await user.click(screen.getByTestId('wizard-run-probe'))
     expect(await screen.findByTestId('wizard-probe-result')).toHaveTextContent('Failed')
     expect(screen.getByTestId('wizard-probe-cp-unreachable')).toHaveTextContent(/Control-plane network unreachable/)
-    expect(screen.getByTestId('wizard-probe-cp-unreachable')).toHaveTextContent(/控制面网络不可达/)
+    expect(screen.getByTestId('wizard-probe-cp-unreachable')).toHaveTextContent(/Control-plane network unreachable/)
     expect(screen.getByTestId('wizard-probe-failed')).toHaveTextContent('control_plane_network_unreachable')
     await user.click(screen.getByRole('button', { name: 'Continue' }))
     expect(screen.getByTestId('wizard-no-models')).toBeInTheDocument()
@@ -267,7 +268,7 @@ describe('Quick Setup Wizard (two onboarding paths)', () => {
     await user.type(screen.getByTestId('wizard-model-name'), 'my-public-model')
     await user.click(screen.getByRole('button', { name: 'Write drafts' }))
 
-    expect(await screen.findByTestId('wizard-drafts-written')).toHaveTextContent('已写入草稿，请前往 Releases 预览并发布')
+    expect(await screen.findByTestId('wizard-drafts-written')).toHaveTextContent('Drafts written. Go to Releases to preview and publish.')
     const drafts = w.onCreate.mock.calls.map(([draft]) => draft)
     expect(drafts.map((draft) => draft.kind)).toEqual(['pool', 'entry', 'route'])
     const pool = drafts[0]
@@ -310,4 +311,19 @@ describe('Quick Setup Wizard (two onboarding paths)', () => {
     expect(screen.getByTestId('wizard-base-url')).toHaveValue('https://api.openai.com')
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
+})
+
+it('explains the draft boundary in Chinese before any write', async () => {
+  localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+  try {
+    const { onCreate, onGoPublish } = renderWizard()
+    expect(screen.getByTestId('quick-setup-wizard')).toHaveTextContent('预览并发布')
+    await userEvent.setup().click(screen.getByRole('button', { name: /接入外部 API/ }))
+    expect(screen.getByRole('button', { name: '继续' })).toBeEnabled()
+    expect(screen.getByTestId('wizard-base-url')).toHaveValue('https://api.openai.com')
+    expect(onCreate).not.toHaveBeenCalled()
+    expect(onGoPublish).not.toHaveBeenCalled()
+  } finally {
+    localStorage.removeItem(LOCALE_STORAGE_KEY)
+  }
 })

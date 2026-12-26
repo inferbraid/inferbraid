@@ -1,3 +1,6 @@
+import { useI18n } from '../i18n'
+import { playgroundCopy } from '../i18n/playground'
+import { issueText } from '../i18n/observationIssues'
 import { queryFailure } from '../lib/availability'
 import { gatewayExplain } from '../api/projections'
 import { useState, type FormEvent } from 'react'
@@ -41,6 +44,8 @@ export function ExplainPanel({
   dataBaseUrl,
   onExplain,
 }: ExplainPanelProps) {
+  const { locale } = useI18n()
+  const copy = playgroundCopy[locale]
   const [tab, setTab] = useState<DiagnosticTab>('explain')
   const [namespaceInput, setNamespace] = useState(entries[0]?.namespace ?? 'default')
   const [entryIdInput, setEntryId] = useState(entries[0]?.name ?? 'chat')
@@ -89,7 +94,7 @@ export function ExplainPanel({
 
   return (
     <div className="space-y-5" data-testid="explain-panel">
-      <div className="flex flex-wrap gap-5 border-b border-slate-200" role="tablist" aria-label="Diagnostics mode">
+      <div className="flex flex-wrap gap-5 border-b border-slate-200" role="tablist" aria-label={copy.diagnostics}>
         <button
           type="button"
           role="tab"
@@ -100,7 +105,7 @@ export function ExplainPanel({
           }`}
           onClick={() => setTab('explain')}
         >
-          <Waypoints size={15} aria-hidden="true" /> Routing Explain
+          <Waypoints size={15} aria-hidden="true" /> {copy.routeTab}
         </button>
         <button
           type="button"
@@ -112,7 +117,7 @@ export function ExplainPanel({
           }`}
           onClick={() => setTab('try')}
         >
-          <Zap size={15} aria-hidden="true" /> Live Playground
+          <Zap size={15} aria-hidden="true" /> {copy.liveTab}
         </button>
       </div>
 
@@ -120,16 +125,16 @@ export function ExplainPanel({
         <div
           className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]"
           role="tabpanel"
-          aria-label="Explain route"
+          aria-label={copy.routeLabel}
         >
           <form className="panel panel-body" onSubmit={handleSubmit} aria-labelledby="explain-input-title" aria-busy={busy}>
             <div>
-              <h2 id="explain-input-title">Explain routing</h2>
-              <p className="muted mt-1">Dry-run the active plan without sending inference traffic.</p>
+              <h2 id="explain-input-title">{copy.explainTitle}</h2>
+              <p className="muted mt-1">{copy.explainHint}</p>
             </div>
             <fieldset className="grid-2" disabled={busy}>
               <label>
-                Namespace
+                {copy.namespaceLabel}
                 {entries.length ? (
                   <select value={namespace} onChange={(e) => setNamespace(e.target.value)} required>
                     {namespaces.map((item) => (
@@ -139,7 +144,7 @@ export function ExplainPanel({
                 ) : <input value={namespace} onChange={(e) => setNamespace(e.target.value)} required />}
               </label>
               <label>
-                Entry ID
+                {copy.entryLabel}
                 {entries.length ? (
                   <select value={entryId} onChange={(e) => setEntryId(e.target.value)} required>
                     {entriesInNs.map((entry) => (
@@ -149,20 +154,20 @@ export function ExplainPanel({
                 ) : <input value={entryId} onChange={(e) => setEntryId(e.target.value)} required />}
               </label>
               <label className="sm:col-span-2">
-                Model
+                {copy.model}
                 {modelList.length ? (
                   <select value={model} onChange={(e) => setModel(e.target.value)}>
-                    <option value="">Any / not set</option>
+                    <option value="">{copy.anyModel}</option>
                     {modelList.map((item) => <option key={item} value={item}>{item}</option>)}
                   </select>
-                ) : <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Public model name" />}
+                ) : <input value={model} onChange={(e) => setModel(e.target.value)} placeholder={copy.publicModelName} />}
               </label>
               <label className="sm:col-span-2">
-                Path
+                {copy.pathLabel}
                 <input value={path} onChange={(e) => setPath(e.target.value)} required />
               </label>
               <label className="sm:col-span-2">
-                Custom headers (optional, one per line)
+                {copy.headersLabel}
                 <textarea
                   rows={2}
                   value={headersText}
@@ -172,7 +177,7 @@ export function ExplainPanel({
                 />
               </label>
               <label className="sm:col-span-2">
-                Session key (optional)
+                {copy.sessionLabel}
                 <input
                   value={sessionKey}
                   onChange={(e) => setSessionKey(e.target.value)}
@@ -181,20 +186,20 @@ export function ExplainPanel({
                 />
               </label>
             </fieldset>
-            <p className="muted text-xs">Authentication headers are never forwarded into a dry-run.</p>
+            <p className="muted text-xs">{copy.safetyHint}</p>
             <div className="border-t border-slate-200 pt-4">
               <button type="submit" className="btn btn-primary" disabled={busy}>
-                <Play size={16} aria-hidden="true" /> {busy ? 'Running…' : 'Run explain'}
+                <Play size={16} aria-hidden="true" /> {busy ? copy.running : copy.run}
               </button>
             </div>
           </form>
           <section className="panel panel-body" aria-labelledby="explain-result-title" aria-busy={busy}>
-            <h2 id="explain-result-title">Routing trace</h2>
-            {error ? <p className="error" role="alert">{error}</p> : result ? (
+            <h2 id="explain-result-title">{copy.traceTitle}</h2>
+            {error ? <p className="error" role="alert">{issueText(error, locale)}</p> : result ? (
               <div className="stack" data-testid="explain-result">
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="muted">Revision <code>{result.revision}</code></p>
-                  {result.stub ? <span className="badge badge-pending">Stub response</span> : null}
+                  <p className="muted">{copy.revisionLabel} <code>{result.revision}</code></p>
+                  {result.stub ? <span className="badge badge-pending">{copy.stub}</span> : null}
                 </div>
                 <ExplainFlowView
                   response={result}
@@ -205,7 +210,7 @@ export function ExplainPanel({
             ) : (
               <div className="empty-state rounded-lg border border-dashed border-slate-200 bg-slate-50">
                 <span className="icon-tile"><Waypoints size={20} aria-hidden="true" /></span>
-                <p className="muted" role="status">{busy ? 'Running diagnostics…' : 'Run Explain to see the routing trace.'}</p>
+                <p className="muted" role="status">{busy ? copy.diagnosing : copy.emptyTrace}</p>
               </div>
             )}
           </section>

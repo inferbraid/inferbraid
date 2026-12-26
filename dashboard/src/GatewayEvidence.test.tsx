@@ -1,3 +1,4 @@
+import { LocaleProvider, LOCALE_STORAGE_KEY } from './i18n'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { AdminClient } from './api/client'
@@ -26,6 +27,20 @@ it('reduces legacy release and status payloads to gateway evidence before render
   rerender(<MemberStatus release={{ ...release, memberSummary: undefined, members: [] }} />)
   expect(screen.getByTestId('member-summary')).toHaveTextContent('No member status reported')
   expect(screen.getByTestId('member-summary')).not.toHaveTextContent('0')
+})
+
+it('labels a simulated route separately from live chat in Chinese without sending traffic', () => {
+  const explain = vi.fn()
+  localStorage.setItem(LOCALE_STORAGE_KEY, 'zh-CN')
+  try {
+    render(<LocaleProvider><ExplainPanel entries={[]} models={[]} onExplain={explain} /></LocaleProvider>)
+    expect(screen.getByRole('tab', { name: '实时对话' })).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByRole('button', { name: '模拟路由' })).toBeEnabled()
+    expect(document.body).toHaveTextContent('不会向模型发送推理请求')
+    expect(explain).not.toHaveBeenCalled()
+  } finally {
+    localStorage.removeItem(LOCALE_STORAGE_KEY)
+  }
 })
 
 it('shows only projected Explain stages without the raw JSON, addresses or session data', async () => {

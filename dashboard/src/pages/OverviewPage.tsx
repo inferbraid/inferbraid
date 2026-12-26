@@ -1,3 +1,6 @@
+import { issueText } from '../i18n/observationIssues'
+import { useI18n } from '../i18n'
+import { observeCopy } from '../i18n/observe'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, LoaderCircle, RefreshCw, WandSparkles } from 'lucide-react'
 import type { AdminClient } from '../api/client'
@@ -29,16 +32,6 @@ import {
   type TelemetryWindow,
 } from '../lib/telemetry'
 
-const setupSteps: { view: WorkspaceView; title: string; body: string; kind?: ResourceKind }[] = [
-  { view: 'credential', kind: 'credential', title: 'Upstream credential', body: 'Optional. The secret this gateway sends to the model provider.' },
-  { view: 'pool', kind: 'pool', title: 'Backend pool', body: 'The upstream URL, or several endpoints for a self-hosted model.' },
-  { view: 'entry', kind: 'entry', title: 'Entry', body: 'The host callers use, and their API key if you require one.' },
-  { view: 'route', kind: 'route', title: 'Model route', body: 'The policy: which model name goes to which pool.' },
-  { view: 'plugins', title: 'Plugin center', body: 'Built-in and registered plugins, stages, and configuration schemas.' },
-  { view: 'publish', title: 'Publish', body: 'Preview locks these drafts. Publish is what makes them live.' },
-]
-
-
 export interface OverviewPageProps {
   client: AdminClient
   inventoryKnown?: boolean
@@ -66,6 +59,16 @@ export function OverviewPage({
   initialGroup = '',
   onNamespaceChange,
 }: OverviewPageProps) {
+  const { locale } = useI18n()
+  const copy = observeCopy[locale]
+  const setupSteps: { view: WorkspaceView; title: string; body: string; kind?: ResourceKind }[] = [
+    { view: 'credential', kind: 'credential', title: copy.upstreamCredential, body: copy.optionalTheSecretThisGatewaySends },
+    { view: 'pool', kind: 'pool', title: copy.backendPool, body: copy.theUpstreamUrlOrSeveralEndpoints },
+    { view: 'entry', kind: 'entry', title: copy.entry, body: copy.theHostCallersUseAndTheir },
+    { view: 'route', kind: 'route', title: copy.modelRoute, body: copy.thePolicyWhichModelNameGoes },
+    { view: 'plugins', title: copy.pluginCenter, body: copy.builtInAndRegisteredPluginsStages },
+    { view: 'publish', title: copy.publish, body: copy.previewLocksTheseDraftsVerifyGateway },
+  ]
   const groups = getReleaseGroups(status)
   const count = (kind: ResourceKind) => resources.filter((resource) => resource.kind === kind).length
   const [timeWindow, setTimeWindow] = useState<TelemetryWindow>('24h')
@@ -100,7 +103,7 @@ export function OverviewPage({
       const access = await client.getCapabilities()
       if (id !== requestSeq.current) return
       const scope = { namespace: appliedNamespace, releaseGroup: group }
-      const { issue, note, complete } = telemetryState(access, 'telemetry.overview', scope)
+      const { issue, note, complete } = telemetryState(access, 'telemetry.overview', scope, [], locale)
       if (issue) {
         setTelemetryNote(issue)
         return
@@ -119,9 +122,10 @@ export function OverviewPage({
       setCoverage(note ?? '')
       if (!data?.summary || !Number.isFinite(data.summary.totalRequests)) throw new Error('Invalid traffic summary')
       if (!complete && data.summary.totalRequests === 0) {
-        setTelemetryNote('No records returned. Request volume is unknown. Verify collection and the reporting window.')
+        setTelemetryNote(copy.noRecordsReturnedRequestVolumeIs)
         return
       }
+      if (data.summary.totalRequests === 0) setCoverage([note, copy.noTraffic].filter(Boolean).join(' '))
       setOverview(data)
     } catch (err) {
       if (id !== requestSeq.current) return
@@ -129,7 +133,7 @@ export function OverviewPage({
     } finally {
       if (id === requestSeq.current) setLoading(false)
     }
-  }, [client, timeWindow, appliedNamespace, group])
+  }, [client, timeWindow, appliedNamespace, group, copy, locale])
 
   useLayoutEffect(() => {
     const seq = requestSeq
@@ -159,7 +163,7 @@ export function OverviewPage({
   const convergence = statusKnown ? (
     <ConvergenceCard
       groups={groups.map((group) => ({ name: group.releaseGroup, converged: group.converged, desiredRevision: group.desiredRevision }))}
-      draftCount={inventoryKnown ? resources.length : undefined}
+      resourceCount={inventoryKnown ? resources.length : undefined}
     />
   ) : null
 
@@ -168,15 +172,14 @@ export function OverviewPage({
       <section className="panel panel-body" data-testid="policy-guide">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 max-w-2xl">
-            <p className="eyebrow text-accent">Recommended order</p>
-            <h2 className="mt-1">Credential, pool, entry, route, then publish</h2>
+            <p className="eyebrow text-accent">{copy.recommendedOrder}</p>
+            <h2 className="mt-1">{copy.credentialPoolEntryRouteThenPublish}</h2>
             <p className="muted mt-1">
-              Each menu on the left is one kind of draft. Saving never changes live traffic.
-              The wizard creates the four drafts in order if you are setting up a route for the first time.
+              {copy.savingDraftsLeavesLiveTrafficUnchanged}
             </p>
           </div>
           <button type="button" className="btn btn-primary" disabled={!onWizard} data-testid="open-policy-wizard" onClick={onWizard}>
-            <WandSparkles size={16} aria-hidden="true" /> Add routing policy
+            <WandSparkles size={16} aria-hidden="true" /> {copy.addRoutingPolicy}
           </button>
         </div>
       </section>
@@ -187,13 +190,13 @@ export function OverviewPage({
             <button type="button" className="panel h-full w-full p-4 text-left hover:border-indigo-200" onClick={() => onOpenView(step.view)}>
               <span className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{index + 1}</span>
               <span className="mt-1 flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-950">{step.title}</span>
+                <span className="font-semibold text-slate-950 [[data-theme=dark]_&]:text-slate-100">{step.title}</span>
                 <ChevronRight size={16} className="text-slate-400" aria-hidden="true" />
               </span>
               <span className="muted mt-1 block text-sm">{step.body}</span>
               {step.kind && inventoryKnown ? (
                 <span className="mt-3 inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 tabular-nums">
-                  {count(step.kind)} saved
+                  {count(step.kind)} {copy.saved}
                 </span>
               ) : null}
             </button>
@@ -201,27 +204,27 @@ export function OverviewPage({
         ))}
       </ol>
 
-      <section className="panel panel-body" data-testid="lifecycle-strip" aria-label="Configuration lifecycle">
-        <h2>What “saved” and “live” mean</h2>
+      <section className="panel panel-body" data-testid="lifecycle-strip" aria-label={copy.configurationLifecycle}>
+        <h2>{copy.whatSavedAndLiveMean}</h2>
         <ol className="mt-3 grid gap-3 md:grid-cols-3">
           <li className="rounded-lg border border-slate-200 p-3">
-            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Drafts</p>
-            <p className="mt-1 font-medium">{inventoryKnown ? resources.length : '—'} declaration{resources.length === 1 ? '' : 's'}</p>
-            <p className="muted mt-1 text-xs">Stored by Admin. Callers still hit the previous live plan. Built-in request queries and external Observer exports are independent.</p>
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.savedConfiguration}</p>
+            <p className="mt-1 font-medium">{inventoryKnown ? resources.length : '—'} {copy.declaration}{locale === 'zh-CN' || resources.length === 1 ? '' : 's'}</p>
+            <p className="muted mt-1 text-xs">{copy.storedByAdminCallersStillHit}</p>
           </li>
           <li className="rounded-lg border border-slate-200 p-3">
-            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Candidate</p>
-            <p className="mt-1 font-medium">Preview, then publish</p>
-            <p className="muted mt-1 text-xs">Preview locks one set of drafts. Publish warms that set before it can serve.</p>
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.candidate}</p>
+            <p className="mt-1 font-medium">{copy.previewThenPublish}</p>
+            <p className="muted mt-1 text-xs">{copy.previewLocksOneSetOfDrafts}</p>
           </li>
           <li className="rounded-lg border border-slate-200 p-3">
-            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Live plan</p>
-            {!statusKnown ? <p>Release status unknown.</p> : groups.length === 0 ? <p className="muted mt-1 text-sm">No release group reported yet.</p> : groups.map((group) => (
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.livePlan}</p>
+            {!statusKnown ? <p>{copy.releaseStatusUnknown}</p> : groups.length === 0 ? <p className="muted mt-1 text-sm">{copy.noReleaseGroupReportedYet}</p> : groups.map((group) => (
               <p className="mt-1 text-sm" key={group.releaseGroup}>
                 <span className="font-medium">{group.releaseGroup}</span>{' '}
-                <span className={`badge ${group.converged ? 'badge-ready' : 'badge-pending'}`}>{group.converged == null ? 'Unknown' : group.converged ? 'Converged' : 'Not converged'}</span>
+                <span className={`badge ${group.converged ? 'badge-ready' : 'badge-pending'}`}>{group.converged == null ? copy.unknown : group.converged ? copy.converged : copy.notConverged}</span>
                 <span className="muted mt-1 block text-xs">
-                  Desired {group.desiredRevision ? <code>{group.desiredRevision}</code> : 'none yet'}
+                  {copy.desired} {group.desiredRevision ? <code>{group.desiredRevision}</code> : copy.none}
                 </span>
               </p>
             ))}
@@ -236,8 +239,8 @@ export function OverviewPage({
       <div className="panel panel-body" data-testid="overview-controls">
         <div className="flex flex-wrap items-end gap-3">
           <div className="stack gap-1">
-            <span className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Time window</span>
-            <div className="flex flex-wrap gap-1" role="group" aria-label="Time window">
+            <span className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.timeWindow}</span>
+            <div className="flex flex-wrap gap-1" role="group" aria-label={copy.timeWindow}>
               {TELEMETRY_WINDOWS.map((option) => (
                 <button
                   key={option}
@@ -253,100 +256,100 @@ export function OverviewPage({
             </div>
           </div>
           <label className="stack min-w-[10rem] gap-1 text-sm">
-            Release group
-            <input className="input" data-testid="overview-group" value={groupDraft} placeholder="All groups"
+            {copy.releaseGroup}
+            <input className="input" data-testid="overview-group" value={groupDraft} placeholder={copy.allGroups}
               onChange={(event) => setGroupDraft(event.target.value)} />
           </label>
           <label className="stack min-w-[10rem] gap-1 text-sm">
-            <span className="font-medium text-slate-700">Namespace</span>
+            <span className="font-medium text-slate-700 [[data-theme=dark]_&]:text-slate-300">{copy.namespace}</span>
             <span className="flex gap-2">
               <input
                 className="input"
                 data-testid="overview-namespace"
                 value={namespaceDraft}
-                placeholder="All namespaces"
+                placeholder={copy.allNamespaces}
                 onChange={(event) => setNamespaceDraft(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') applyNamespace(namespaceDraft)
                 }}
               />
-              <button type="button" className="btn btn-secondary text-xs" data-testid="overview-apply-namespace" onClick={() => applyNamespace(namespaceDraft)}>
-                Apply
+              <button type="button" className="btn btn-secondary shrink-0 text-xs" data-testid="overview-apply-namespace" onClick={() => applyNamespace(namespaceDraft)}>
+                {copy.apply}
               </button>
             </span>
           </label>
-          <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+          <label className="flex items-center gap-2 text-sm font-medium text-slate-700 [[data-theme=dark]_&]:text-slate-300">
             <input
               type="checkbox"
               data-testid="overview-auto-refresh"
               checked={autoRefresh}
               onChange={(event) => setAutoRefresh(event.target.checked)}
             />
-            Auto refresh (30s)
+            {copy.autoRefresh30s}
           </label>
           <button type="button" className="btn btn-secondary ml-auto" disabled={loading} data-testid="overview-refresh" onClick={() => void load()}>
-            <RefreshCw size={16} aria-hidden="true" /> Refresh
+            <RefreshCw size={16} aria-hidden="true" /> {copy.refresh}
           </button>
         </div>
         <p className="muted mt-2 text-xs">
-          {group && `Release group: ${group} · `}
-          {appliedNamespace ? `Namespace: ${appliedNamespace} · ` : 'All namespaces · '}
-          {autoRefresh ? 'Refreshing every 30s' : 'Manual refresh'}. Percentiles are exact only for windows of 24h or less.
+          {group && `${copy.releaseGroup}: ${group} · `}
+          {appliedNamespace ? `${copy.namespace}: ${appliedNamespace} · ` : copy.allNamespaceScope}
+          {autoRefresh ? copy.refreshingEvery30s : copy.manualRefresh}{copy.percentilesAreExactOnlyForWindows}
         </p>
       </div>
 
       {coverage && <p className="muted text-sm">{coverage}</p>}
-      {error ? <p className="banner banner-error" role="alert">{error}</p> : null}
+      {error ? <p className="banner banner-error" role="alert">{issueText(error, locale)}</p> : null}
       {loading ? (
-        <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> Loading traffic summary…</p>
+        <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> {copy.loadingTrafficSummary}</p>
       ) : null}
 
       {telemetryNote ? (
-        <section className="panel panel-body" data-testid="telemetry-disabled">
-          <p className="eyebrow text-accent">Observe · degraded</p>
-          <h2 className="mt-1">Built-in request telemetry</h2>
-          <p className="mt-1 text-sm text-slate-700">{telemetryNote}</p>
+        <section className="panel panel-body" role="status" data-testid="telemetry-disabled">
+          <p className="eyebrow text-accent">{copy.observationStatus}</p>
+          <h2 className="mt-1">{copy.builtInRequestTelemetry}</h2>
+          <p className="mt-1 text-sm text-slate-700 [[data-theme=dark]_&]:text-slate-300">{issueText(telemetryNote, locale)}</p>
 
         </section>
       ) : null}
 
       {overview ? (
         <>
-          <section className="panel panel-body" data-testid="telemetry-kpis" aria-label="Traffic summary">
-            <p className="eyebrow text-accent">{WINDOW_LABELS[timeWindow]} window</p>
+          <section className="panel panel-body" data-testid="telemetry-kpis" aria-label={copy.trafficSummary}>
+            <p className="eyebrow text-accent">{WINDOW_LABELS[timeWindow]} {copy.window}</p>
             <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" data-testid="overview-kpis">
               <KpiCard
                 testId="kpi-requests"
-                title="Requests & success rate"
+                title={copy.requestsSuccessRate}
                 value={formatCount(overview.summary.totalRequests)}
-                hint={`Success rate ${formatPercent(overview.summary.successRequests, overview.summary.totalRequests)}`}
+                hint={`${copy.successRate} ${formatPercent(overview.summary.successRequests, overview.summary.totalRequests)}`}
               >
                 <p>4xx {formatCount(overview.summary.error4xx)} · 5xx {formatCount(overview.summary.error5xx)}</p>
               </KpiCard>
               <KpiCard
                 testId="kpi-tokens"
-                title="Total tokens (authoritative)"
+                title={copy.totalTokensAuthoritative}
                 value={`${formatCount(overview.summary.totalTokens)} tokens`}
-                hint={`in ${formatCount(overview.summary.inputTokens)} / out ${formatCount(overview.summary.outputTokens)}`}
+                hint={`${copy.input} ${formatCount(overview.summary.inputTokens)} ${copy.output} ${formatCount(overview.summary.outputTokens)}`}
               >
-                <p>reported {formatCount(overview.summary.reportedUsageCount)} · partial / missing {formatCount(overview.summary.missingUsageCount)}</p>
-                <p className="muted">Only upstream-reported usage is recorded; estimates are for scheduling, never billed.</p>
+                <p>{copy.reported} {formatCount(overview.summary.reportedUsageCount)} {copy.partialMissing} {formatCount(overview.summary.missingUsageCount)}</p>
+                <p className="muted">{copy.onlyUpstreamReportedUsageIsRecorded}</p>
               </KpiCard>
               <LatencyCard window={timeWindow} overview={overview} />
               {statusKnown && <ConvergenceCard
                 groups={groups.map((group) => ({ name: group.releaseGroup, converged: group.converged, desiredRevision: group.desiredRevision }))}
-                draftCount={inventoryKnown ? resources.length : undefined}
+                resourceCount={inventoryKnown ? resources.length : undefined}
                 compact
               />}
             </div>
             <button type="button" className="btn btn-secondary mt-4" disabled={!canOpenLogs} onClick={() => onOpenView('logs', group ? { releaseGroup: group } : undefined)}>
-              Open request logs
+              {copy.openRequestLogs}
             </button>
           </section>
 
-          <section className="stack gap-4" data-testid="overview-charts" aria-label="Telemetry charts">
+          <section className="stack gap-4" data-testid="overview-charts" aria-label={copy.telemetryCharts}>
             <div className="panel panel-body">
-              <h3>Requests & errors</h3>
+              <h3>{copy.requestsErrors}</h3>
               <TimeSeriesChart
                 points={overview.timeseries ?? []}
                 mode="requests"
@@ -355,7 +358,7 @@ export function OverviewPage({
               />
             </div>
             <div className="panel panel-body">
-              <h3>Token input / output</h3>
+              <h3>{copy.tokenInputOutput}</h3>
               <TimeSeriesChart
                 points={overview.timeseries ?? []}
                 mode="tokens"
@@ -365,21 +368,21 @@ export function OverviewPage({
             </div>
           </section>
 
-          <section className="grid gap-4 md:grid-cols-3" data-testid="overview-topn" aria-label="Top rankings">
+          <section className="grid gap-4 md:grid-cols-3" data-testid="overview-topn" aria-label={copy.topRankings}>
             <HorizontalBarList
-              title="Top models"
+              title={copy.topModels}
               testId="top-models"
               items={toBarItems(overview.topModels)}
               onSelect={canOpenLogs ? (item) => openLogs('routeKey', item.label) : undefined}
             />
             <HorizontalBarList
-              title="Top caller subjects"
+              title={copy.topCallerSubjects}
               testId="top-subjects"
               items={toBarItems(overview.topSubjects)}
               onSelect={canOpenLogs ? (item) => openLogs('subject', item.label) : undefined}
             />
             <HorizontalBarList
-              title="Top pools"
+              title={copy.topPools}
               testId="top-pools"
               items={toBarItems(overview.topPools)}
               onSelect={canOpenLogs ? (item) => openLogs('poolId', item.label) : undefined}
@@ -420,7 +423,7 @@ function KpiCard({
   return (
     <div className="rounded-lg border border-slate-200 p-3" data-testid={testId}>
       <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{title}</p>
-      <p className="mt-1 text-xl font-semibold tabular-nums text-slate-950">{value}</p>
+      <p className="mt-1 text-xl font-semibold tabular-nums text-slate-950 [[data-theme=dark]_&]:text-slate-100">{value}</p>
       {hint ? <p className="muted text-xs tabular-nums">{hint}</p> : null}
       <div className="muted mt-2 text-xs leading-snug">{children}</div>
     </div>
@@ -428,26 +431,27 @@ function KpiCard({
 }
 
 function LatencyCard({ window, overview }: { window: TelemetryWindow; overview: TelemetryOverview }) {
+  const copy = observeCopy[useI18n().locale]
   const latency = overview.latency
   const exact = windowAllowsPercentiles(window) && latency?.exact !== false && latency?.p50LatencyMs != null
   return (
     <KpiCard
       testId="kpi-latency"
-      title="Latency & TTFT"
+      title={copy.latencyTtft}
       value={exact ? formatDuration(latency?.p50LatencyMs) : formatDuration(overview.summary.avgLatencyMs)}
       hint={exact
         ? `P50 ${formatDuration(latency?.p50LatencyMs)} / P95 ${formatDuration(latency?.p95LatencyMs)}`
-        : `Avg latency ${formatDuration(overview.summary.avgLatencyMs)}`}
+        : `${copy.avgLatency} ${formatDuration(overview.summary.avgLatencyMs)}`}
     >
       {exact ? (
         <>
           <p>TTFT P50 {formatDuration(latency?.p50TtftMs)} / P95 {formatDuration(latency?.p95TtftMs)}</p>
-          <p>sampleSize {formatCount(latency?.sampleSize)} · exact percentiles ({WINDOW_LABELS[window]})</p>
+          <p>{copy.samplesize} {formatCount(latency?.sampleSize)} {copy.exactPercentiles}{WINDOW_LABELS[window]})</p>
         </>
       ) : (
         <>
-          <p>Avg TTFT {formatDuration(overview.summary.avgTtftMs)}</p>
-          <p>Long window: means only; sampled percentiles are not reported as exact.</p>
+          <p>{copy.avgTtft} {formatDuration(overview.summary.avgTtftMs)}</p>
+          <p>{copy.longWindowMeansOnlySampledPercentiles}</p>
         </>
       )}
     </KpiCard>
@@ -456,34 +460,35 @@ function LatencyCard({ window, overview }: { window: TelemetryWindow; overview: 
 
 function ConvergenceCard({
   groups,
-  draftCount,
+  resourceCount,
   compact,
 }: {
   groups: { name: string; converged?: boolean; desiredRevision?: string }[]
-  draftCount?: number
+  resourceCount?: number
   compact?: boolean
 }) {
+  const copy = observeCopy[useI18n().locale]
   const converged = groups.filter((group) => group.converged).length
   return (
     <div className={compact ? 'rounded-lg border border-slate-200 p-3' : 'panel panel-body'} data-testid="overview-convergence">
-      <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Gateway Convergence</p>
-      <p className="mt-1 text-xl font-semibold tabular-nums text-slate-950">
-        {groups.some((group) => group.converged == null) ? 'Convergence unknown' : groups.length ? `${converged} / ${groups.length} converged` : 'No release group reported'}
+      <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.gatewayConvergence}</p>
+      <p className="mt-1 text-xl font-semibold tabular-nums text-slate-950 [[data-theme=dark]_&]:text-slate-100">
+        {groups.some((group) => group.converged == null) ? copy.convergenceUnknown : groups.length ? `${converged} / ${groups.length} ${copy.converged.toLowerCase()}` : copy.noReleaseGroupReported}
       </p>
       <div className="mt-1 flex flex-wrap gap-2">
         {groups.map((group) => (
           <span key={group.name} className={`badge ${group.converged ? 'badge-ready' : 'badge-pending'}`}>
-            {group.name}: {group.converged == null ? 'Unknown' : group.converged ? 'Converged' : 'Not converged'}
+            {group.name}: {group.converged == null ? copy.unknown : group.converged ? copy.converged : copy.notConverged}
           </span>
         ))}
-        {draftCount != null && <span className="badge badge-neutral" data-testid="overview-drafts-badge">{draftCount} drafts · unpublished</span>}
+        {resourceCount != null && <span className="badge badge-neutral" data-testid="overview-drafts-badge">{resourceCount} {copy.resourceCount}</span>}
       </div>
       <p className="muted mt-2 text-xs">
-        Release groups report gateway convergence. Check Releases for application evidence.
+        {copy.releaseGroupsReportGatewayConvergenceCheck}
       </p>
-      {compact ? null : (
+      {compact || groups.length !== 1 ? null : (
         <p className="muted mt-1 text-xs">
-          Desired revision: {groups[0]?.desiredRevision ? <code>{groups[0].desiredRevision}</code> : 'none yet'}.
+          {copy.desiredRevision} {groups[0].desiredRevision ? <code>{groups[0].desiredRevision}</code> : copy.none}
         </p>
       )}
     </div>
