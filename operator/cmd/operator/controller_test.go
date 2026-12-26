@@ -598,10 +598,17 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 		}
 		pending := map[adminv1.ResourceSelection]bool{}
 		for _, obj := range a.registry {
+			// Core maps both Credential and credential to the same registry key.
+			if obj.Kind == "credential" {
+				obj.Kind = "Credential"
+			}
 			pending[obj] = true
 		}
 		for _, set := range [][]adminv1.ResourceSelection{request.Selections, request.Inventory.Removed} {
 			for _, obj := range set {
+				if obj.Kind == "credential" {
+					obj.Kind = "Credential"
+				}
 				if !pending[obj] {
 					t.Error("invalid selection or removal")
 					notFound()
