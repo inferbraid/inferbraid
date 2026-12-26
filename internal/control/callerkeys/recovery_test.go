@@ -212,6 +212,15 @@ func TestOfflineRejectsUnprovenHistory(t *testing.T) {
 				t.Fatal("ambiguous deletion without a receipt accepted")
 			}
 			before := mustPoint(t, backup)
+			if scenario == "missing-receipt" {
+				exact, err := ReadExactPoint(ctx, source)
+				if err != nil || exact == point {
+					t.Fatal("legacy marker not bound to exact state")
+				}
+				if err := RestoreOffline(ctx, source, backup, exact); err == nil || mustPoint(t, backup) != before {
+					t.Fatal("exact comparison authorized cross-generation deletion")
+				}
+			}
 			if err := RestoreOffline(ctx, source, backup, point); err == nil || mustPoint(t, backup) != before {
 				t.Fatal("unproven history accepted or changed copy")
 			}
@@ -256,6 +265,9 @@ func TestOfflineValidatesDisabledRows(t *testing.T) {
 					}
 					o.Payload, _ = json.Marshal(rec)
 				})
+			}
+			if _, err := ReadExactPoint(ctx, s); err == nil {
+				t.Fatal("invalid exact state accepted")
 			}
 			if _, err := ReadRecoveryPoint(ctx, s); err == nil {
 				t.Fatal("invalid authority accepted")

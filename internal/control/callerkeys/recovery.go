@@ -51,29 +51,37 @@ func objectDigest(objects []store.Object) [sha256.Size]byte {
 }
 
 type recoveryState struct {
-	point  RecoveryPoint
-	marker store.Object
-	rows   map[store.Key]store.Object
+	legacyDelete bool
+	point        RecoveryPoint
+	marker       store.Object
+	rows         map[store.Key]store.Object
 }
 
 // ReadRecoveryPoint reads a trusted, write-frozen authority. Keep the result
 // outside the recovery copy and require it again when restoring.
 func ReadRecoveryPoint(ctx context.Context, source store.Store) (RecoveryPoint, error) {
-	state, err := readFrozen(ctx, source)
+	state, err := readFrozen(ctx, source, readState)
 	if err != nil {
 		return RecoveryPoint{}, err
 	}
 	return state.point, nil
 }
 
-func readFrozen(ctx context.Context, source store.Store) (recoveryState, error) {
+// ReadExactPoint fingerprints a frozen Store for an independent, exact
+// cold-start comparison. A legacy deletion has no replay evidence.
+func ReadExactPoint(ctx context.Context, source store.Store) (RecoveryPoint, error) {
+	state, err := readFrozen(ctx, source, readExactState)
+	return state.point, err
+}
+
+func readFrozen(ctx context.Context, source store.Store, read func(context.Context, store.Txn) (recoveryState, error)) (recoveryState, error) {
 	if source == nil {
 		return recoveryState{}, errEvidence
 	}
 	var state recoveryState
 	err := source.Txn(ctx, func(tx store.Txn) error {
 		var err error
-		state, err = readState(ctx, tx)
+		state, err = read(ctx, tx)
 		return err
 	})
 	if err != nil {
@@ -90,7 +98,7 @@ func RestoreOffline(ctx context.Context, source, target store.Store, expected Re
 	if target == nil || expected.Generation <= initialGeneration || expected.Digest == [sha256.Size]byte{} {
 		return errEvidence
 	}
-	head, err := readFrozen(ctx, source)
+	head, err := readFrozen(ctx, source, readState)
 	if err != nil {
 		return err
 	}
@@ -141,6 +149,17 @@ func RestoreOffline(ctx context.Context, source, target store.Store, expected Re
 }
 
 func readState(ctx context.Context, tx store.Txn) (recoveryState, error) {
+	state, err := readExactState(ctx, tx)
+	if err != nil {
+		return recoveryState{}, err
+	}
+	if state.legacyDelete {
+		return recoveryState{}, errEvidence
+	}
+	return state, nil
+}
+
+func readExactState(ctx context.Context, tx store.Txn) (recoveryState, error) {
 	list, ok := tx.(store.Lister)
 	if !ok {
 		return recoveryState{}, store.ErrNotSupported
@@ -178,12 +197,14 @@ func readState(ctx context.Context, tx store.Txn) (recoveryState, error) {
 		ids[uid], revisions[row.Revision] = true, true
 		rows[row.Key] = row
 	}
-	// A Put leaves a row at the current generation. A Delete leaves only
-	// its receipt. Older deletions without a receipt are not recoverable.
-	if revisions["ckv-"+marker.Revision] != bytes.Equal(marker.Payload, []byte("{}")) {
+	// A current row requires a Put marker. Older writers also used {}
+	// for Delete, which required at least one prior Put of the removed key.
+	current := revisions["ckv-"+marker.Revision]
+	plain := bytes.Equal(marker.Payload, []byte("{}"))
+	if current && !plain || !current && generation < initialGeneration+2+uint64(len(rows)) {
 		return recoveryState{}, errEvidence
 	}
-	return recoveryState{RecoveryPoint{generation, objectDigest(objects)}, marker, rows}, nil
+	return recoveryState{legacyDelete: !current && plain, point: RecoveryPoint{generation, objectDigest(objects)}, marker: marker, rows: rows}, nil
 }
 
 func validMarker(raw []byte) bool {

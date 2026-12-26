@@ -58,7 +58,7 @@ func readRecoveryState(ctx context.Context, st store.Store, group string) (recov
 	}
 	state.NoKeys = len(rows) == 0
 	if !state.NoKeys {
-		state.Keys, err = callerkeys.ReadRecoveryPoint(ctx, st)
+		state.Keys, err = callerkeys.ReadExactPoint(ctx, st)
 		if err != nil {
 			return state, errRecovery
 		}
