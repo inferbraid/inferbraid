@@ -44,6 +44,7 @@ const status: Status = {
 }
 
 const liveSelections: ResourceSelection[] = [
+  { namespace: 'default', kind: 'entry', name: 'chat', revision: 'rev-1' },
   { namespace: 'default', kind: 'route', name: 'demo-model', revision: 'rev-route-1' },
 ]
 

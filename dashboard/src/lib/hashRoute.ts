@@ -115,7 +115,7 @@ export function parseHashRoute(hash: string): HashRoute {
       : { view, namespace: parts[1], name: parts[2] }
   }
   // A view-level namespace query keeps Overview and Request Logs in sync.
-  const releaseGroup = view === 'caller-keys' || view === 'overview' ? pickParam(params, 'releaseGroup') : undefined
+  const releaseGroup = view === 'caller-keys' || view === 'releases' || view === 'overview' ? pickParam(params, 'releaseGroup') : undefined
   const namespace = view === 'logs' ? undefined : pickParam(params, 'namespace', 'ns')
   return {
     view,
@@ -153,7 +153,7 @@ function formatRoute(route: HashRoute, path: string): string {
   } else if (route.namespace && !route.name && route.view !== 'logs') {
     base += `?namespace=${encodeURIComponent(route.namespace)}`
   }
-  if (route.releaseGroup && (route.view === 'overview' || route.view === 'caller-keys')) {
+  if (route.releaseGroup && (route.view === 'overview' || route.view === 'releases' || route.view === 'caller-keys')) {
     base += `${base.includes('?') ? '&' : '?'}releaseGroup=${encodeURIComponent(route.releaseGroup)}`
   }
   return base

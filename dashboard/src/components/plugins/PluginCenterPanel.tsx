@@ -12,6 +12,7 @@ import {
   type PluginSource,
 } from '../../lib/pluginSchema'
 import { Drawer } from '../Drawer'
+import { approvedSchema } from '../../lib/pluginSchema'
 import { SchemaConfigEditor } from '../SchemaConfigEditor'
 
 const sourceFilters: { id: PluginSource; label: string }[] = [
@@ -187,16 +188,16 @@ export function PluginSchemaDrawer({ plugin, onClose, onOpenView, onMountView }:
           <div className="stack gap-1">
             <p className="font-medium text-sm">ConfigSchema preview</p>
             <p className="hint">The same Form / JSON editor used by entry, route and pool mount forms.</p>
-            <SchemaConfigEditor
+            {approvedSchema(plugin) ? <SchemaConfigEditor
               schema={plugin.configSchema}
               mount={mount}
               onChange={setMount}
-            />
+            /> : <p>Read-only · schema {plugin.schemaStatus ?? 'unknown'} · sensitive policy {plugin.sensitivePolicy ?? 'unknown'}</p>}
           </div>
           <div className="stack gap-1">
             <p className="font-medium text-sm">Raw schema</p>
             <pre className="max-h-64 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-xs text-slate-100" data-testid="plugin-schema-json">
-              {plugin.configSchema ? JSON.stringify(plugin.configSchema, null, 2) : '{} (no configSchema returned by Admin)'}
+              {approvedSchema(plugin) ? JSON.stringify(plugin.configSchema, null, 2) : 'Schema unavailable for preview'}
             </pre>
           </div>
           {onOpenView && pluginState(plugin) === 'Publishable' ? (

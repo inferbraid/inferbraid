@@ -1,6 +1,7 @@
+import type { AdminClient } from '../../api/client'
+import { getReleaseGroups } from '../../lib/release'
 import { useMemo, useState } from 'react'
 import type { Entry, ModelRoute, ResourceSelection, Status } from '../../api/types'
-import { getReleaseGroups } from '../../lib/release'
 import { defaultDataBaseUrl } from '../../lib/dataPlane'
 import { QuickConnectDrawer } from './QuickConnectDrawer'
 
@@ -11,6 +12,11 @@ export interface ModelRow {
   routeName: string
   entryId: string
   entryHost?: string
+  listener?: string
+  prefix?: string
+  entryRevision?: string
+  appliedRevision?: string
+  authentication?: string
   releaseGroup?: string
   pools: Array<{ pool: string; weight: number }>
   operationId: string
@@ -28,10 +34,11 @@ export interface ModelGroup {
 }
 
 export interface ModelsHubPageProps {
+  client?: AdminClient
   entries: Entry[]
   routes: ModelRoute[]
   onOpenPlayground?: (model: string) => void
-  /** Release group status; used to derive published vs draft when no live plan projection is available. */
+  /** Group convergence alone cannot verify draft revisions. */
   status?: Status | null
   /** Optional converged plan projection (e.g. preview diff selected declarations). */
   liveSelections?: ResourceSelection[] | null
@@ -44,6 +51,7 @@ export interface ModelsHubPageProps {
 const L1_STAGES = ['match', 'filter', 'select', 'admit', 'failover', 'score', 'pick', 'postSchedule'] as const
 
 export function ModelsHubPage({
+  client,
   entries,
   routes,
   onOpenPlayground,
@@ -68,7 +76,7 @@ export function ModelsHubPage({
         <span className="muted">
           {liveSelections
             ? 'Published state comes from the converged plan selection.'
-            : 'Published state is derived from the converged release group; live availability follows the converged plan.'}
+            : 'Open Quick Connect to check the applied entry and route against release history.'}
         </span>
       </div>
       <div className="overflow-x-auto">
@@ -96,7 +104,7 @@ export function ModelsHubPage({
         </table>
       </div>
       {groups.length === 0 ? <p className="muted text-sm">No model routes in the snapshot yet.</p> : null}
-      <QuickConnectDrawer
+      <QuickConnectDrawer client={client} key={JSON.stringify(connectModel)}
         row={connectModel}
         dataBaseUrl={dataBaseUrl ?? defaultDataBaseUrl()}
         onClose={() => setConnectModel(null)}
@@ -128,7 +136,7 @@ function ModelGroupRows({
           <td className="py-2 pr-3 font-mono text-xs">{row.model}</td>
           <td className="py-2 pr-3">
             <span className={`badge ${row.published ? 'badge-ready' : 'badge-pending'}`} data-testid={`model-state-${row.model}`}>
-              {row.published ? 'Published' : 'Draft'}
+              {row.published ? 'Published' : 'Draft · application unverified'}
             </span>
           </td>
           <td className="py-2 pr-3 font-mono text-xs">{row.operationId || '—'}</td>
@@ -175,6 +183,7 @@ export function aggregateModelGroups(
   status?: Status | null,
   liveSelections?: ResourceSelection[] | null,
 ): ModelGroup[] {
+  const applied = new Map(getReleaseGroups(status).filter(g => g.converged).map(g => [g.releaseGroup, g.desiredRevision]))
   const entryByKey = new Map(entries.map((entry) => [`${entry.meta.namespace}/${entry.meta.name}`, entry]))
   const groups = new Map<string, ModelGroup>()
   for (const route of routes) {
@@ -189,6 +198,11 @@ export function aggregateModelGroups(
       routeName: route.meta.name,
       entryId,
       entryHost: entry?.spec.host,
+      listener: entry?.spec.listener,
+      prefix: entry?.spec.pathPrefix,
+      entryRevision: entry?.meta.revision,
+      authentication: entry?.spec.primaryAuth?.active,
+      appliedRevision: applied.get(entry?.spec.releaseGroup ?? ''),
       releaseGroup: entry?.spec.releaseGroup,
       pools: (route.spec.targets ?? []).map((target) => ({ pool: target.pool, weight: target.weight })),
       operationId: route.spec.operationId,
@@ -208,10 +222,11 @@ export function aggregateModelGroups(
 function isPublished(
   route: ModelRoute,
   entry: Entry | undefined,
-  status?: Status | null,
+  _status?: Status | null,
   liveSelections?: ResourceSelection[] | null,
 ): boolean {
-  if (liveSelections) {
+  if (liveSelections && entry && liveSelections.some(item => item.kind === 'entry' &&
+    item.namespace === entry.meta.namespace && item.name === entry.meta.name && item.revision === entry.meta.revision)) {
     return liveSelections.some((selection) =>
       selection.kind === 'route' &&
       selection.namespace === route.meta.namespace &&
@@ -219,8 +234,7 @@ function isPublished(
       selection.revision === route.meta.revision,
     )
   }
-  const group = getReleaseGroups(status).find((item) => item.releaseGroup === (entry?.spec.releaseGroup ?? ''))
-  return Boolean(group?.desiredRevision && group.converged)
+  return false
 }
 
 function summarizeL1(route: ModelRoute): string[] {

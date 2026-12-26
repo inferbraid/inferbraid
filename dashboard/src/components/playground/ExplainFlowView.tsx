@@ -104,6 +104,11 @@ function buildFlowLanes(
   rawEvents.forEach((event, index) => {
     const stage = event.stage ?? 'stage'
     const status = event.status ?? 'unknown'
+    if (stage === 'Score' && status === 'unsupported') {
+      l2.steps.push({ key: 'skip-' + index, label: 'Score', status: 'Skipped · external scoring is not simulated', changed: false, details: [] })
+      return
+    }
+    if (!['Match', 'Filter', 'Select', 'Score', 'Pick'].includes(stage)) return
     const detail = event.detail ?? {}
     if (status === 'skipped_l2') skippedL2 = true
     if (phase === 'l1' && stage === 'Select' && detail.selectedId) sawL1Select = true

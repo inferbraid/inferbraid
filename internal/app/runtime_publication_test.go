@@ -28,6 +28,15 @@ import (
 )
 
 func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.T) {
+	testPublicationStream(t, false)
+}
+
+func TestCancelledStreamFinishesPinnedLease(t *testing.T) {
+	testPublicationStream(t, true)
+}
+
+func testPublicationStream(t *testing.T, cancelStream bool) {
+	t.Helper()
 	st, err := sqlite.Open(filepath.Join(t.TempDir(), "publication.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -61,6 +70,7 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 
 	received := make(chan string, 4)
 	endStream := make(chan struct{})
+	stopped := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		received <- auth
@@ -75,6 +85,7 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 		case <-endStream:
 			_, _ = io.WriteString(w, "data: [DONE]\n\n")
 		case <-r.Context().Done():
+			close(stopped)
 		}
 	}))
 	defer upstream.Close()
@@ -210,7 +221,16 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 	if op := tick(); !op.DataPlaneDraining || op.InstanceDrained {
 		t.Fatalf("stream did not hold instance drain open: %+v", op)
 	}
-	close(endStream)
+	if cancelStream {
+		stream.Body.Close()
+		select {
+		case <-stopped:
+		case <-time.After(2 * time.Second):
+			t.Fatal("upstream did not stop on cancellation")
+		}
+	} else {
+		close(endStream)
+	}
 	select {
 	case id := <-old.finish:
 		if id != "old" {
@@ -223,9 +243,16 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 		t.Fatalf("blocked lease finish did not hold drain and old plugin open: %+v", op)
 	}
 	close(finishGate)
-	body, err := io.ReadAll(stream.Body)
-	if err != nil || !strings.Contains(string(body), "[DONE]") {
-		t.Fatalf("old SSE = %s, error = %v", body, err)
+	if !cancelStream {
+		body, err := io.ReadAll(stream.Body)
+		if err != nil || !strings.Contains(string(body), "[DONE]") {
+			t.Fatalf("old SSE = %s, error = %v", body, err)
+		}
+	} else {
+		deadline := time.Now().Add(time.Second)
+		for !rt.coordinator.PlanDrained("old") && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	if op := tick(); !op.InstanceDrained {
 		t.Fatalf("drain did not complete after lease finish: %+v", op)

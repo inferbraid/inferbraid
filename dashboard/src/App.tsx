@@ -1,3 +1,5 @@
+import { PluginDeclarations } from './components/PluginDeclarations'
+import { ExecutionEvidence } from './components/ExecutionEvidence'
 import { ReleaseDetail } from './components/releases/ReleaseLink'
 import { actionIssue, grantKey, type Capabilities } from './lib/capabilities'
 import { useAdminCard } from './lib/useAdminCard'
@@ -801,6 +803,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
           />
         ) : null}
 
+        {view === 'logs' && <ExecutionEvidence key={JSON.stringify(logsFilter)} client={client} access={access} initial={logsFilter ?? { namespace }} />}
         {view === 'logs' ? (
           <LogsPage
             client={client}
@@ -815,7 +818,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
         ) : null}
 
         {view === 'models' && inventory.value ? (
-          <ModelsHubPage
+          <ModelsHubPage client={client}
             entries={snapshot.entries}
             routes={snapshot.routes}
             status={status}
@@ -825,6 +828,9 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
           />
         ) : null}
 
+        {view === 'plugins' && client.can('plugins.read') &&
+          <a className="btn" href={formatCanonicalHashRoute({ view: 'plugin' })}>Manage declarations</a>}
+        {view === 'plugin' && <PluginDeclarations client={client} versions={snapshot.plugins} catalog={builtinPlugins} refresh={refreshAfterWrite} />}
         {view === 'plugins' && !catalogLocked ? (
           <PluginCenterPage
             plugins={builtinPlugins}
@@ -944,7 +950,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             activeTab={releaseTab}
             onTabChange={(tab) => openView(tab === 'history' ? 'releases' : 'publish')}
             historyTab={
-              <ReleasesHistoryPage
+              <ReleasesHistoryPage key={initialGroup} initialGroup={initialGroup}
                 client={client}
                 status={status}
                 currentSelections={completeInventory ? (releaseGroup) => releaseSelections(snapshot, releaseGroup) : undefined}

@@ -24,6 +24,7 @@ export interface Capabilities {
 
 export const telemetryActions = {
   'telemetry.overview': 'telemetry.read',
+  'telemetry.executions': 'telemetry.logs.read',
   'telemetry.logs': 'telemetry.logs.read',
   'telemetry.callerKeyStats': 'telemetry.caller-keys.read',
   'observer.export': 'telemetry.export',

@@ -376,7 +376,7 @@ export function EntryForm({
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={locked || Boolean(builtinPlugins && !dynamicObservers.includes(plugin))}
+                  disabled={locked || !schemaForPlugin(builtinPlugins, plugin) || !dynamicObservers.includes(plugin)}
                   data-testid={`observer-${plugin}`}
                   onChange={(event) => {
                     setObservers((prev) => (
@@ -395,7 +395,7 @@ export function EntryForm({
         {observers.map((plugin) => {
           const schema = schemaForPlugin(builtinPlugins, plugin)
           const known = Boolean(findPlugin(builtinPlugins, plugin))
-          if (!known || !dynamicObservers.includes(plugin)) return null
+          if (!schema || !known || !dynamicObservers.includes(plugin)) return null
           return (
             <div key={`${plugin}-config`} className="mt-2 rounded-lg border border-slate-200 p-3" data-testid={`observer-config-${plugin}`}>
               <p className="muted mb-2 text-xs"><code>{plugin}</code> configuration</p>

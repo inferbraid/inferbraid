@@ -1,3 +1,5 @@
+import type { ExecutionPage, ExecutionScope, PluginImpact, PluginVersion } from './types'
+
 import { gatewayExplain, gatewayRelease, gatewayStatus } from './projections'
 import { actionIssue, current, denied, expired, grantKey, type Capabilities } from '../lib/capabilities'
 import { parseConfigJson } from '../lib/configJson'
@@ -35,6 +37,11 @@ import type {
   Status,
 } from './types'
 import { ErrorCodes } from './types'
+
+function pluginPath(ns: string, name: string, version: string) {
+  if (![ns, name, version].every(value => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(value))) throw Error('Invalid plugin identity')
+  return `/admin/v1/namespaces/${enc(ns)}/plugins/${enc(name)}/versions/${enc(version)}`
+}
 
 export class AdminAPIError extends Error {
   readonly api: APIError
@@ -182,6 +189,37 @@ export class AdminClient {
       throw new Error('Invalid plugin catalog')
     }
     return res.plugins
+  }
+
+  async executions(scope: ExecutionScope): Promise<ExecutionPage> {
+    const { namespace, releaseGroup, requestId, attemptId } = scope
+    if (!namespace || !releaseGroup || !requestId) throw Error('Missing execution scope')
+    await this.requireAction('telemetry.executions', namespace, releaseGroup)
+    const query = new URLSearchParams({ namespace, releaseGroup, requestId })
+    if (attemptId) query.set('attemptId', attemptId)
+    return this.request('GET', '/admin/v1/telemetry/executions?' + query)
+  }
+
+  async getPluginVersion(ns: string, name: string, version: string): Promise<PluginVersion> {
+    await this.requireAction('plugins.read', ns)
+    return this.request('GET', pluginPath(ns, name, version))
+  }
+
+  async pluginImpact(ns: string, name: string, version: string, releaseGroup: string): Promise<PluginImpact> {
+    if (!releaseGroup) throw Error('Missing release group')
+    await this.requireAction('plugins.read', ns, releaseGroup)
+    return this.request('GET', pluginPath(ns, name, version) + '/impact?' + new URLSearchParams({ releaseGroup }))
+  }
+
+  async putPluginVersion(ns: string, name: string, spec: PluginVersion['spec'], ifMatch?: string): Promise<PluginVersion> {
+    await this.requireAction('plugins.write', ns)
+    return this.request('PUT', pluginPath(ns, name, spec.version), { body: spec, ifMatch })
+  }
+
+  async deletePluginVersion(ns: string, name: string, version: string, ifMatch: string) {
+    if (!ifMatch) throw Error('Missing revision')
+    await this.requireAction('plugins.delete', ns)
+    await this.request<void>('DELETE', pluginPath(ns, name, version), { ifMatch, expectEmpty: true })
   }
 
   async getEntry(ns: string, id: string): Promise<Entry> {
