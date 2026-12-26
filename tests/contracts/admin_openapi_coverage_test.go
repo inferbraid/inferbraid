@@ -233,7 +233,7 @@ func TestAdminOpenAPICredentialAndSnapshot(t *testing.T) {
 	server.Credentials = credentials.NewStore(server.Store, keys)
 	server.CallerKeys = callerkeys.NewAuthority(server.Store)
 	server.Tokens["snapshot-reader"] = admin.TokenGrant{
-		Subject: "reader", Permissions: map[string]bool{adminv1.PermissionSnapshotRead: true},
+		Subject: "reader", Permissions: map[string]bool{adminv1.PermissionSnapshotRead: true, adminv1.PermissionEntryRead: true, adminv1.PermissionCredentialRead: true, adminv1.PermissionCallerKeyRead: true},
 		Namespaces: map[string]bool{"default": true},
 	}
 	handler := server.Handler()

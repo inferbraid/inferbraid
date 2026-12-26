@@ -37,7 +37,21 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, unavailableError("snapshot list failed"))
 		return
 	}
+	// Snapshot access opens the container. Each collection still requires
+	// its own read action, and denied collections stay empty.
+	reads := map[string]string{
+		"Entry": adminv1.PermissionEntryRead, "BackendPool": adminv1.PermissionPoolRead,
+		"credential": adminv1.PermissionCredentialRead, callerkeys.StoreKind: adminv1.PermissionCallerKeyRead,
+		"ModelRoute": adminv1.PermissionRouteRead, "PluginVersion": adminv1.PermissionPluginRead,
+	}
 	for _, obj := range objects {
+		action, known := reads[obj.Key.Kind]
+		if !known || !grant.Allows(action, obj.Key.Namespace, s.localGroup()) {
+			continue
+		}
+		if !grant.visible(obj.Key.Kind, obj.Payload) {
+			continue
+		}
 		switch obj.Key.Kind {
 		case "Entry":
 			// Caller key material is write-only; snapshots carry only metadata.

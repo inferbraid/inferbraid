@@ -140,3 +140,31 @@ func TestHandleGetReleaseWithoutCoordinatorKeepsExistingBehavior(t *testing.T) {
 		t.Fatalf("missing coordinator added detail fields: %s", res.Body.String())
 	}
 }
+
+func TestRestrictedDetailRequiresVisibleEvidence(t *testing.T) {
+	for _, plan := range []string{"", "{}", `{"selectedDeclarations":[{"namespace":"hidden","name":"private-marker"}]}`} {
+		s := newReleaseDetailServer(t, historySnapshot(map[string]release.ReleaseRecord{"rel-1": {ReleaseGroup: "local", Plan: []byte(plan)}}))
+		res := getReleaseDetail(t, s, "scoped")
+		if res.Code != 403 || strings.Contains(res.Body.String(), "candidate-1") {
+			t.Fatal(res.Code, res.Body.String())
+		}
+	}
+}
+
+func TestPublishPermissionCannotRestoreHistory(t *testing.T) {
+	s := admin.New(openStore(t), registry.New())
+	submitter := &releaseSubmitterStub{}
+	s.ReleaseSubmitter = submitter
+	s.Tokens["writer"] = admin.TokenGrant{Subject: "writer", Permissions: map[string]bool{adminv1.PermissionReleaseCreate: true}, Namespaces: map[string]bool{"a": true}, ReleaseGroups: map[string]bool{"default": true}}
+	const path = "/admin/v1/namespaces/a/entries/same"
+	rev := putRevision(t, s.Handler(), path, adminv1.EntrySpec{})
+	if res := requestJSON(t, s.Handler(), "PUT", path, "test-token", rev, adminv1.EntrySpec{Host: "new.example.test"}); res.Code != 200 {
+		t.Fatal(res.Code)
+	}
+	for _, ns := range []string{"a", "b"} {
+		req := adminv1.ReleaseRequest{RequestID: "restore", Selections: []adminv1.ResourceSelection{{Namespace: ns, Kind: "entry", Name: "same", Revision: rev}}}
+		if res := requestJSON(t, s.Handler(), "POST", "/admin/v1/releases", "writer", "", req); res.Code != 403 || submitter.calls != 0 {
+			t.Fatal(res.Code, submitter.calls)
+		}
+	}
+}

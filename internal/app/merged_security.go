@@ -166,7 +166,16 @@ func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token 
 		}
 		path := pathpkg.Clean("/" + r.URL.Path)
 		if path == "/admin" || strings.HasPrefix(path, "/admin/") || (strict && path == "/statusz") {
-			if grant := crdSourceGrant(server, bearerFromRequest(r)); grant.AllowCRDSource {
+			w.Header().Set("Cache-Control", "no-store")
+			grant := crdSourceGrant(server, bearerFromRequest(r))
+			if grant.Subject != "" {
+				_, pattern := server.Mux.Handler(r)
+				if len(r.Header.Values("Authorization")) != 1 || (r.URL.Path == "/admin/v1/status" && !grant.Allows(adminv1.PermissionStatusRead, "", "")) || (pattern == "" && bearerFromRequest(r) != token) {
+					writeAppJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+					return
+				}
+			}
+			if grant.AllowCRDSource {
 				if !operatorAdminRoute(server, r, grant) {
 					writeAppJSON(w, http.StatusForbidden, &adminv1.APIError{
 						Code: adminv1.ErrorForbidden, Status: http.StatusForbidden,
@@ -174,7 +183,7 @@ func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token 
 					})
 					return
 				}
-			} else if (strict || (token != "" && token != localAdminToken)) && !authorizeAppAdmin(w, r, token) {
+			} else if grant.Subject == "" && (strict || (token != "" && token != localAdminToken)) && !authorizeAppAdmin(w, r, token) {
 				return
 			}
 		}

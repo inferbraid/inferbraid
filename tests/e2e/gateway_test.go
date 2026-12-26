@@ -206,6 +206,9 @@ func getRaw(t *testing.T, client *http.Client, url string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.HasPrefix(req.URL.Path, "/admin/") {
+		req.Header.Set("Authorization", "Bearer test-token")
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)

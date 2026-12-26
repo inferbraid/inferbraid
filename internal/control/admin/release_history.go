@@ -24,7 +24,7 @@ func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if len(grant.ReleaseGroups) != 0 && !grant.ReleaseGroups[releaseGroup] {
+	if grant.AllowCRDSource || len(grant.ReleaseGroups) != 0 && !grant.ReleaseGroups[releaseGroup] {
 		writeAPIError(w, &adminv1.APIError{
 			Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden,
 		})
@@ -53,6 +53,7 @@ func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, notFoundError("release group"))
 		return
 	}
+	snapshot.ReleaseGroup = releaseGroup
 	items := releaseHistoryItems(snapshot, grant)
 	sort.Slice(items, func(i, j int) bool {
 		left, right := releaseHistoryTime(items[i].CommittedAt), releaseHistoryTime(items[j].CommittedAt)
@@ -200,7 +201,7 @@ func selectionsForGrant(
 			Revision:  selected.Revision,
 		})
 	}
-	if len(grant.Namespaces) != 0 && len(plan.SelectedDeclarations) > 0 && len(selections) == 0 {
+	if len(grant.Namespaces) != 0 && len(selections) == 0 {
 		return nil, false
 	}
 	sort.Slice(selections, func(i, j int) bool {

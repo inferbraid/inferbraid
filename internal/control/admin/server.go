@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"strings"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/control/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
 	"github.com/inferbraid/inferbraid/internal/control/discovery"
+	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/control/telemetry"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
@@ -151,14 +151,24 @@ func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-func (s *Server) handleVersion(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" {
+		if _, ok := s.authorize(w, r, PermissionCatalog, "", ""); !ok {
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"version": version.String(),
 		"store":   storeName(s.Store),
 	})
 }
 
-func (s *Server) handlePlugins(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" {
+		if _, ok := s.authorize(w, r, PermissionCatalog, "", ""); !ok {
+			return
+		}
+	}
 	type item struct {
 		Name             string          `json:"name"`
 		Version          string          `json:"version"`
@@ -238,7 +248,12 @@ func (s *Server) handlePlugins(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"plugins": out})
 }
 
-func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" {
+		if _, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", ""); !ok {
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":   version.String(),
 		"store":     storeName(s.Store),
@@ -248,35 +263,42 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request) {
+	grant, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", r.PathValue("group"))
+	if !ok {
+		return
+	}
 	if s.Coordinator == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "coordinator_unconfigured"})
 		return
 	}
 	group := r.PathValue("group")
-	value := reflect.ValueOf(s.Coordinator)
-	if value.Kind() == reflect.Pointer {
-		value = value.Elem()
-	}
-	field := value.FieldByName("ReleaseGroup")
-	if group == "" || !field.IsValid() || field.Kind() != reflect.String || group != field.String() {
+	reader, ok := s.Coordinator.(ReleaseCoordinatorSnapshot)
+	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "release_group_not_found"})
 		return
 	}
-	method := reflect.ValueOf(s.Coordinator).MethodByName("Snapshot")
-	if !method.IsValid() {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "coordinator_status_unavailable"})
+	snap := reader.Snapshot()
+	if group == "" || snap.ReleaseGroup != group {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "release_group_not_found"})
 		return
 	}
-	results := method.Call(nil)
-	if len(results) != 1 {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "coordinator_status_invalid"})
-		return
+	if grant.AllowCRDSource || len(grant.Namespaces)+len(grant.ReleaseGroups) > 0 {
+		snap.Releases = map[string]release.ReleaseRecord{}
+		snap.CommitRecords = []release.CommitRecord{}
+		snap.PlanReferences = map[string][]string{}
+		snap.Warming = nil
+		snap.Error = ""
 	}
-	writeJSON(w, http.StatusOK, results[0].Interface())
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func allPermissions() map[string]bool {
 	return map[string]bool{
+		PermissionCatalog:                    true,
+		PermissionLogs:                       true,
+		PermissionStats:                      true,
+		PermissionExport:                     true,
+		PermissionRollback:                   true,
 		adminv1.PermissionCredentialWrite:    true,
 		adminv1.PermissionCredentialRead:     true,
 		adminv1.PermissionCredentialDelete:   true,

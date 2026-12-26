@@ -14,7 +14,7 @@ import (
 var errTelemetryWindow = errors.New("from must be before to and span at most 30 days")
 
 func (s *Server) handleTelemetryStatus(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authorize(w, r, adminv1.PermissionTelemetryRead, "", ""); !ok {
+	if _, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", ""); !ok {
 		return
 	}
 	if s.TelemetryStore == nil {
@@ -27,10 +27,10 @@ func (s *Server) handleTelemetryStatus(w http.ResponseWriter, r *http.Request) {
 // authorizeTelemetry applies the namespace and releaseGroup grant scopes. A
 // scoped token must name an authorized namespace and releaseGroup explicitly;
 // otherwise the SQL WHERE clause would widen the authorized identity scope.
-func (s *Server) authorizeTelemetry(w http.ResponseWriter, r *http.Request) (namespace, releaseGroup string, allowed bool) {
+func (s *Server) authorizeTelemetry(w http.ResponseWriter, r *http.Request, action string) (namespace, releaseGroup string, allowed bool) {
 	namespace = strings.TrimSpace(r.URL.Query().Get("namespace"))
 	releaseGroup = strings.TrimSpace(r.URL.Query().Get("releaseGroup"))
-	grant, ok := s.authorize(w, r, adminv1.PermissionTelemetryRead, namespace, releaseGroup)
+	grant, ok := s.authorize(w, r, action, namespace, releaseGroup)
 	if !ok {
 		return "", "", false
 	}
@@ -55,7 +55,7 @@ func (s *Server) authorizeTelemetry(w http.ResponseWriter, r *http.Request) (nam
 }
 
 func (s *Server) handleTelemetryOverview(w http.ResponseWriter, r *http.Request) {
-	namespace, releaseGroup, ok := s.authorizeTelemetry(w, r)
+	namespace, releaseGroup, ok := s.authorizeTelemetry(w, r, adminv1.PermissionTelemetryRead)
 	if !ok {
 		return
 	}
@@ -79,7 +79,7 @@ func (s *Server) handleTelemetryOverview(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleTelemetryLogs(w http.ResponseWriter, r *http.Request) {
-	namespace, releaseGroup, ok := s.authorizeTelemetry(w, r)
+	namespace, releaseGroup, ok := s.authorizeTelemetry(w, r, PermissionLogs)
 	if !ok {
 		return
 	}
@@ -135,7 +135,7 @@ func (s *Server) handleTelemetryLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTelemetryCallerKeyStats(w http.ResponseWriter, r *http.Request) {
-	namespace, releaseGroup, ok := s.authorizeTelemetry(w, r)
+	namespace, releaseGroup, ok := s.authorizeTelemetry(w, r, PermissionStats)
 	if !ok {
 		return
 	}

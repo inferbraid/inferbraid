@@ -822,7 +822,7 @@ func cpAdminHandler(
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		operatorStatus := r.Method == http.MethodGet &&
-			(r.URL.Path == "/admin/v1/status" || strings.HasPrefix(r.URL.Path, "/admin/v1/release-groups/"))
+			r.URL.Path == "/admin/v1/status"
 		protectedStatus := operatorStatus || (r.Method == http.MethodGet &&
 			(r.URL.Path == "/admin/v1/diagnostics" || r.URL.Path == "/admin/v1/grpc-status"))
 		operatorAuthorized := operatorStatus && appBearerMatches(r, runtime.operatorToken)

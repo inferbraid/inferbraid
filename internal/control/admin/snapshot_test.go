@@ -14,12 +14,12 @@ func TestSnapshotRespectsNamespaceGrant(t *testing.T) {
 	handler := server.Handler()
 	server.Tokens["scoped-reader"] = admin.TokenGrant{
 		Subject:     "scoped-reader",
-		Permissions: map[string]bool{adminv1.PermissionSnapshotRead: true},
+		Permissions: map[string]bool{adminv1.PermissionSnapshotRead: true, adminv1.PermissionEntryRead: true},
 		Namespaces:  map[string]bool{"allowed": true, "denied": false},
 	}
 	server.Tokens["empty-scope-reader"] = admin.TokenGrant{
 		Subject:     "empty-scope-reader",
-		Permissions: map[string]bool{adminv1.PermissionSnapshotRead: true},
+		Permissions: map[string]bool{adminv1.PermissionSnapshotRead: true, adminv1.PermissionEntryRead: true},
 		Namespaces:  map[string]bool{"": true, "denied": false},
 	}
 	server.Tokens["unprivileged-reader"] = admin.TokenGrant{
