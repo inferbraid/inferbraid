@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/inferbraid/inferbraid/internal/control/expiry"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
@@ -441,7 +442,8 @@ func (s *Service) Expire(ctx context.Context, id string, now time.Time) (Operati
 			out = op
 			return op, "", nil
 		}
-		if op.InstanceDrained || op.TerminationConfirmed {
+		// Another CP may have expired the same operation since List.
+		if op.InstanceDrained || op.TerminationConfirmed || op.State == StateExpired || op.State == StateTerminated {
 			out = op
 			return op, "", nil
 		}
@@ -468,6 +470,9 @@ func (s *Service) ExpireAll(ctx context.Context, now time.Time) ([]Operation, er
 	}
 	expired := make([]Operation, 0)
 	for _, object := range objects {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var op Operation
 		if err := json.Unmarshal(object.Payload, &op); err != nil {
 			return nil, fmt.Errorf("withdrawal: decode %q: %w", object.Key.Name, err)
@@ -485,24 +490,12 @@ func (s *Service) ExpireAll(ctx context.Context, now time.Time) ([]Operation, er
 	return expired, nil
 }
 
-// RunExpiryLoop drives withdrawal expiration in merged and split control
-// planes without depending on ingress or data-plane confirmation traffic.
+// RunExpiryLoop retries failed scans until cancellation, independently of DP reports.
 func (s *Service) RunExpiryLoop(ctx context.Context, interval time.Duration) error {
-	if interval <= 0 {
-		interval = time.Second
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case now := <-ticker.C:
-			if _, err := s.ExpireAll(ctx, now.UTC()); err != nil && ctx.Err() == nil {
-				return err
-			}
-		}
-	}
+	return expiry.Run(ctx, "withdrawal", interval, func(ctx context.Context, now time.Time) error {
+		_, err := s.ExpireAll(ctx, now)
+		return err
+	})
 }
 
 // MayReplace reports whether replacement may continue for this operation.
