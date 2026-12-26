@@ -33,14 +33,19 @@ export function PluginCenterPanel({ plugins, registeredCount, canRead = true, ca
   const t = usePluginCopy()
   const [category, setCategory] = useState<PluginCategoryId>('all')
   const [source, setSource] = useState<PluginSource>('all')
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState('')
   const [selected, setSelected] = useState<BuiltinPluginInfo | null>(null)
 
   const filtered = useMemo(() => plugins.filter((plugin) => {
     if (category !== 'all' && !categoryMatches(plugin, category)) return false
     if (source === 'builtin' && isExternalPlugin(plugin)) return false
     if (source === 'external' && !isExternalPlugin(plugin)) return false
-    return true
-  }), [plugins, category, source])
+    if (status && pluginState(plugin) !== status) return false
+    const term = query.trim().toLowerCase()
+    return !term || [pluginKey(plugin), plugin.displayName, plugin.category, ...pluginStages(plugin), plugin.note]
+      .some(value => value?.toLowerCase().includes(term))
+  }), [plugins, category, source, status, query])
 
   return (
     <div className="stack gap-4" data-testid="plugin-center">
@@ -69,9 +74,18 @@ export function PluginCenterPanel({ plugins, registeredCount, canRead = true, ca
             </button>
           ))}
         </div>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-[1fr_10rem_11rem]">
+        <input type="search" value={query} onChange={event => setQuery(event.target.value)}
+          aria-label={t.search} placeholder={t.search} />
+        <select aria-label={t.statusFilter} value={status} onChange={event => setStatus(event.target.value)}>
+          <option value="">{t.allStates}</option>
+          {(['Publishable', 'Registered', 'Host-Managed'] as const).map(state =>
+            <option key={state} value={state}>{t[state]}</option>)}
+        </select>
         <select
           aria-label={t.filter}
-          className="w-auto min-w-[150px] py-1.5 text-xs"
+          className="min-w-0"
           data-testid="plugin-source-filter"
           value={source}
           onChange={(event) => setSource(event.target.value as PluginSource)}

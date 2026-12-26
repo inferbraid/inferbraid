@@ -1,6 +1,12 @@
 import { useI18n } from '../../i18n'
 
 const en = {
+  search: 'Search by name, category or stage', statusFilter: 'Filter by status', allStates: 'All states',
+  technical: 'View Admin API request', summary: 'Version status', presence: 'Catalog', declaration: 'Declaration',
+  references: 'References', runtimeCheck: 'Runtime', found: 'Listed', unavailableVersion: 'No unique match',
+  exists: 'Draft found', absentDraft: 'Not created', uncheckedDraft: 'Not checked', checkRuntime: 'Verify in release history',
+  configure: 'Mount in a resource', rollout: 'Preview and verify', back: 'Back to plugin center',
+  metadataOnly: 'Registration saves only the version and implementation details. Configuration stays read-only.',
   catalog: 'Catalog visibility shows local capabilities only. Check the declaration, references and release evidence separately.',
   manage: 'Manage declarations', select: 'Review declaration', denied: 'Request plugins.read for this scope.',
   filter: 'Filter plugins by source', categories: 'Plugin category', sources: ['All sources', 'Builtin', 'External gRPC'],
@@ -39,6 +45,12 @@ const en = {
 }
 
 const zh: typeof en = {
+  search: '搜索名称、类别或阶段', statusFilter: '按状态筛选', allStates: '全部状态',
+  technical: '查看 Admin API 请求', summary: '版本状态', presence: '目录', declaration: '版本声明',
+  references: '挂载引用', runtimeCheck: '运行状态', found: '目录可见', unavailableVersion: '未唯一匹配',
+  exists: '已有草稿', absentDraft: '尚未创建', uncheckedDraft: '待查询', checkRuntime: '请核对发布记录',
+  configure: '挂载到资源', rollout: '发布与验证', back: '返回插件中心',
+  metadataOnly: '注册只保存版本和实现信息。插件配置仍为只读。',
   catalog: '目录仅显示本地能力。声明、引用和发布生效情况需分别核实。',
   manage: '管理声明', select: '查看或注册声明', denied: '请申请当前范围的 plugins.read 权限。',
   filter: '按来源筛选插件', categories: '插件类别', sources: ['全部来源', '内置', '外置 gRPC'],
@@ -52,8 +64,8 @@ const zh: typeof en = {
   locked: '配置只读。请联系宿主管理员提供已批准的 Schema 和 deny 策略。',
   policy: '敏感策略', unknown: '未知', title: '插件版本声明',
   namespace: '命名空间', releaseGroup: '发布组', name: '名称', version: '版本',
-  choose: '选择目录版本', scope: '请填写四项标识。发布组用于查询影响范围，不属于声明标识。',
-  notFound: '未找到声明，请核对标识和 Admin 接口支持情况后再注册。',
+  choose: '选择目录版本', scope: '请选择命名空间和发布组，并核对插件名称及版本。发布组仅用于查询影响范围。',
+  notFound: '未找到声明，请核对名称、版本和实现 ID。',
   load: '加载声明和影响范围', reload: '重新加载并核对', create: '新建声明',
   revision: '修订', fresh: '新建', implementation: '实现 ID', permissions: '权限（英文逗号分隔）',
   save: '保存草稿', discard: '放弃修改', remove: '删除草稿', confirm: '确认删除该修订的声明？',
@@ -64,12 +76,12 @@ const zh: typeof en = {
   listed: '清单已有声明，请加载并核对当前修订。', unchecked: '声明尚未核实，请先加载再创建。',
   owner: '由外部来源管理，请在所属来源修改。', write: '请申请 plugins.write 权限后注册或编辑。',
   absent: '目录没有匹配版本，请检查控制面及各数据面的安装情况。',
-  ready: '待确认元数据', register: '创建元数据草稿', confirmCreate: '确认仅创建以下元数据草稿？不会挂载或发布。',
-  created: '元数据草稿已创建。请前往挂载页，挂载后再加载影响范围。尚未发布。',
+  ready: '可注册版本草稿', register: '注册版本草稿', confirmCreate: '确认仅创建以下元数据草稿？不会挂载或发布。',
+  created: '已注册版本草稿，尚未发布。挂载后请重新加载声明，核对影响范围。',
   refresh: '请刷新清单。', useDefault: '使用命名空间 default',
-  groupHint: '请填写目标入口的发布组。首次使用默认部署时，请在概览核实是否为 default。',
+  groupHint: '发布组请与目标入口保持一致，可在监控大盘查看。',
   unsupported: '无法创建元数据，请联系宿主管理员核对目录标识和策略标记。',
-  example: '请核对已安装的实现 ID，加载声明检查版本是否已存在。创建请求不含配置、凭据或套接字。',
+  example: '先加载声明，确认该版本是否已注册。',
   path: '在相同命名空间挂载声明版本。配置只读时请联系管理员核对挂载。',
   score: '自托管池 → l2Pipeline.score', check: '选择同一发布组，预览变更，由发布者检查预热和提交结果。逐个核对数据面已应用的修订及请求证据。运行情况未知。',
   preview: '预览与发布', history: '发布历史', verify: '验证收敛',

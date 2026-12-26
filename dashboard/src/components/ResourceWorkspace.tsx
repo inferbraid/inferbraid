@@ -202,7 +202,6 @@ export function ResourceWorkspace({
         canDelete={canDelete}
         catalogLocked={catalogLocked}
         resources={resources}
-        builtinPlugins={builtinPlugins}
         routes={routes}
         query={query}
         onQuery={setQuery}
@@ -285,7 +284,7 @@ export function ResourceWorkspace({
 }
 
 function KindPage({
-  kind, resources, canWrite, canDelete, catalogLocked, builtinPlugins, routes, query, onQuery, selectedKey, selectedResource, refreshing, onRefresh, onCreate,
+  kind, resources, canWrite, canDelete, catalogLocked, routes, query, onQuery, selectedKey, selectedResource, refreshing, onRefresh, onCreate,
   onOpenPreset, onSelect, onCloseInspector, onDeleteRequest, onOpenView, loading, error, children, rowExtras,
   routeFilter, onRouteFilter,
 }: {
@@ -294,7 +293,6 @@ function KindPage({
   canWrite?: boolean
   canDelete?: boolean
   catalogLocked?: boolean
-  builtinPlugins: BuiltinPluginInfo[]
   routes?: ModelRoute[]
   query: string
   onQuery: (query: string) => void
@@ -364,9 +362,6 @@ function KindPage({
             ))}
           </div>
         </section>
-      ) : null}
-      {kind === 'plugin' && !catalogLocked ? (
-        <BuiltinPluginsSection plugins={builtinPlugins} refreshing={refreshing} onRefresh={onRefresh} />
       ) : null}
       <section className="panel min-w-0 overflow-hidden" aria-labelledby="inventory-title" aria-busy={refreshing}>
         <div className="p-4 sm:p-5">
@@ -499,140 +494,5 @@ function EditResourceDialog({
         <div className="min-w-0" key={selectedKey}>{children}</div>
       )}
     </EditorDialog>
-  )
-}
-
-function BuiltinPluginsSection({
-  plugins,
-  refreshing,
-  onRefresh,
-}: {
-  plugins: BuiltinPluginInfo[]
-  refreshing: boolean
-  onRefresh: () => void
-}) {
-  const [filter, setFilter] = useState<'all' | 'publishable' | 'registered'>('all')
-  const [category, setCategory] = useState<string>('all')
-  const [search, setSearch] = useState('')
-
-  const categories = [...new Set(plugins.map((p) => p.category))].sort()
-  const publishableCount = plugins.filter((p) => p.publishable).length
-  const registeredCount = plugins.length - publishableCount
-
-  const visible = plugins.filter((p) => {
-    if (filter === 'publishable' && !p.publishable) return false
-    if (filter === 'registered' && p.publishable) return false
-    if (category !== 'all' && p.category !== category) return false
-    const q = search.trim().toLowerCase()
-    if (!q) return true
-    return `${p.key} ${p.name} ${p.category} ${p.stages?.join(' ') ?? ''} ${p.note ?? ''}`.toLowerCase().includes(q)
-  })
-
-  return (
-    <section className="panel min-w-0 overflow-hidden" aria-labelledby="builtin-plugins-title" data-testid="builtin-plugins-section">
-      <div className="p-4 sm:p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="builtin-plugins-title">Built-in plugins</h2>
-            <p className="muted mt-0.5 text-xs">
-              Live catalog from <code>GET /admin/v1/plugins</code> — {plugins.length} total ({publishableCount} publishable, {registeredCount} registered only).
-            </p>
-          </div>
-          <div className="actions">
-            <button type="button" className="btn" onClick={onRefresh} disabled={refreshing}>
-              <RefreshCw size={15} className={refreshing ? 'motion-safe:animate-spin' : ''} aria-hidden="true" /> Refresh
-            </button>
-          </div>
-        </div>
-
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
-            {([
-              ['all', `All (${plugins.length})`],
-              ['publishable', `Publishable (${publishableCount})`],
-              ['registered', `Registered (${registeredCount})`],
-            ] as const).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-                  filter === value
-                    ? 'bg-white text-slate-950 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-                onClick={() => setFilter(value)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <select
-            aria-label="Filter built-in plugins by category"
-            className="w-auto min-w-[140px] py-1.5 text-xs"
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-          >
-            <option value="all">All categories</option>
-            {categories.map((cat) => (
-              <option key={cat} value={cat}>{cat}</option>
-            ))}
-          </select>
-          <div className="relative min-w-[180px] flex-1">
-            <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-            <input
-              type="search"
-              className="py-1.5 pl-8 text-xs"
-              placeholder="Search built-in plugin…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search built-in plugins"
-            />
-          </div>
-        </div>
-      </div>
-
-      {visible.length === 0 ? (
-        <div className="border-t border-slate-200 p-6 text-center">
-          <p className="muted">No built-in plugins match the current filter.</p>
-        </div>
-      ) : (
-        <div className="overflow-x-auto border-t border-slate-200">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                <th className="px-4 py-2.5">Plugin</th>
-                <th className="px-4 py-2.5">Category</th>
-                <th className="px-4 py-2.5">Stages</th>
-                <th className="px-4 py-2.5">Status</th>
-                <th className="px-4 py-2.5">Notes</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {visible.map((plugin) => (
-                <tr key={plugin.key} className="hover:bg-slate-50/60">
-                  <td className="px-4 py-2.5 font-mono text-xs font-medium text-slate-900">{plugin.key}</td>
-                  <td className="px-4 py-2.5 text-xs text-slate-700">{plugin.category}</td>
-                  <td className="px-4 py-2.5">
-                    <div className="flex flex-wrap gap-1">
-                      {(plugin.stages && plugin.stages.length > 0) ? plugin.stages.map((stage) => (
-                        <span key={stage} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">
-                          {stage}
-                        </span>
-                      )) : <span className="muted text-xs">—</span>}
-                    </div>
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <span className={`badge ${plugin.publishable ? 'badge-active' : 'badge-pending'}`}>
-                      {plugin.publishable ? 'Publishable' : 'Registered'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-2.5 text-xs text-slate-600">{plugin.note || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
   )
 }

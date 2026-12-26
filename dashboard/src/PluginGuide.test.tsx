@@ -27,6 +27,24 @@ describe('external plugin guide', () => {
     expect(screen.queryByText('Go to mount page')).toBeNull()
   })
 
+  it('searches by stage in the center and only offers publishable gRPC declarations', () => {
+    const plugins = [score,
+      { ...score, key: 'healthy@builtin', name: 'healthy', runtime: 'builtin', version: 'builtin', stages: ['Filter'] },
+      { ...score, key: 'pending@v1', name: 'pending', publishable: false }]
+    const { unmount } = render(<PluginCenterPage plugins={plugins} registeredCount={0} onOpenView={vi.fn()} />)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'sCoRe' } })
+    fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'Publishable' } })
+    expect(screen.getByTestId('plugin-card-my-score@v1')).toBeInTheDocument()
+    expect(screen.queryByTestId('plugin-card-healthy@builtin')).toBeNull()
+    expect(screen.queryByTestId('plugin-card-pending@v1')).toBeNull()
+    unmount()
+    render(<PluginDeclarations {...props} client={new AdminClient()} catalog={plugins} />)
+    expect(screen.getByRole('option', { name: 'my-score@v1' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'healthy@builtin' })).toBeNull()
+    expect(screen.queryByRole('option', { name: 'pending@v1' })).toBeNull()
+    expect(screen.getByLabelText('PluginVersion JSON').closest('details')).not.toHaveAttribute('open')
+  })
+
   it('provides a minimal PUT example and manual steps without editing or sending anything', () => {
     const fetchImpl = vi.fn()
     const client = new AdminClient({ fetchImpl })
