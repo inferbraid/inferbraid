@@ -108,11 +108,11 @@ SELECTIONS="[
 ]"
 
 PREVIEW="$(admin_request POST "${ADMIN_URL}/admin/v1/releases/preview" \
-  "{\"releaseGroup\":\"standalone\",\"selections\":${SELECTIONS}}")"
+  "{\"requestId\":\"standalone-release-1\",\"releaseGroup\":\"standalone\",\"selections\":${SELECTIONS}}")"
 echo "preview revision: $(json_field plan.revision <<<"${PREVIEW}")"
 
 RELEASE="$(admin_request POST "${ADMIN_URL}/admin/v1/releases" \
-  "{\"requestId\":\"standalone-release-1\",\"releaseGroup\":\"standalone\",\"selections\":${SELECTIONS}}")"
+  "{\"previewRef\":\"$(json_field previewRef <<<"${PREVIEW}")\",\"requestId\":\"standalone-release-1\",\"releaseGroup\":\"standalone\",\"selections\":${SELECTIONS}}")"
 REVISION="$(json_field candidateRevision <<<"${RELEASE}")"
 echo "release accepted: id=$(json_field id <<<"${RELEASE}") revision=${REVISION}"
 

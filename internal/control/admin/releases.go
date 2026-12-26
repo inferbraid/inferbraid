@@ -51,8 +51,9 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	var ref string
 	if s.Store != nil {
-		if err := s.previewScope(r.Context(), request, plan); err != nil {
+		if err := s.previewScope(r.Context(), request, plan, &ref); err != nil {
 			writeReleaseError(w, err)
 			return
 		}
@@ -65,7 +66,7 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		adminv1.PreviewResponse
 		Diff PreviewDiff `json:"diff"`
 	}{
-		PreviewResponse: adminv1.PreviewResponse{Plan: previewView(plan)},
+		PreviewResponse: adminv1.PreviewResponse{PreviewRef: ref, Plan: previewView(plan)},
 		Diff: PreviewDiff{
 			BaseRevision:      request.BaseRevision,
 			CandidateRevision: plan.Revision,
@@ -107,7 +108,22 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	fingerprint := releaseRequestFingerprint(request)
+	fingerprint := ReleaseFingerprint(request)
+	if s.Store != nil && s.Coordinator != nil {
+		record, err := s.acceptedRequest(r.Context(), request.ReleaseGroup, request.RequestID)
+		if err != nil {
+			writeReleaseError(w, err)
+			return
+		}
+		if record != nil && record.InputFingerprint != "" {
+			if record.InputFingerprint != fingerprint {
+				writeAPIError(w, &adminv1.APIError{Code: adminv1.ErrorConflict, Status: 409})
+				return
+			}
+			writeJSON(w, http.StatusAccepted, originalRelease(record))
+			return
+		}
+	}
 	if s.Store != nil {
 		existing, err := s.readReleaseIdempotency(r.Context(), request)
 		if err != nil {
@@ -146,6 +162,36 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if s.Store != nil {
+		if _, err := revocations.NewAuthority(s.Store).CheckPlan(r.Context(), request.ReleaseGroup, plan); err != nil {
+			writeReleaseError(w, err)
+			return
+		}
+	}
+	if !grant.AllowCRDSource {
+		if request.PreviewRef == "" || request.Inventory != nil || !grant.Allows(adminv1.PermissionReleasePreview, "", request.ReleaseGroup) {
+			denied(w)
+			return
+		}
+		if s.Store == nil {
+			writeAPIError(w, unavailableError("release store unavailable"))
+			return
+		}
+		err := s.Store.Txn(r.Context(), func(tx store.Txn) error {
+			ref, err := intentRef(r.Context(), tx, grant, request, plan)
+			if err != nil {
+				return err
+			}
+			if ref != request.PreviewRef {
+				return &adminv1.APIError{Code: adminv1.ErrorConflict, Status: 409}
+			}
+			return nil
+		})
+		if err != nil {
+			writeReleaseError(w, err)
+			return
+		}
+	}
 	if err := s.ensurePlanDiscoveryBindings(r.Context(), plan); err != nil {
 		writeReleaseError(w, err)
 		return
@@ -155,7 +201,7 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		writeReleaseError(w, err)
 		return
 	}
-	if s.Store != nil {
+	if s.Store != nil && s.Coordinator == nil {
 		record, err := s.writeReleaseIdempotency(r.Context(), request, releaseIdempotency{
 			RequestID:    request.RequestID,
 			ReleaseGroup: request.ReleaseGroup,
@@ -401,7 +447,13 @@ func (s *Server) releaseWarmDeadline(id string) time.Time {
 	return reader.Snapshot().Releases[id].WarmDeadline
 }
 
-func releaseRequestFingerprint(request adminv1.ReleaseRequest) string {
+// ReleaseFingerprint binds the accepted request to its exact confirmation or inventory.
+func ReleaseFingerprint(request adminv1.ReleaseRequest) string {
+	if request.Inventory != nil || request.PreviewRef != "" {
+		raw, _ := json.Marshal(request)
+		sum := sha256.Sum256(raw)
+		return "sha256:" + hex.EncodeToString(sum[:])
+	}
 	ordered := append([]adminv1.ResourceSelection(nil), request.Selections...)
 	sort.Slice(ordered, func(i, j int) bool {
 		left, right := ordered[i], ordered[j]

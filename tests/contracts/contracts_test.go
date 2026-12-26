@@ -253,6 +253,8 @@ func TestAdminPathsDeclarePermissions(t *testing.T) {
 		"/admin/v1/namespaces/{ns}/pools/{name}",
 		"/admin/v1/namespaces/{ns}/entries/{id}",
 		"/admin/v1/namespaces/{ns}/entries/{id}/routes/{key}",
+		"/admin/v1/release-requests",
+		"/admin/v1/release-inventory",
 		"/admin/v1/releases/preview",
 		"/admin/v1/releases",
 		"/admin/v1/revocations",

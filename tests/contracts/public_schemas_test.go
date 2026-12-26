@@ -220,7 +220,10 @@ func TestAdminOpenAPIReleaseAndReservedGRPCStatus(t *testing.T) {
 	const pathReleases = "/admin/v1/releases"
 	create := api.Paths.Find(pathReleases).Post
 	input := requestSchema(t, create)
-	const valid = `{"requestId":"publish-1","selections":[]}`
+	const inputJSON = `{"requestId":"publish-1","selections":[]}`
+	preview := adminCall(t, handler, http.MethodPost, pathReleases+"/preview", inputJSON, 200)
+	ref := jsonValue(t, preview.Body.String()).(map[string]any)["previewRef"].(string)
+	valid := `{"requestId":"publish-1","selections":[],"previewRef":"` + ref + `"}`
 	const invalid = `{"selections":[]}`
 	if err := input.VisitJSON(jsonValue(t, valid)); err != nil {
 		t.Fatalf("valid release request: %v", err)

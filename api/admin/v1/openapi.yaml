@@ -1000,6 +1000,35 @@ paths:
           $ref: "#/components/responses/DiscoveryPreconditionFailed"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /admin/v1/release-requests:
+    get:
+      summary: Resolve the original release under current read and publication authority
+      x-inferbraid-permission: releases.read
+      parameters:
+        - { in: query, name: releaseGroup, required: true, schema: { type: string } }
+        - { in: query, name: requestId, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Original release
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Release"
+        "404":
+          description: No accepted request
+  /admin/v1/release-inventory:
+    get:
+      summary: Read all mirror receipts for the current exclusive writer
+      x-inferbraid-permission: releases.create
+      parameters:
+        - { in: query, name: releaseGroup, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Current baseline and complete protected inventory
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseInventory"
   /admin/v1/releases/preview:
     post:
       summary: Compile and validate without publishing
@@ -2071,6 +2100,7 @@ components:
     PreviewRequest:
       type: object
       properties:
+        requestId: { type: string, description: Supply the final key to obtain a confirmation reference. }
         releaseGroup: { type: string, default: default }
         baseRevision: { type: string, description: Current release baseline; omit for an initial release. }
         selections:
@@ -2093,6 +2123,7 @@ components:
       type: object
       required: [plan, issues, diff]
       properties:
+        previewRef: { type: string, description: Opaque confirmation bound to this preview and authorization. }
         plan:
           $ref: "#/components/schemas/ExecutionPlanV1"
         issues:
@@ -2302,12 +2333,35 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ResourceSelection"
+    ReleaseInventory:
+      type: object
+      required: [writerGeneration, baseRevision, objects]
+      properties:
+        writerGeneration: { type: integer, minimum: 1 }
+        baseRevision: { type: string }
+        objects:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResourceSelection"
+    InventoryReplacement:
+      type: object
+      required: [writerGeneration, removed]
+      properties:
+        writerGeneration: { type: integer, minimum: 1 }
+        removed:
+          type: array
+          description: Explicit complement of the nonempty selection in the full receipt set.
+          items:
+            $ref: "#/components/schemas/ResourceSelection"
     ReleaseRequest:
       allOf:
         - $ref: "#/components/schemas/PreviewRequest"
         - type: object
           required: [requestId]
           properties:
+            previewRef: { type: string, description: Required for human confirmation. }
+            inventory:
+              $ref: "#/components/schemas/InventoryReplacement"
             requestId: { type: string, minLength: 1, description: Idempotency key scoped to the release group. }
     Release:
       type: object

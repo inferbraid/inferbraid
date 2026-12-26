@@ -21,7 +21,7 @@ type compilerStub struct{}
 func (compilerStub) Compile(
 	_ context.Context, in compiler.Input,
 ) (planv1.Plan, []adminv1.Issue) {
-	plan := planv1.Plan{SchemaVersion: planv1.SchemaVersion, Revision: in.Revision}
+	plan := planv1.Plan{SchemaVersion: planv1.SchemaVersion, Revision: in.Revision, ReleaseGroup: in.ReleaseGroup}
 	digest, _ := plan.WithDigest()
 	return digest, nil
 }
@@ -34,7 +34,7 @@ func (c *capturingCompiler) Compile(
 	_ context.Context, in compiler.Input,
 ) (planv1.Plan, []adminv1.Issue) {
 	c.input = in
-	plan := planv1.Plan{SchemaVersion: planv1.SchemaVersion, Revision: in.Revision}
+	plan := planv1.Plan{SchemaVersion: planv1.SchemaVersion, Revision: in.Revision, ReleaseGroup: in.ReleaseGroup}
 	digest, _ := plan.WithDigest()
 	return digest, nil
 }
@@ -77,8 +77,9 @@ func TestCreateReleaseIsIdempotentForNormalizedInput(t *testing.T) {
 	server.ReleaseSubmitter = submitter
 
 	request := adminv1.ReleaseRequest{
-		RequestID: "retry-key", ReleaseGroup: "default", BaseRevision: "base-1",
+		RequestID: "retry-key", ReleaseGroup: "default", BaseRevision: "",
 	}
+	request.PreviewRef = testPreviewRef(t, server, request)
 	first := postRelease(t, server, request, http.StatusAccepted)
 	if submitter.calls != 1 || first.ID != "retry-key" {
 		t.Fatalf("first release = %+v, calls = %d", first, submitter.calls)
@@ -108,9 +109,9 @@ func TestStrictEntryAuthPropagatesToReleaseCompilation(t *testing.T) {
 	server.Compiler = capture
 	server.ReleaseSubmitter = &releaseSubmitterStub{}
 
-	postRelease(t, server, adminv1.ReleaseRequest{
-		RequestID: "strict-release", ReleaseGroup: "default",
-	}, http.StatusAccepted)
+	req := adminv1.ReleaseRequest{RequestID: "strict-release", ReleaseGroup: "default"}
+	req.PreviewRef = testPreviewRef(t, server, req)
+	postRelease(t, server, req, http.StatusAccepted)
 	if !capture.input.StrictEntryAuth {
 		t.Fatal("strict production mode was not propagated to release compilation")
 	}
@@ -138,4 +139,15 @@ func postRelease(
 		}
 	}
 	return out
+}
+
+func testPreviewRef(t *testing.T, s *admin.Server, r adminv1.ReleaseRequest) string {
+	t.Helper()
+	resp := requestJSON(t, s.Handler(), "POST", "/admin/v1/releases/preview", "test-token", "", adminv1.PreviewRequest{RequestID: r.RequestID, ReleaseGroup: r.ReleaseGroup, BaseRevision: r.BaseRevision, Selections: r.Selections})
+	var preview adminv1.PreviewResponse
+	decodeResponse(t, resp, &preview)
+	if preview.PreviewRef == "" {
+		t.Fatal(resp.Body.String())
+	}
+	return preview.PreviewRef
 }

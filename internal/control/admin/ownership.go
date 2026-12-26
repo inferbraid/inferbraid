@@ -358,8 +358,21 @@ func guardPublication(ctx context.Context, tx store.Txn, req adminv1.ReleaseRequ
 	if g.Subject != "" && !g.Allows(adminv1.PermissionReleaseCreate, "", group) {
 		return errScope
 	}
+	if o == nil && req.Inventory != nil {
+		return errScope
+	}
+	if o != nil && (req.PreviewRef != "" || len(req.Selections) == 0) {
+		return errScope
+	}
+	selections := req.Selections
+	if inv := req.Inventory; inv != nil {
+		if o == nil || inv.WriterGeneration != o.Generation || inv.Removed == nil {
+			return errScope
+		}
+		selections = append(append([]adminv1.ResourceSelection{}, selections...), inv.Removed...)
+	}
 	seen := map[string]bool{}
-	for _, sel := range req.Selections {
+	for _, sel := range selections {
 		key := selectionKey(sel)
 		if _, err := state.check(g, group, key.Namespace); err != nil {
 			return err
@@ -389,12 +402,21 @@ func guardPublication(ctx context.Context, tx store.Txn, req adminv1.ReleaseRequ
 		}
 		id := objectID(key)
 		r, ok := o.Objects[id]
-		if !ok || seen[id] || r.Key != key || r.Revision != sel.Revision {
+		if !ok || seen[id] || r.Key != key || r.Revision != sel.Revision || !g.Allows(releaseReads[key.Kind], key.Namespace, group) {
 			return errScope
 		}
 		seen[id] = true
 	}
 	if o == nil {
+		if candidate != nil && g.Subject != "" && req.RequestID != "" {
+			ref, err := intentRef(ctx, tx, g, req, *candidate)
+			if err != nil {
+				return err
+			}
+			if req.PreviewRef == "" || req.PreviewRef != ref {
+				return &adminv1.APIError{Code: adminv1.ErrorConflict, Status: 409}
+			}
+		}
 		return nil
 	}
 	if len(seen) == 0 || len(seen) != len(o.Objects) {

@@ -167,11 +167,11 @@ SELECTIONS="[
   {\"namespace\":\"default\",\"kind\":\"ModelRoute\",\"name\":\"mock-gpt\",\"revision\":\"$(json_field meta.revision <<<"${ROUTE}")\"}
 ]"
 PREVIEW="$(admin POST /admin/v1/releases/preview --data \
-  "{\"releaseGroup\":\"pick-demo\",\"selections\":${SELECTIONS}}")"
+  "{\"requestId\":\"pick-demo-1\",\"releaseGroup\":\"pick-demo\",\"selections\":${SELECTIONS}}")"
 PREVIEW_REVISION="$(json_field plan.revision <<<"${PREVIEW}")"
 printf 'Preview: %s\n' "${PREVIEW_REVISION}"
 RELEASE="$(admin POST /admin/v1/releases --data \
-  "{\"requestId\":\"pick-demo-1\",\"releaseGroup\":\"pick-demo\",\"selections\":${SELECTIONS}}")"
+  "{\"previewRef\":\"$(json_field previewRef <<<"${PREVIEW}")\",\"requestId\":\"pick-demo-1\",\"releaseGroup\":\"pick-demo\",\"selections\":${SELECTIONS}}")"
 REVISION="$(json_field candidateRevision <<<"${RELEASE}")"
 RELEASE_ID="$(json_field id <<<"${RELEASE}")"
 printf 'Release submitted: %s (%s)\n' "${RELEASE_ID}" "${REVISION}"

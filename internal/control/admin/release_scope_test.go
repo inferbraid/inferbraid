@@ -31,6 +31,13 @@ func TestCandidateScopeRechecksImplicitReferencesAndLiveGrant(t *testing.T) {
 	}
 	req := adminv1.ReleaseRequest{RequestID: "test", ReleaseGroup: "default", Selections: []adminv1.ResourceSelection{{Namespace: "a", Kind: "Entry", Name: "chat", Revision: "1"}}}
 	p := planv1.Plan{ReleaseGroup: "default", SelectedDeclarations: []planv1.ResourceVersion{planv1.ResourceVersion(req.Selections[0])}}
+	if err := st.Txn(r.Context(), func(tx store.Txn) error {
+		var err error
+		req.PreviewRef, err = intentRef(r.Context(), tx, requestGrant(r.Context()), req, p)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	check := func(candidate planv1.Plan, want error) {
 		t.Helper()
 		err := st.Txn(r.Context(), func(tx store.Txn) error { return GuardCandidate(r.Context(), tx, req, candidate) })

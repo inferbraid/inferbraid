@@ -143,7 +143,7 @@ func (f *fakeAdmin) preview(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, adminv1.ErrorInvalidArgument, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, adminv1.PreviewResponse{
+	writeJSON(w, http.StatusOK, adminv1.PreviewResponse{PreviewRef: "fixture-ref",
 		Plan: planv1.Plan{
 			Revision: "candidate-" + request.ReleaseGroup,
 			Digest:   "digest-preview",

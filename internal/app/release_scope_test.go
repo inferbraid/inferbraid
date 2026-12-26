@@ -22,7 +22,10 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
-func TestReleaseScopeHTTP(t *testing.T) {
+func TestReleaseScopeHTTP(t *testing.T)     { testPublicationHTTP(t, "RELEASE") }
+func TestMachineInventoryHTTP(t *testing.T) { testPublicationHTTP(t, "MACHINE") }
+
+func testPublicationHTTP(t *testing.T, suite string) {
 	for _, mode := range []string{"merged", "cp"} {
 		for _, driver := range []string{"sqlite", "postgres"} {
 			t.Run(mode+"/"+driver, func(t *testing.T) {
@@ -30,7 +33,7 @@ func TestReleaseScopeHTTP(t *testing.T) {
 				var st store.Store
 				var err error
 				if driver == "postgres" {
-					dsn := os.Getenv("INFERBRAID_RELEASE_" + strings.ToUpper(mode) + "_EMPTY_POSTGRES_DSN")
+					dsn := os.Getenv("INFERBRAID_" + suite + "_" + strings.ToUpper(mode) + "_EMPTY_POSTGRES_DSN")
 					if dsn == "" {
 						t.Skip("requires a separate empty disposable database per mode")
 					}
@@ -79,6 +82,11 @@ func TestReleaseScopeHTTP(t *testing.T) {
 					}
 					s.Tokens[token] = g
 				}
+				if suite == "MACHINE" {
+					if err := s.BindOperator(ctx, "writer", "default", "default", admin.OperatorTokenGrant()); err != nil {
+						t.Fatal(err)
+					}
+				}
 				h := mergedAdminHandler(s.Handler(), nil, versions)
 				if mode == "cp" {
 					h = cpAdminHandler(s.Handler(), &controlPlaneRuntime{adminToken: "root", store: st, group: "default"}, versions)
@@ -97,6 +105,11 @@ func TestReleaseScopeHTTP(t *testing.T) {
 						t.Fatal(e)
 					}
 					r.Header.Set("Authorization", "Bearer "+token)
+					if token == "writer" && method == "PUT" {
+						r.Header.Set(adminv1.HeaderSourceKind, adminv1.SourceKindCRD)
+						r.Header.Set(adminv1.HeaderSourceExternalID, "uid-"+strings.TrimPrefix(path, "namespaces/default/entries/"))
+						r.Header.Set(adminv1.HeaderSourceGeneration, "1")
+					}
 					if revision != "" {
 						r.Header.Set("If-Match", revision)
 					}
@@ -126,6 +139,10 @@ func TestReleaseScopeHTTP(t *testing.T) {
 					}
 					return string(b)
 				}
+				if suite == "MACHINE" {
+					verifyMachineInventory(t, s, call)
+					return
+				}
 				entry := func(ns, rev, host string) adminv1.ResourceSelection {
 					t.Helper()
 					body := call("root", "PUT", "namespaces/"+ns+"/entries/chat", adminv1.EntrySpec{Host: host, Listener: "data", PathPrefix: "/", MatchMode: "by_model", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"}}, rev, 200)
@@ -138,7 +155,20 @@ func TestReleaseScopeHTTP(t *testing.T) {
 				a := entry("a", "", "a.private.example.test")
 				b := entry("b", "", "b.private.example.test")
 				initial := adminv1.ReleaseRequest{RequestID: "one", ReleaseGroup: "default", Selections: []adminv1.ResourceSelection{a, b}}
+				freeze := func(r adminv1.ReleaseRequest) adminv1.ReleaseRequest {
+					t.Helper()
+					body := call("root", "POST", "releases/preview", adminv1.PreviewRequest{RequestID: r.RequestID, ReleaseGroup: r.ReleaseGroup, BaseRevision: r.BaseRevision, Selections: r.Selections}, "", 200)
+					var p adminv1.PreviewResponse
+					if json.Unmarshal([]byte(body), &p) != nil || p.PreviewRef == "" {
+						t.Fatal(body)
+					}
+					r.PreviewRef = p.PreviewRef
+					return r
+				}
 				publish := func(r adminv1.ReleaseRequest) string {
+					if r.PreviewRef == "" {
+						r = freeze(r)
+					}
 					t.Helper()
 					body := call("root", "POST", "releases", r, "", 202)
 					var result adminv1.Release
@@ -148,7 +178,39 @@ func TestReleaseScopeHTTP(t *testing.T) {
 					return result.CandidateRevision
 				}
 				call("root", "POST", "releases/preview", adminv1.PreviewRequest{ReleaseGroup: "default", Selections: initial.Selections}, "", 200)
+				call("root", "POST", "releases", initial, "", 403)
+				initial = freeze(initial)
+				changed := initial
+				changed.RequestID = "different"
+				call("root", "POST", "releases", changed, "", 409)
+				g := s.Tokens["root"]
+				g.AuthorizationVersion++
+				s.Tokens["root"] = g
+				call("root", "POST", "releases", initial, "", 409)
+				initial = freeze(initial)
+				stale := initial
+				stale.RequestID = "stale"
+				stale = freeze(stale)
+				changed = initial
+				changed.Selections = initial.Selections[:1]
+				call("root", "POST", "releases", changed, "", 409)
 				rev := publish(initial)
+				call("root", "POST", "releases", stale, "", 409)
+				const lookup = "release-requests?releaseGroup=default&requestId=one"
+				if !strings.Contains(call("root", "GET", lookup, nil, "", 200), rev) || publish(initial) != rev || len(coordinator.Snapshot().Releases) != 1 {
+					t.Fatal("lost response created a second release")
+				}
+				call("limited", "GET", lookup, nil, "", 403)
+				g.AuthorizationVersion++
+				s.Tokens["root"] = g
+				call("root", "GET", lookup, nil, "", 403)
+				call("root", "POST", "releases", initial, "", 403)
+				g.AuthorizationVersion--
+				s.Tokens["root"] = g
+				changed = initial
+				changed.Selections = changed.Selections[:1]
+				call("root", "POST", "releases", changed, "", 409)
+				initial.PreviewRef = ""
 				for _, path := range []string{"releases?limit=1", "releases/one", "release-groups/default/status"} {
 					call("root", "GET", path, nil, "", 200)
 					if strings.Contains(call("limited", "GET", path, nil, "", 200), b.Revision) {
@@ -172,6 +234,9 @@ func TestReleaseScopeHTTP(t *testing.T) {
 				next.BaseRevision = rev
 				next.Selections = []adminv1.ResourceSelection{entry("a", a.Revision, "new.private.example.test"), b}
 				second := publish(next)
+				if !strings.Contains(call("root", "GET", lookup, nil, "", 200), rev) {
+					t.Fatal("lookup returned later desired revision")
+				}
 				restore := initial
 				restore.RequestID = "restore"
 				restore.BaseRevision = second
@@ -203,4 +268,78 @@ func TestReleaseScopeHTTP(t *testing.T) {
 			})
 		}
 	}
+}
+
+func verifyMachineInventory(t *testing.T, s *admin.Server, call func(string, string, string, any, string, int) string) {
+	t.Helper()
+	const entries = "namespaces/default/entries/"
+	const inventory = "release-inventory?releaseGroup=default"
+	const lookup = "release-requests?releaseGroup=default&requestId=replace"
+	for _, name := range []string{"active", "spare"} {
+		call("writer", "PUT", entries+name, adminv1.EntrySpec{Host: name + ".example.test", Listener: "data", PathPrefix: "/", MatchMode: "by_model", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"}}, "", 200)
+	}
+	read := func() adminv1.ReleaseInventory {
+		var inv adminv1.ReleaseInventory
+		body := call("writer", "GET", inventory, nil, "", 200)
+		if json.Unmarshal([]byte(body), &inv) != nil || len(inv.Objects) != 2 || inv.WriterGeneration != 1 {
+			t.Fatal(body)
+		}
+		return inv
+	}
+	inv := read()
+	call("root", "GET", inventory, nil, "", 403)
+	call("writer", "GET", lookup, nil, "", 404)
+	req := adminv1.ReleaseRequest{RequestID: "first", ReleaseGroup: "default", Selections: inv.Objects, Inventory: &adminv1.InventoryReplacement{WriterGeneration: 1, Removed: []adminv1.ResourceSelection{}}}
+	post := func(code int) string { return call("writer", "POST", "releases", req, "", code) }
+	post(202)
+	inv = read()
+	if inv.BaseRevision == "" {
+		t.Fatal("no committed baseline")
+	}
+	req.BaseRevision = inv.BaseRevision
+	req.RequestID = "replace"
+	req.Selections = inv.Objects[:1]
+	post(403)
+	req.Inventory.Removed = inv.Objects
+	post(403)
+	req.Selections = nil
+	post(403)
+	req.Selections = inv.Objects[:1]
+	req.Inventory.Removed = inv.Objects[1:]
+	req.Inventory.WriterGeneration = 2
+	post(403)
+	req.Inventory.WriterGeneration = 1
+	req.BaseRevision = "stale"
+	post(409)
+	req.BaseRevision = inv.BaseRevision
+	var release adminv1.Release
+	if json.Unmarshal([]byte(post(202)), &release) != nil || release.ID == "" {
+		t.Fatal("no release")
+	}
+	if !strings.Contains(call("writer", "GET", lookup, nil, "", 200), release.CandidateRevision) {
+		t.Fatal("lost response")
+	}
+	post(202)
+	req.Inventory.Removed = nil
+	post(409)
+	req.Inventory.Removed = inv.Objects[1:]
+	if after := read(); after.BaseRevision != release.CandidateRevision || !reflect.DeepEqual(after.Objects, inv.Objects) {
+		t.Fatal("replacement mutated protected drafts")
+	}
+	call("writer", "GET", entries+"spare", nil, "", 200)
+	actor := admin.TokenGrant{Subject: "transfer", Permissions: map[string]bool{admin.PermissionTransfer: true}}
+	if err := s.TransferOperator(t.Context(), actor, admin.TransferRequest{Group: "default", Namespace: "default", BaseRevision: release.CandidateRevision, NextWriter: "next", ExpectedGeneration: 1}); err != nil {
+		t.Fatal(err)
+	}
+	post(403)
+	call("writer", "GET", inventory, nil, "", 403)
+	call("writer", "GET", lookup, nil, "", 403)
+	next := admin.OperatorTokenGrant()
+	next.Subject = "next"
+	next.WriterGeneration = 2
+	if err := s.BindOperator(t.Context(), "next", "default", "default", next); err != nil {
+		t.Fatal(err)
+	}
+	call("next", "GET", lookup, nil, "", 403)
+	call("next", "POST", "releases", req, "", 403)
 }

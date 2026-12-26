@@ -280,6 +280,7 @@ type CallerKeyWriteResponse struct {
 }
 
 type PreviewRequest struct {
+	RequestID    string              `json:"requestId,omitempty"`
 	ReleaseGroup string              `json:"releaseGroup"`
 	BaseRevision string              `json:"baseRevision"`
 	Selections   []ResourceSelection `json:"selections"`
@@ -293,15 +294,31 @@ type ResourceSelection struct {
 }
 
 type PreviewResponse struct {
-	Plan   planv1.Plan `json:"plan"`
-	Issues []Issue     `json:"issues"`
+	PreviewRef string      `json:"previewRef,omitempty"`
+	Plan       planv1.Plan `json:"plan"`
+	Issues     []Issue     `json:"issues"`
+}
+
+// ReleaseInventory enumerates all protected mirror receipts, including retired drafts.
+type ReleaseInventory struct {
+	WriterGeneration uint64              `json:"writerGeneration"`
+	BaseRevision     string              `json:"baseRevision"`
+	Objects          []ResourceSelection `json:"objects"`
+}
+
+// InventoryReplacement accounts for every receipt omitted from the new plan.
+type InventoryReplacement struct {
+	WriterGeneration uint64              `json:"writerGeneration"`
+	Removed          []ResourceSelection `json:"removed"`
 }
 
 type ReleaseRequest struct {
-	RequestID    string              `json:"requestId"`
-	ReleaseGroup string              `json:"releaseGroup"`
-	BaseRevision string              `json:"baseRevision"`
-	Selections   []ResourceSelection `json:"selections"`
+	PreviewRef   string                `json:"previewRef,omitempty"`
+	Inventory    *InventoryReplacement `json:"inventory,omitempty"`
+	RequestID    string                `json:"requestId"`
+	ReleaseGroup string                `json:"releaseGroup"`
+	BaseRevision string                `json:"baseRevision"`
+	Selections   []ResourceSelection   `json:"selections"`
 }
 
 type Release struct {
@@ -573,6 +590,16 @@ func (e *APIError) Error() string {
 func IsCode(err error, code string) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.Code == code
+}
+
+// ReleaseLookupClient extends v1 without changing existing Client implementations.
+type ReleaseLookupClient interface {
+	LookupRelease(ctx context.Context, releaseGroup, requestID string) (Release, error)
+}
+
+// InventoryClient is available only to the current exclusive writer.
+type InventoryClient interface {
+	GetReleaseInventory(ctx context.Context, releaseGroup string) (ReleaseInventory, error)
 }
 
 // Client is the generated-client boundary. A future generator may implement

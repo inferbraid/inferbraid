@@ -74,11 +74,7 @@ func TestDynamicDiscoveryHotSwapE2E(t *testing.T) {
 		{Namespace: "default", Kind: "Entry", Name: "chat", Revision: entryMeta.Revision},
 		{Namespace: "default", Kind: "ModelRoute", Name: "chat-route", Revision: routeMeta.Revision},
 	}
-	relResp := callerKeyAdminReq(t, client, http.MethodPost, proc.adminURL+"/admin/v1/releases", "", map[string]any{
-		"requestId":    "dyn-init",
-		"releaseGroup": "configured-e2e",
-		"selections":   selections,
-	})
+	relResp := adminRequest(t, client, http.MethodPost, proc.adminURL+"/admin/v1/releases", "", adminv1.ReleaseRequest{RequestID: "dyn-init", ReleaseGroup: "configured-e2e", Selections: selections})
 	if relResp.StatusCode != http.StatusAccepted && relResp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(relResp.Body)
 		t.Fatalf("publish status = %d body = %s", relResp.StatusCode, body)

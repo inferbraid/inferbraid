@@ -200,7 +200,7 @@ func operatorAdminRoute(server *admin.Server, r *http.Request, grant admin.Token
 	switch path {
 	case "/admin/v1/status", "/admin/v1/release-groups/{group}/status":
 		return r.Method == http.MethodGet && grant.Permissions[adminv1.PermissionStatusRead]
-	case "/admin/v1/releases", "/admin/v1/releases/{id}":
+	case "/admin/v1/release-requests", "/admin/v1/release-inventory", "/admin/v1/releases", "/admin/v1/releases/{id}":
 		return true
 	default:
 		return strings.HasPrefix(path, "/admin/v1/namespaces/{ns}/")

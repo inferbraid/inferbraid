@@ -160,8 +160,8 @@ type PublishOptions struct {
 	PollInterval time.Duration
 }
 
-// Publish submits a release. On transport uncertainty or wait timeout the
-// original release ID is retained so callers can continue status lookup.
+// Publish previews once and submits the frozen input. ReleaseID is the legacy
+// CLI spelling for the request key. Only Admin supplies the release ID.
 func (c *Client) Publish(ctx context.Context, opts PublishOptions) Result {
 	releaseID := strings.TrimSpace(opts.ReleaseID)
 	releaseGroup := requireReleaseGroup(opts.ReleaseGroup)
@@ -180,19 +180,24 @@ func (c *Client) Publish(ctx context.Context, opts PublishOptions) Result {
 		BaseRevision: opts.BaseRevision,
 		Selections:   opts.Selections,
 	}
-	release, err := c.admin.CreateRelease(ctx, request)
+	preview, err := c.admin.PreviewRelease(ctx, adminv1.PreviewRequest{RequestID: releaseID, ReleaseGroup: releaseGroup, BaseRevision: opts.BaseRevision, Selections: opts.Selections})
 	if err != nil {
-		if isTransportUncertainty(err) {
-			return c.Status(ctx, StatusOptions{
-				ReleaseID:    releaseID,
-				ReleaseGroup: releaseGroup,
-				BaseRevision: opts.BaseRevision,
-			}).withMessage("publish transport uncertain; continued lookup by original release ID")
-		}
 		return apiErrorResult("", releaseGroup, opts.BaseRevision, releaseID, err)
 	}
-	if release.ID == "" {
-		release.ID = releaseID
+	if preview.PreviewRef == "" {
+		return Result{Outcome: OutcomeError, Code: adminv1.ErrorUnavailable, Message: "Admin did not issue a release preview reference"}
+	}
+	request.PreviewRef = preview.PreviewRef
+	release, err := c.admin.CreateRelease(ctx, request)
+	if err != nil && !isTransportUncertainty(err) {
+		return apiErrorResult("", releaseGroup, opts.BaseRevision, "", err)
+	}
+	if err != nil || release.ID == "" || release.RequestID != releaseID || release.ReleaseGroup != releaseGroup {
+		original, lookupErr := c.admin.LookupRelease(ctx, releaseGroup, releaseID)
+		if lookupErr != nil || original.ID == "" || original.RequestID != releaseID || original.ReleaseGroup != releaseGroup || original.BaseRevision != opts.BaseRevision || original.PlanDigest != preview.Plan.Digest {
+			return Result{Outcome: OutcomeTimedOut, ReleaseGroup: releaseGroup, Message: "publish outcome unknown for requestId " + releaseID}
+		}
+		return c.Status(ctx, StatusOptions{ReleaseID: original.ID, ReleaseGroup: releaseGroup, BaseRevision: opts.BaseRevision})
 	}
 	if opts.WaitTimeout <= 0 {
 		result := ClassifyRelease(release)
@@ -329,11 +334,6 @@ func (c *Client) waitForRelease(
 	}
 }
 
-func (r Result) withMessage(message string) Result {
-	r.Message = message
-	return r
-}
-
 func applyError(namespace string, err error) Result {
 	result := apiErrorResult(namespace, "", "", "", err)
 	if adminv1.IsCode(err, adminv1.ErrorPreconditionMismatch) ||
@@ -391,7 +391,7 @@ func isTransportUncertainty(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	return strings.Contains(msg, "call Admin API:") ||
+	return strings.Contains(msg, "call Admin API:") || strings.Contains(msg, "decode Admin response:") ||
 		errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded)
 }

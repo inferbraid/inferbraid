@@ -156,6 +156,14 @@ func (c *Client) CreateRelease(
 	return output, err
 }
 
+// LookupRelease resolves an ambiguous submission without sending it again.
+func (c *Client) LookupRelease(ctx context.Context, group, key string) (adminv1.Release, error) {
+	var out adminv1.Release
+	q := url.Values{"releaseGroup": {group}, "requestId": {key}}
+	err := c.doJSON(ctx, http.MethodGet, "/admin/v1/release-requests?"+q.Encode(), "", nil, &out)
+	return out, err
+}
+
 // GetRelease reads release state and member progress.
 func (c *Client) GetRelease(ctx context.Context, id string) (adminv1.Release, error) {
 	var output adminv1.Release
