@@ -2,6 +2,8 @@
 
 English | [简体中文](features.zh-CN.md)
 
+[Offline Core candidate support and lifecycle](core-candidate.md)
+
 This page lists what users can deploy today and the major areas under
 development. **Implemented** is scoped to the uses described. **Experimental**
 means some pieces exist but aren't supported in the Core release path.

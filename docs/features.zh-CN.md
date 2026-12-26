@@ -2,6 +2,8 @@
 
 [English](features.md) | 简体中文
 
+[离线 Core 候选支持范围与生命周期](core-candidate.zh-CN.md)
+
 本页列出当前可用的功能和后续方向。**已实现**以表格所述范围为准；**实验性**表示已有部分实现，但还未纳入 Core 正式支持范围；**规划中**不代表承诺交付时间。
 
 [Admin 范围授权、执行证据与插件影响](admin-evidence.zh-CN.md)
