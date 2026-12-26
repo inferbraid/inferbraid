@@ -40,6 +40,11 @@ func main() {
 	switch os.Args[1] {
 	case "version":
 		fmt.Println(version.String())
+	case "recovery":
+		if err := runRecovery(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "recovery: %v\n", err)
+			os.Exit(1)
+		}
 	case "serve":
 		if err := runServe(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
@@ -54,6 +59,26 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+}
+
+func runRecovery(args []string) error {
+	fs := flag.NewFlagSet("recovery", flag.ContinueOnError)
+	action := fs.String("action", "", "checkpoint or witness")
+	source := fs.String("source-file", "", "protected file with the frozen authority DSN")
+	group := fs.String("release-group", "", "release group")
+	generation := fs.String("generation", "", "current independent recovery generation")
+	ca := fs.String("tls-ca", "", "current deployment CA file for checkpoint")
+	point := fs.String("checkpoint", "", "private one-use checkpoint path")
+	socket := fs.String("socket", "", "private witness Unix socket path")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return app.RunRecoveryTool(ctx, *action, *source, *group, *generation, *ca, *point, *socket)
 }
 
 func runServe(args []string) error {
@@ -71,6 +96,8 @@ func runServe(args []string) error {
 	tlsCert := fs.String("tls-cert", "", "PEM service certificate (required for cp/dp)")
 	tlsKey := fs.String("tls-key", "", "PEM service private key (required for cp/dp)")
 	tlsCA := fs.String("tls-ca", "", "PEM trusted CA bundle (required for cp/dp)")
+	recoverySocket := fs.String("recovery-socket", "", "one-use witness Unix socket for CP restart")
+	recoveryGeneration := fs.String("recovery-generation", "", "current independent CP recovery generation")
 	wrappingKey := fs.String("wrapping-key-file", "", "credential wrapping key file (required by cp)")
 	adminToken := fs.String("admin-token", "", "Admin bearer token (development default: test-token)")
 	adminGrantsFile := fs.String("admin-grants-file", "", "restricted Admin grants JSON file")
@@ -118,6 +145,8 @@ func runServe(args []string) error {
 		TLSCertFile:            *tlsCert,
 		TLSKeyFile:             *tlsKey,
 		TLSCAFile:              *tlsCA,
+		RecoverySocket:         *recoverySocket,
+		RecoveryGeneration:     *recoveryGeneration,
 		WrappingKeyFile:        *wrappingKey,
 		AdminToken:             *adminToken,
 		Production:             *production,
@@ -151,6 +180,7 @@ func usage() {
 Usage:
   inferbraid version
   inferbraid serve [flags]
+  inferbraid recovery --action checkpoint|witness [flags]
   inferbraid apply|preview|publish|status|explain [flags]
 
 Flags for serve:
@@ -166,6 +196,8 @@ Flags for serve:
   --tls-cert string        PEM service certificate (required for cp/dp)
   --tls-key string         PEM service private key (required for cp/dp)
   --tls-ca string          PEM trusted CA bundle (required for cp/dp)
+  --recovery-socket        private one-use Unix witness socket for CP restart
+  --recovery-generation    current independent recovery generation
   --wrapping-key-file      credential wrapping key file (required by cp)
   --admin-token string     Admin bearer token (development default: test-token)
   --admin-grants-file      restricted Admin grants JSON file

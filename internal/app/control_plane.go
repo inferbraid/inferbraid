@@ -161,10 +161,7 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 		revocationAuthority,
 	)
 	withdrawalSvc := newWithdrawalService(st, coordinator)
-	expiryCtx, stopExpiry := context.WithCancel(ctx)
-	go func() { _ = coordinator.RunExpiryLoop(expiryCtx, time.Second) }()
-	go func() { _ = withdrawalSvc.RunExpiryLoop(expiryCtx, time.Second) }()
-	defer stopExpiry()
+	proof, proofErr := recoveryProof(ctx, st, opt)
 	callerKeyAuthority := ctrlcallerkeys.NewAuthority(st)
 	discoveryAuthority := discovery.NewAuthority(st, discovery.Options{})
 	runtime := &controlPlaneRuntime{
@@ -181,7 +178,7 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	adminServer := admin.New(st, reg)
 	adminServer.HostCapabilities = capabilities.NewCore(builtin.CoreCapabilityManifests(reg.List()), runtime.discovery != nil).Plan()
 	adminServer.StrictEntryAuth = opt.Production
-	if opt.operatorToken != "" {
+	if proofErr == nil && opt.operatorToken != "" {
 		if err := adminServer.BindOperator(ctx, opt.operatorToken, adminv1.DefaultNamespace, opt.ReleaseGroup, admin.OperatorTokenGrant()); err != nil {
 			return fmt.Errorf("bind operator: %w", err)
 		}
@@ -269,6 +266,15 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 		ReadTimeout:  opt.ReadTimeout,
 		WriteTimeout: opt.WriteTimeout,
 		BaseContext:  func(net.Listener) context.Context { return ctx },
+	}
+	if proofErr != nil || !proof.enable(ctx, st, opt, adminTLS, controlTLS) {
+		adminHTTP.Handler = recoveryReadOnly(adminHTTP.Handler)
+		controlHTTP.Handler = recoveryReadOnly(controlHTTP.Handler)
+	} else {
+		expiryCtx, stopExpiry := context.WithCancel(ctx)
+		go func() { _ = coordinator.RunExpiryLoop(expiryCtx, time.Second) }()
+		go func() { _ = withdrawalSvc.RunExpiryLoop(expiryCtx, time.Second) }()
+		defer stopExpiry()
 	}
 	return serveHTTPSWithMetrics(ctx, opt, releaseMetricsHandler(runtime), adminHTTP, controlHTTP)
 }
