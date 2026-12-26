@@ -79,11 +79,7 @@ func TestCallerKeysHotSyncE2E(t *testing.T) {
 		t.Fatalf("preview status = %d body = %s", preview.StatusCode, body)
 	}
 	_ = preview.Body.Close()
-	relResp := callerKeyAdminReq(t, client, http.MethodPost, proc.adminURL+"/admin/v1/releases", "", map[string]any{
-		"requestId":    "hot-sync-init",
-		"releaseGroup": "configured-e2e",
-		"selections":   selections,
-	})
+	relResp := adminRequest(t, client, http.MethodPost, proc.adminURL+"/admin/v1/releases", "", adminv1.ReleaseRequest{RequestID: "hot-sync-init", ReleaseGroup: "configured-e2e", Selections: selections})
 	if relResp.StatusCode != http.StatusAccepted && relResp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(relResp.Body)
 		t.Fatalf("publish status = %d body = %s", relResp.StatusCode, body)

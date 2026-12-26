@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -16,28 +17,18 @@ func (s *Server) authorize(
 	r *http.Request,
 	permission, namespace, releaseGroup string,
 ) (TokenGrant, bool) {
-	w.Header().Set("Cache-Control", "no-store")
-	const prefix = "Bearer "
-	header := r.Header.Get("Authorization")
-	if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(header, prefix) || strings.TrimSpace(strings.TrimPrefix(header, prefix)) == "" {
-		writeAPIError(w, &adminv1.APIError{
-			Code: adminv1.ErrorUnauthorized, Message: "bearer token is required",
-			Status: http.StatusUnauthorized,
-		})
-		return TokenGrant{}, false
-	}
-	token := strings.TrimSpace(strings.TrimPrefix(header, prefix))
-	grant, ok := s.Tokens[token]
+	token, grant, ok := s.authenticate(w, r)
 	if !ok {
-		writeAPIError(w, &adminv1.APIError{
-			Code: adminv1.ErrorUnauthorized, Message: "bearer token is invalid",
-			Status: http.StatusUnauthorized,
-		})
 		return TokenGrant{}, false
 	}
 	if releaseGroup == "" && (namespace != "" || permission == adminv1.PermissionSnapshotRead) && !strings.Contains(r.Pattern, "/discovery/") && !strings.Contains(r.Pattern, "/telemetry/") {
 		releaseGroup = s.localGroup()
 	}
+	session, _ := r.Context().Value(sessionKey{}).(browserSession)
+	grant.identity = sha256.Sum256([]byte(token + "\x00" + session.id))
+	grant.Permissions = maps.Clone(grant.Permissions)
+	grant.Namespaces = maps.Clone(grant.Namespaces)
+	grant.ReleaseGroups = maps.Clone(grant.ReleaseGroups)
 	grant.action, grant.group = permission, s.localGroup()
 	if !grant.Allows(permission, namespace, releaseGroup) {
 		writeAPIError(w, &adminv1.APIError{
@@ -52,7 +43,7 @@ func (s *Server) authorize(
 	}
 	grant.live = func() bool {
 		current, ok := s.Tokens[token]
-		return ok && current.Subject == grant.Subject &&
+		return ok && (session.live == nil || session.live()) && current.Subject == grant.Subject && current.AuthorizationVersion == grant.AuthorizationVersion &&
 			current.AllowCRDSource == grant.AllowCRDSource && current.WriterGeneration == grant.WriterGeneration &&
 			current.Allows(permission, namespace, releaseGroup) &&
 			maps.Equal(current.Namespaces, grant.Namespaces) && maps.Equal(current.ReleaseGroups, grant.ReleaseGroups) &&
@@ -112,6 +103,17 @@ func (s *Server) localGroup() string {
 	return adminv1.DefaultReleaseGroup
 }
 
+type sessionKey struct{}
+type browserSession struct {
+	id   string
+	live func() bool
+}
+
+// WithBrowserSession carries only a middleware-verified session into the transaction.
+func WithBrowserSession(ctx context.Context, id string, live func() bool) context.Context {
+	return context.WithValue(ctx, sessionKey{}, browserSession{id: id, live: live})
+}
+
 type grantKey struct{}
 
 func requestGrant(ctx context.Context) TokenGrant {
@@ -131,4 +133,27 @@ func (g TokenGrant) visible(kind string, payload []byte) bool {
 	}
 	var entry adminv1.Entry
 	return json.Unmarshal(payload, &entry) == nil && g.allowsEntry(entry.Spec.ReleaseGroup)
+}
+
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (string, TokenGrant, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	const prefix = "Bearer "
+	header := r.Header.Get("Authorization")
+	if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(header, prefix) || strings.TrimSpace(strings.TrimPrefix(header, prefix)) == "" {
+		writeAPIError(w, &adminv1.APIError{
+			Code: adminv1.ErrorUnauthorized, Message: "bearer token is required",
+			Status: http.StatusUnauthorized,
+		})
+		return "", TokenGrant{}, false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(header, prefix))
+	grant, ok := s.Tokens[token]
+	if !ok {
+		writeAPIError(w, &adminv1.APIError{
+			Code: adminv1.ErrorUnauthorized, Message: "bearer token is invalid",
+			Status: http.StatusUnauthorized,
+		})
+		return "", TokenGrant{}, false
+	}
+	return token, grant, true
 }

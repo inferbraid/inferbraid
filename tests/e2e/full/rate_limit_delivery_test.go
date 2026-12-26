@@ -51,7 +51,7 @@ func TestRateLimitDelivery(t *testing.T) {
 	if err := os.WriteFile(catalog, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) { opt.PluginCatalogFile = catalog })
+	process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) { opt.DevelopmentPlugins = true; opt.PluginCatalogFile = catalog })
 	t.Cleanup(func() { process.stop(t) })
 	barrier := mockopenai.NewBarrier()
 	defer barrier.Release()

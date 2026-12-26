@@ -27,15 +27,14 @@ Operator, with no other writers or namespaces sharing the group.
 
 For an `Entry`, use Core's route-key modes `by_model`, `by_path`, or
 `passthrough`. The CRD still accepts legacy `prefix` and `exact` values for
-existing objects, but Core will not publish those entries.
+existing objects, but the controller rejects them before writing drafts.
 
 Set `spec.authMode` to `public` or `trusted` when publishing to production
 Core. A `public` entry must have an active `spec.primaryAuth` plugin. Use
 `trusted` only for an entry reached through a trusted boundary; if it omits
 `spec.primaryAuth`, it must also omit authentication pipeline mounts.
 `spec.authMode` is optional in Kubernetes for compatibility with existing
-objects. The Operator sends no default, and production Core rejects an
-omitted mode.
+objects. The controller rejects an omitted mode before writing a draft.
 
 `/healthz` reports process liveness. `/readyz` requires that the watches are
 open and a complete reconcile has succeeded. CRD `Accepted` (draft accepted)
@@ -44,27 +43,29 @@ The Operator never accesses the Core Store or writes workload resources.
 
 Current Core limits:
 
-- Authenticated CRD writes record the Operator subject and Kubernetes source
-  identity. The Operator updates an existing draft only with a matching
-  write receipt from this CRD's status or from the current process. It will
-  not adopt an unrelated draft, delete an Admin draft on a CRD deletion,
-  or assume ownership after an unacknowledged draft write. A complete
-  nonempty snapshot can omit deleted declarations from its next plan
-  when dependency validation succeeds. An empty namespace does not
-  automatically replace an existing plan with an empty plan.
+- The current Core binding reserves the empty `default` namespace and the
+  served release group. The controller checks the server-recorded CRD UID
+  and generation. A status receipt alone cannot authorize a write.
+  The controller never deletes Admin drafts. After a complete, nonempty
+  Kubernetes list it reads the group inventory, pins the writer generation
+  and base revision, and explicitly lists every omitted draft revision in
+  `inventory.removed`. The next scan repeats these omissions, including after
+  restart. Partial lists, rejected drafts and empty lists cannot clear a plan.
+  A recreated name with another UID requires ownership resolution.
 - Dynamic pools can observe Pods by selector or EndpointSlices by Service.
   The Operator writes inventory through Admin with a bound writer generation;
   Core never queries Kubernetes. Pools that cannot initialize discovery report
   `DiscoveryNotReady`. Static endpoints are part of the `BackendPool` draft
-  and need no inventory endpoint. Gateway API Inference Extension and EPP are
+  and need no discovery inventory endpoint. Gateway API Inference Extension and EPP are
   not provided.
 - Secret rotation is detected by periodic reads of referenced Secret keys.
   Within one process, unchanged writes are deduplicated without retaining
   plaintext. On restart, Admin's redacted API cannot prove material equality,
   so a verified Credential may get a new immutable version.
-- A previously accepted request can be recovered by its deterministic release
-  ID. Failed or historical batches are not silently replayed against a new
-  base; Core checks the base revision on every submission.
+- The server assigns release IDs. Look up a lost response by group and
+  the original request ID, then use the returned release ID for status.
+  A steady repair uses one group inventory read and one release lookup
+  in addition to group status and declaration reads.
 
 ## Test
 
@@ -76,6 +77,21 @@ The default test suite uses a fake Kubernetes client and an HTTP fixture
 matching the running Core contract. It tests watch startup, list failure,
 batch contents, static endpoints, Secret rotation, and readiness and status
 transitions. The tests do not deploy to an external cluster.
+
+For an offline check from this directory, use a Core with the 0c machine
+release API (including `release-inventory` and `release-requests`), a
+temporary SQLite database, fake Kubernetes watches and a mock inference server.
+
+```sh
+INFERBRAID_TEST_CORE_BINARY=/path/to/compatible/inferbraid go test ./cmd/operator -run '^TestOfflineCore$' -count=1
+```
+
+Both merged and split mTLS tests drop the initial and removal responses,
+check recovery without duplicate POSTs, rotate a Secret, remove an unused
+plugin and restart Core and the controller. A scoped group view with no
+visible members cannot prove admission. In that case `Programmed` stays
+false and the test verifies serving independently through the gateway.
+Older servers without the inventory API block publication.
 
 To exercise the real API server and local Core together, point
 `INFERBRAID_TEST_KUBECONFIG` to a fresh loopback envtest instance and
@@ -101,7 +117,8 @@ kubectl apply -k config
 
 Create `inferbraid-operator-control-plane-identity` with `token`, `ca.crt`,
 `tls.crt`, and `tls.key` before starting the Deployment. The default RBAC
-authorizes only `inferbraid-system`. To watch another namespace, install the
+authorizes only `inferbraid-system`. For the current Core binding, watch
+`default` instead. Install the
 Role there, bind it to the Operator ServiceAccount, and set
 `--watch-namespace` to exactly that namespace. A `Credential` can reference
 only a Secret in its own namespace; Secret bytes are sent only as a

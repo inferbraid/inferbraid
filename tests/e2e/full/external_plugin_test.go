@@ -3,10 +3,12 @@ package full_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,13 +23,14 @@ import (
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
 	"github.com/inferbraid/inferbraid/internal/app"
+	controlrelease "github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/testutil/mockopenai"
 )
 
 type testScorer struct {
 	pluginv1.UnimplementedPluginInfoServer
 	pluginv1.UnimplementedL2Server
-	invalidScore  atomic.Bool
+	override      atomic.Pointer[pluginv1.ScoreResponse]
 	wrongIdentity atomic.Bool
 	requiresHost  atomic.Bool
 	filterCalls   atomic.Int32
@@ -126,13 +129,13 @@ func (s *testScorer) Score(_ context.Context, req *pluginv1.L2DecisionRequest) (
 		len(req.GetCandidates()) != 2 {
 		return nil, status.Error(codes.InvalidArgument, "missing live call metadata or score config")
 	}
-	if s.invalidScore.Load() {
-		target = "unknown-endpoint"
+	if out := s.override.Load(); out != nil {
+		return out, nil
 	}
 	return &pluginv1.ScoreResponse{Scores: []*pluginv1.CandidateScore{{CandidateId: target, Score: 1}}}, nil
 }
 
-func serveProtoPlugin(t *testing.T, socket string, register func(*grpc.Server)) {
+func serveProtoPlugin(t testing.TB, socket string, register func(*grpc.Server)) {
 	t.Helper()
 	var lc net.ListenConfig
 	listener, err := lc.Listen(t.Context(), "unix", socket)
@@ -146,6 +149,40 @@ func serveProtoPlugin(t *testing.T, socket string, register func(*grpc.Server)) 
 }
 
 func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
+	runScorerMigration(t, nil)
+}
+
+// Only the test harness may read the fixture ledger. Public group status
+// intentionally cannot supply the generation used for withdrawal.
+func migrationAdmission(t *testing.T, path string, active adminv1.Release, state controlrelease.MemberState) string {
+	t.Helper()
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var raw []byte
+	if err := db.QueryRowContext(t.Context(), `SELECT payload FROM objects WHERE namespace='_system' AND kind='release_group_state' AND name=?`, fullGroup).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var ledger struct {
+		ReleaseGroup, DesiredRevision, DesiredPlanDigest string
+		Members                                          map[string]controlrelease.MemberRecord
+	}
+	if err := json.Unmarshal(raw, &ledger); err != nil {
+		t.Fatal(err)
+	}
+	m := ledger.Members["merged-dp"]
+	if ledger.ReleaseGroup != fullGroup || ledger.DesiredRevision != active.CandidateRevision || ledger.DesiredPlanDigest != active.PlanDigest ||
+		m.InstanceID != "merged-dp" || m.State != state || m.AdmissionGeneration == "" || m.AdmissionRevision != active.CandidateRevision ||
+		m.AppliedRevision != active.CandidateRevision || m.AppliedPlanDigest != active.PlanDigest {
+		t.Fatalf("fixture ledger does not confirm %s admission on the active release", state)
+	}
+	return m.AdmissionGeneration
+}
+
+func runScorerMigration(t *testing.T, upgrade func(*app.ServeOptions)) {
 	if runtime.GOOS != "linux" {
 		t.Skip("UDS peer identity verification requires Linux")
 	}
@@ -175,7 +212,9 @@ func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
 	if err := os.WriteFile(catalogFile, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) {
+	storePath := tempStore(t)
+	process := startFullProcess(t, storePath, func(opt *app.ServeOptions) {
+		opt.DevelopmentPlugins = true
 		opt.PluginCatalogFile = catalogFile
 	})
 	t.Cleanup(func() { process.stop(t) })
@@ -183,6 +222,7 @@ func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
 	firstURL, preferredURL := startMock(t, first), startMock(t, preferred)
 	client := &http.Client{Timeout: 5 * time.Second}
 	set := putFullDeclarations(t, client, process.admin, firstURL, preferredURL, "self_hosted")
+	builtinSet := set
 	baseline := publishPlan(t, client, process.admin, "grpc-score-baseline", "", set)
 	waitAdmitted(t, client, process.admin, baseline.CandidateRevision)
 
@@ -260,7 +300,7 @@ func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
 	assertReleaseIssue(t, client, process.admin, adminv1.ReleaseRequest{
 		RequestID: "grpc-score-privilege", ReleaseGroup: fullGroup,
 		BaseRevision: baseline.CandidateRevision, Selections: selected(),
-	}, "spec.l2Pipeline.filter[0]", "unsupported_capability")
+	}, "", "unsupported_capability")
 	rev = putDeclaration(t, client, pluginURL, rev, adminv1.PluginVersionSpec{
 		Category: "l2", Carrier: "grpc", ImplementationID: "example/scorer/1", Stages: []string{"Filter", "Score"},
 	})
@@ -326,11 +366,84 @@ func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
 			response.Status, body, first.ChatRequests.Load(), preferred.ChatRequests.Load(),
 			poolPolicy.matches.Load(), poolPolicy.filters.Load(), scorer.filterCalls.Load(), scorer.calls.Load())
 	}
-	scorer.invalidScore.Store(true)
+	scorer.override.Store(&pluginv1.ScoreResponse{Scores: []*pluginv1.CandidateScore{{CandidateId: "unknown-endpoint", Score: 1}}})
 	response = chat(t, client, process.dataURL)
 	_ = response.Body.Close()
 	if response.StatusCode == http.StatusOK || first.ChatRequests.Load() != 1 ||
 		preferred.ChatRequests.Load() != 1 || scorer.calls.Load() != 2 {
 		t.Fatalf("out-of-set score must be rejected before inference: %s", response.Status)
+	}
+	priorAdmission := migrationAdmission(t, storePath, active, controlrelease.MemberReady)
+	// Upgrade without the unsigned catalog. The old external plan cannot restore.
+	process.stop(t)
+	process = startFullProcess(t, storePath, func(opt *app.ServeOptions) {
+		if upgrade != nil {
+			upgrade(opt)
+		}
+	})
+	if upgrade != nil {
+		res := adminRequest(t, client, http.MethodGet, process.dataURL+"/statusz", "", nil)
+		var recovery struct {
+			Error, CommittedRevision string
+			Ready, Admitted          bool
+		}
+		err = json.NewDecoder(res.Body).Decode(&recovery)
+		_ = res.Body.Close()
+		if err != nil || res.StatusCode != http.StatusOK || recovery.Error != "runtime unavailable" || recovery.Ready || recovery.Admitted || recovery.CommittedRevision != active.CandidateRevision {
+			t.Fatalf("expected a redacted unavailable runtime on the pinned release: status=%d err=%v", res.StatusCode, err)
+		}
+	}
+	for _, endpoint := range []string{process.dataURL + "/readyz", process.admin + "/readyz"} {
+		res := adminRequest(t, client, http.MethodGet, endpoint, "", nil)
+		_ = res.Body.Close()
+		want := http.StatusServiceUnavailable
+		if endpoint == process.admin+"/readyz" {
+			want = http.StatusOK
+		}
+		if res.StatusCode != want {
+			t.Fatalf("%s returned %s", endpoint, res.Status)
+		}
+	}
+	response = chat(t, client, process.dataURL)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable || first.ChatRequests.Load() != 1 || preferred.ChatRequests.Load() != 1 || scorer.calls.Load() != 2 {
+		t.Fatalf("untrusted plan reached inference: %s", response.Status)
+	}
+	// The harness observed stop returning. Match the old admission again after
+	// failed recovery before confirming termination of that exact generation.
+	if migrationAdmission(t, storePath, active, controlrelease.MemberUnknown) != priorAdmission {
+		t.Fatal("failed restart changed the admission generation")
+	}
+	blocked := adminRequest(t, client, http.MethodPost, process.admin+"/admin/v1/releases", "", adminv1.ReleaseRequest{RequestID: "premature", ReleaseGroup: fullGroup, BaseRevision: active.CandidateRevision, Selections: selections(builtinSet)})
+	_ = blocked.Body.Close()
+	if blocked.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("lost admission bypassed isolation gate: %s", blocked.Status)
+	}
+	path := process.admin + "/admin/v1/withdrawals"
+	withdraw := adminRequest(t, client, http.MethodPost, path, "", adminv1.WithdrawalRequest{RequestID: "old-process", ReleaseGroup: fullGroup, InstanceID: "merged-dp", AdmissionGeneration: priorAdmission, CoverageVersion: "1", IngressCoverage: []string{"fixture"}})
+	_ = withdraw.Body.Close()
+	if withdraw.StatusCode != http.StatusAccepted {
+		t.Fatal(withdraw.Status)
+	}
+	confirmation := adminRequest(t, client, http.MethodPut, path+"/old-process/termination-confirmation", "", adminv1.Confirmation{RequestID: "stopped", Evidence: "fixture server exit observed"})
+	_ = confirmation.Body.Close()
+	if confirmation.StatusCode != http.StatusOK {
+		t.Fatal(confirmation.Status)
+	}
+	repaired := publishPlan(t, client, process.admin, "repair", active.CandidateRevision, builtinSet)
+	waitAdmitted(t, client, process.admin, repaired.CandidateRevision)
+	response = chat(t, client, process.dataURL)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || first.ChatRequests.Load() != 2 || preferred.ChatRequests.Load() != 1 || scorer.calls.Load() != 2 {
+		t.Fatalf("repair did not restore built-in routing: %s", response.Status)
+	}
+	// Roll back the catalog only after the transition revision is admitted.
+	process.stop(t)
+	process = startFullProcess(t, storePath)
+	waitAdmitted(t, client, process.admin, repaired.CandidateRevision)
+	response = chat(t, client, process.dataURL)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK || first.ChatRequests.Load() != 3 || preferred.ChatRequests.Load() != 1 || scorer.calls.Load() != 2 {
+		t.Fatalf("transition plan did not survive catalog rollback: %s", response.Status)
 	}
 }

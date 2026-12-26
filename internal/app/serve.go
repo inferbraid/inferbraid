@@ -26,6 +26,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/internal/control/store/sqlite"
 	ctrlsync "github.com/inferbraid/inferbraid/internal/control/sync"
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	dpcallerkeys "github.com/inferbraid/inferbraid/internal/dataplane/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
 	"github.com/inferbraid/inferbraid/internal/dataplane/pipeline"
@@ -43,6 +44,7 @@ import (
 
 // ServeOptions configures merged or split listeners.
 type ServeOptions struct {
+	Attribution            *attribution.Buffer
 	Mode                   string
 	ServiceID              string
 	StoreDSN               string
@@ -60,6 +62,8 @@ type ServeOptions struct {
 	AllowInsecureAdmin     bool   // permits non-loopback Admin in merged development mode only
 	AdminTokenFile         string // read the Admin bearer token from this file
 	OperatorTokenFile      string // read the dedicated CRD sync bearer token from this file
+	DevelopmentPlugins     bool
+	PluginTrustFile        string
 	PluginCatalogFile      string // trusted local registry of external plugin versions
 	DashboardDir           string // optional directory overriding embedded Dashboard assets
 	DisableDashboard       bool   // disable serving Dashboard assets on the Admin listener
@@ -89,6 +93,9 @@ type ServeOptions struct {
 
 // Serve starts the selected process role and blocks until ctx is canceled.
 func Serve(ctx context.Context, opt ServeOptions) error {
+	if opt.Production && opt.DevelopmentPlugins {
+		return errors.New("--development-plugins cannot be combined with --production")
+	}
 	if opt.Upstream != "" && (opt.Production || (opt.Mode != "" && opt.Mode != "merged")) {
 		return errors.New("--upstream is only supported in merged development mode")
 	}
@@ -179,7 +186,7 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	}); err != nil {
 		return err
 	}
-	if err := registerExternalPlugins(reg, opt.PluginCatalogFile); err != nil {
+	if err := registerExternalPlugins(reg, opt); err != nil {
 		return err
 	}
 	callerKeyAuthority := ctrlcallerkeys.NewAuthority(st)
@@ -298,6 +305,7 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 
 	// A demo upstream is consulted only while no configured plan is serving.
 	dataOptions := httpserver.Options{
+		Attribution:          opt.Attribution,
 		Pin:                  merged.dp.PinHTTP,
 		PlanRequired:         opt.Upstream == "",
 		Listener:             "data",

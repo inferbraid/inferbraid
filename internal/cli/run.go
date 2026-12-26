@@ -12,6 +12,7 @@ import (
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/api/configjson"
 )
 
 // Run dispatches inferbraid Admin CLI subcommands and writes a JSON Result.
@@ -155,10 +156,16 @@ func runApply(ctx context.Context, client *Client, flags applyFlags) (Result, er
 	if err != nil {
 		return Result{}, fmt.Errorf("read --file: %w", err)
 	}
+	decodeSpec := func(spec any) error {
+		if err := configjson.ValidateFor(raw, spec); err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, spec)
+	}
 	switch kind {
 	case "entry":
 		var spec adminv1.EntrySpec
-		if err := json.Unmarshal(raw, &spec); err != nil {
+		if err := decodeSpec(&spec); err != nil {
 			return Result{}, fmt.Errorf("decode entry spec: %w", err)
 		}
 		return client.ApplyEntry(ctx, flags.namespace, flags.name, flags.ifMatch, spec), nil
@@ -167,13 +174,13 @@ func runApply(ctx context.Context, client *Client, flags applyFlags) (Result, er
 			return Result{}, errors.New("--entry-id and --route-key are required for route apply")
 		}
 		var spec adminv1.ModelRouteSpec
-		if err := json.Unmarshal(raw, &spec); err != nil {
+		if err := decodeSpec(&spec); err != nil {
 			return Result{}, fmt.Errorf("decode route spec: %w", err)
 		}
 		return client.ApplyRoute(ctx, flags.namespace, flags.entryID, flags.routeKey, flags.ifMatch, spec), nil
 	case "pool":
 		var spec adminv1.BackendPoolSpec
-		if err := json.Unmarshal(raw, &spec); err != nil {
+		if err := decodeSpec(&spec); err != nil {
 			return Result{}, fmt.Errorf("decode pool spec: %w", err)
 		}
 		return client.ApplyPool(ctx, flags.namespace, flags.name, flags.ifMatch, spec), nil

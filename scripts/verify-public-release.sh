@@ -241,9 +241,9 @@ pool="$(admin_request PUT "${admin_url}/admin/v1/namespaces/default/pools/local-
 selections="[{\"namespace\":\"default\",\"kind\":\"Entry\",\"name\":\"chat\",\"revision\":\"$(json_field meta.revision <<<"$entry")\"},{\"namespace\":\"default\",\"kind\":\"ModelRoute\",\"name\":\"mock-gpt\",\"revision\":\"$(json_field meta.revision <<<"$route")\"},{\"namespace\":\"default\",\"kind\":\"BackendPool\",\"name\":\"local-mock\",\"revision\":\"$(json_field meta.revision <<<"$pool")\"}]"
 
 admin_request POST "${admin_url}/admin/v1/releases/preview" \
-  "{\"releaseGroup\":\"public-drill\",\"selections\":${selections}}" >preview.json
+  "{\"requestId\":\"public-drill-release\",\"releaseGroup\":\"public-drill\",\"selections\":${selections}}" >preview.json
 release="$(admin_request POST "${admin_url}/admin/v1/releases" \
-  "{\"requestId\":\"public-drill-release\",\"releaseGroup\":\"public-drill\",\"selections\":${selections}}")"
+  "{\"previewRef\":\"$(json_field previewRef <preview.json)\",\"requestId\":\"public-drill-release\",\"releaseGroup\":\"public-drill\",\"selections\":${selections}}")"
 revision="$(json_field candidateRevision <<<"$release")"
 
 for _ in $(seq 1 200); do

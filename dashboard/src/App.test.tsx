@@ -50,7 +50,7 @@ describe('Dashboard Admin flows', () => {
     const pending = new Promise<void>((resolve) => { finish = resolve })
     let statusRequests = 0
     render(<App useFixture fetchImpl={async (input, init) => {
-      if (String(input).endsWith('/status')) {
+      if (String(input).endsWith('/capabilities')) {
         statusRequests++
         await pending
       }
@@ -68,13 +68,11 @@ describe('Dashboard Admin flows', () => {
     await screen.findByTestId('overview')
   })
 
-  it('explains that access logs require an entry observer', async () => {
+  it('distinguishes Admin telemetry from external observers', async () => {
     const user = userEvent.setup()
     render(<App useFixture />)
     await signIn(user)
-    expect(await screen.findByText(/Only an Observer mounted on an Entry/i)).toHaveTextContent(
-      /asynchronously.*no access log/i,
-    )
+    expect(await screen.findByText(/Built-in request queries and external Observer exports are independent/i)).toBeInTheDocument()
     expect(screen.queryByText(/Each data-plane request is printed/i)).not.toBeInTheDocument()
   })
 
@@ -152,17 +150,29 @@ describe('Dashboard Admin flows', () => {
     expect(host).toHaveValue('kept.example.com')
   })
 
-  it('shows publish not-converged messaging', async () => {
+  it('keeps GitOps-managed drafts read-only without exposing source details', async () => {
     const user = userEvent.setup()
     render(<App useFixture />)
     await signIn(user)
     await user.click(screen.getByTestId('tab-publish'))
+    expect(await screen.findByTestId('publish-message')).toHaveTextContent('GitOps managed')
+    expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled()
+    expect(screen.getByTestId('publish-button')).toBeDisabled()
+    expect(document.body).not.toHaveTextContent('uid-abc')
+  })
+
+  it('reports pending convergence without exposing individual members', async () => {
+    const user = userEvent.setup()
+    const fixture = createDefaultFixtureState()
+    fixture.pools['default/gpu-pool'].meta.source = { kind: 'api' }
+    render(<App useFixture fixtureState={fixture} />)
+    await signIn(user)
+    await user.click(screen.getByTestId('tab-publish'))
     await user.click(screen.getByRole('button', { name: 'Preview' }))
-    await screen.findByTestId('publish-message')
     await user.click(screen.getByTestId('publish-button'))
-    expect(await screen.findByTestId('publish-message')).toHaveTextContent(/not converged/i)
-    expect(screen.getByTestId('convergence-banner')).toHaveTextContent(/not converged/i)
-    expect(screen.getByTestId('member-summary')).toHaveTextContent(/prepared/)
+    expect(await screen.findByTestId('publish-message')).toHaveTextContent(/convergence not confirmed/i)
+    expect(screen.queryByTestId('member-summary')).not.toBeInTheDocument()
+    expect(screen.getByTestId('publish-panel')).not.toHaveTextContent('sg-1')
   })
 
   it('writes credentials without echoing material and without storage persistence', async () => {

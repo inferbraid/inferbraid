@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -369,4 +370,29 @@ func TestAffinityProjectionInExplain(t *testing.T) {
 			t.Fatal(trace)
 		}
 	}
+}
+
+func TestExplainAndLiveRejectNaNBeforeSelection(t *testing.T) {
+	runner := scoreRunner()
+	runner.L2Scorers["score"] = fakeL2Scorer{scores: []plugin.CandidateScore{{CandidateID: "ep-a", Score: math.NaN()}}}
+	plan := scoreDecisionPlan(false)
+	req := pipeline.DecisionRequest{
+		Plan: plan, Entry: plan.EntryMatches[0], Route: plan.AuthorizedRoutes[0],
+		Meta: meta.RequestMeta{OperationID: "openai.chat", RouteKey: "model-a"}, Mode: plugin.CallModeLive,
+	}
+	_, err := runner.Decide(t.Context(), req)
+	if fault, ok := errors.AsType[*pipeline.Fault](err); !ok || fault.Class != "l2_score_invalid" {
+		t.Fatalf("live fault = %v", err)
+	}
+	req.Mode = plugin.CallModeExplain
+	result, err := runner.Explain(t.Context(), req)
+	if err != nil || len(result.Selected) != 0 {
+		t.Fatalf("explain=%+v err=%v", result, err)
+	}
+	for _, event := range result.Trace {
+		if event.Stage == "l2" && event.Status == "error" {
+			return
+		}
+	}
+	t.Fatalf("missing L2 error: %+v", result.Trace)
 }

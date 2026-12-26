@@ -3,7 +3,6 @@ package perf_test
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,11 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
-
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/internal/app"
+	"github.com/inferbraid/inferbraid/internal/testutil"
 	"github.com/inferbraid/inferbraid/internal/testutil/mockopenai"
 	"github.com/inferbraid/inferbraid/tests/perf"
 )
@@ -151,8 +148,11 @@ func startH2C(t *testing.T, handler http.Handler) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var protocols http.Protocols
+	protocols.SetUnencryptedHTTP2(true)
 	server := &http.Server{
-		Handler:           h2c.NewHandler(handler, &http2.Server{}),
+		Protocols:         &protocols,
+		Handler:           handler,
 		ReadHeaderTimeout: time.Second,
 	}
 	go func() { _ = server.Serve(listener) }()
@@ -189,15 +189,11 @@ func newReuseClient() (*http.Client, *dialCountingTransport) {
 func (d *dialCountingTransport) DialCount() int64 { return d.dials.Load() }
 
 func newH2CClient() *http.Client {
+	var protocols http.Protocols
+	protocols.SetUnencryptedHTTP2(true)
 	return &http.Client{
-		Transport: &http2.Transport{
-			AllowHTTP: true,
-			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-				var dialer net.Dialer
-				return dialer.DialContext(ctx, network, addr)
-			},
-		},
-		Timeout: 15 * time.Second,
+		Transport: &http.Transport{Protocols: &protocols},
+		Timeout:   15 * time.Second,
 	}
 }
 
@@ -223,6 +219,10 @@ func waitHTTP(t *testing.T, client *http.Client, target string) {
 
 func adminRequest(t *testing.T, client *http.Client, method, target, ifMatch string, value any) *http.Response {
 	t.Helper()
+	if req, ok := value.(adminv1.ReleaseRequest); ok && req.PreviewRef == "" {
+		value = testutil.PreviewSubmission(t, client, target, req, adminRequest)
+	}
+
 	var body io.Reader
 	if value != nil {
 		raw, err := json.Marshal(value)

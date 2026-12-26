@@ -229,7 +229,10 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 			} {
 				check(http.MethodGet, path, "", "", nil, http.StatusUnauthorized)
 				check(http.MethodGet, path, localAdminToken, "", nil, http.StatusUnauthorized)
-				check(http.MethodGet, path, operatorToken, "", nil, http.StatusOK)
+				statusBody, _ := check(http.MethodGet, path, operatorToken, "", nil, http.StatusOK)
+				if strings.HasSuffix(path, "/status") && (!bytes.Contains(statusBody, []byte(`"admission":`)) || bytes.Contains(statusBody, []byte("dataPlanes")) || bytes.Contains(statusBody, []byte("sessionGeneration")) || !bytes.Contains(statusBody, []byte(`"members":{}`))) {
+					t.Fatal("missing aggregate or exposed member data")
+				}
 			}
 			check(http.MethodPost, "/admin/v1/releases", operatorToken,
 				`{"requestId":"fixture-publication","releaseGroup":"unserved-group"}`, nil, http.StatusForbidden)
@@ -243,7 +246,13 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 			}
 			releaseCount(0)
 			check(http.MethodPost, "/admin/v1/releases", operatorToken, `{"requestId":"partial"}`, nil, 403)
-			batch, err := json.Marshal(adminv1.ReleaseRequest{RequestID: "fixture-publication", ReleaseGroup: "default", Selections: []adminv1.ResourceSelection{
+			const receipts = "/admin/v1/release-inventory?releaseGroup=default"
+			data, _ = check("GET", receipts, operatorToken, "", nil, 200)
+			var manifest adminv1.ReleaseInventory
+			if json.Unmarshal(data, &manifest) != nil || manifest.WriterGeneration != 1 || len(manifest.Objects) != 3 || manifest.BaseRevision != "" {
+				t.Fatal(string(data))
+			}
+			batch, err := json.Marshal(adminv1.ReleaseRequest{Inventory: &adminv1.InventoryReplacement{WriterGeneration: manifest.WriterGeneration, Removed: []adminv1.ResourceSelection{}}, RequestID: "fixture-publication", ReleaseGroup: "default", Selections: []adminv1.ResourceSelection{
 				{Namespace: "default", Kind: "Entry", Name: "demo", Revision: mirror.Meta.Revision},
 				{Namespace: "default", Kind: "BackendPool", Name: "replicas", Revision: backend.Meta.Revision},
 				{Namespace: "default", Kind: "ModelRoute", Name: "model", Revision: route.Meta.Revision},
@@ -258,6 +267,10 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 			check(http.MethodPost, "/admin/v1/releases", adminToken, string(batch), nil, 403)
 			check(http.MethodPost, "/admin/v1/releases", operatorToken, string(batch), nil, 202)
 			releaseCount(1)
+			result, _ := check("GET", "/admin/v1/release-requests?releaseGroup=default&requestId=fixture-publication", operatorToken, "", nil, 200)
+			if !bytes.Contains(result, []byte("fixture-publication")) {
+				t.Fatal(string(result))
+			}
 			if calls := modelCalls.Load(); calls != 0 {
 				t.Fatalf("unexpected model requests during Admin operations: %d", calls)
 			}
@@ -278,6 +291,7 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 				{http.MethodPost, "/admin/v1/revocations", "{}"},
 				{http.MethodPost, "/admin/v1/withdrawals", "{}"},
 				// Dashboard backend endpoints must not widen the Operator grant.
+				{http.MethodGet, "/admin/v1/capabilities", ""},
 				{http.MethodPost, "/admin/v1/namespaces/default/diagnostics/probe-upstream", `{"kind":"self_hosted","endpoint":"http://127.0.0.1:1"}`},
 				{http.MethodGet, "/admin/v1/telemetry/status", ""},
 				{http.MethodGet, "/admin/v1/telemetry/overview", ""},

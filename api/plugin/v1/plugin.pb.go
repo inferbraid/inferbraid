@@ -582,7 +582,7 @@ type AdmitRequest struct {
 	PoolId         string                 `protobuf:"bytes,5,opt,name=pool_id,json=poolId,proto3" json:"pool_id,omitempty"`
 	Subject        *Subject               `protobuf:"bytes,6,opt,name=subject,proto3" json:"subject,omitempty"`
 	Call           *CallContext           `protobuf:"bytes,7,opt,name=call,proto3" json:"call,omitempty"`
-	Attrs          map[string]string      `protobuf:"bytes,8,rep,name=attrs,proto3" json:"attrs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Attrs          map[string]string      `protobuf:"bytes,8,rep,name=attrs,proto3" json:"attrs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // Trusted Auth tier only (1-64 ASCII label bytes).
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -929,7 +929,7 @@ type Candidate struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Generation    string                 `protobuf:"bytes,2,opt,name=generation,proto3" json:"generation,omitempty"`
-	Attrs         map[string]string      `protobuf:"bytes,3,rep,name=attrs,proto3" json:"attrs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Attrs         map[string]string      `protobuf:"bytes,3,rep,name=attrs,proto3" json:"attrs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // Select: uint32 cost_units, latency_ms, capacity. Pick: pd_role (prefill or decode).
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1428,7 +1428,7 @@ type L2DecisionRequest struct {
 	Meta             *RequestMeta           `protobuf:"bytes,3,opt,name=meta,proto3" json:"meta,omitempty"`
 	Candidates       []*Candidate           `protobuf:"bytes,4,rep,name=candidates,proto3" json:"candidates,omitempty"`
 	Config           []byte                 `protobuf:"bytes,5,opt,name=config,proto3" json:"config,omitempty"`                                             // Mount configuration; validated during preparation.
-	AggregatedScores []*CandidateScore      `protobuf:"bytes,6,rep,name=aggregated_scores,json=aggregatedScores,proto3" json:"aggregated_scores,omitempty"` // Host-aggregated scores from prior L2.Score stages.
+	AggregatedScores []*CandidateScore      `protobuf:"bytes,6,rep,name=aggregated_scores,json=aggregatedScores,proto3" json:"aggregated_scores,omitempty"` // Pick only. Host-aggregated scores from prior L2.Score stages.
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }

@@ -83,6 +83,7 @@ func TestAdminPolicyBothModes(t *testing.T) {
 			g.Permissions[adminv1.PermissionSnapshotRead] = true
 			g.Permissions[adminv1.PermissionStatusRead] = true
 			g.Permissions[adminv1.PermissionReleaseRead] = true
+			g.Permissions[adminv1.PermissionPoolRead] = true
 			run(func(call func(string, string, int) string) {
 				if !strings.Contains(call("GET", "snapshot", 200), "a.example.test") {
 					t.Error("missing authorized entry")
@@ -99,7 +100,7 @@ func TestAdminPolicyBothModes(t *testing.T) {
 				if id == "private" {
 					group = "other"
 				}
-				snap.Releases[id] = release.ReleaseRecord{ReleaseGroup: group, Plan: []byte(`{"selectedDeclarations":[{"namespace":"a","name":"same"}]}`)}
+				snap.Releases[id] = release.ReleaseRecord{ReleaseGroup: group, Plan: []byte(`{"selectedDeclarations":[{"namespace":"a","kind":"pool","name":"same","revision":"1"}]}`)}
 			}
 			s.Coordinator = policySnapshot{snap}
 			run(func(call func(string, string, int) string) {

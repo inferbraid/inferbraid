@@ -39,6 +39,8 @@ service Entries {
 service Releases {
   rpc Preview(PreviewRequest) returns (PreviewResponse);
   rpc Create(ReleaseRequest) returns (Release);
+  rpc Lookup(LookupReleaseRequest) returns (Release);
+  rpc Inventory(ReleaseInventoryRequest) returns (ReleaseInventory);
   rpc Get(GetReleaseRequest) returns (Release);
   rpc Revoke(RevocationRequest) returns (Revocation);
 }
@@ -234,15 +236,35 @@ message ResourceSelection {
   string revision = 4;
 }
 
+message LookupReleaseRequest {
+  string release_group = 1;
+  string request_id = 2;
+}
+
+message ReleaseInventoryRequest { string release_group = 1; }
+
+message ReleaseInventory {
+  uint64 writer_generation = 1;
+  string base_revision = 2;
+  repeated ResourceSelection objects = 3;
+}
+
+message InventoryReplacement {
+  uint64 writer_generation = 1;
+  repeated ResourceSelection removed = 2;
+}
+
 message PreviewRequest {
   string release_group = 1;
   string base_revision = 2;
   repeated ResourceSelection selections = 3;
+  string request_id = 4;
 }
 
 message PreviewResponse {
   bytes plan_json = 1;
   repeated Issue issues = 2;
+  string preview_ref = 3;
 }
 
 message ReleaseRequest {
@@ -250,6 +272,8 @@ message ReleaseRequest {
   string release_group = 2;
   string base_revision = 3;
   repeated ResourceSelection selections = 4;
+  string preview_ref = 5;
+  InventoryReplacement inventory = 6;
 }
 
 message Release {

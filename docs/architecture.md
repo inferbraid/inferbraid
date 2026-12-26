@@ -40,8 +40,8 @@ InferBraid gives applications a stable model name and lets operators publish cha
 ## The configuration path
 
 1. **Write a draft.** Save resources through the Dashboard or Admin API. A saved revision does not change traffic. Use the revision returned by the API to prevent overwriting an update from another editor.
-2. **Preview.** Send the release group and selected resource revisions to `POST /admin/v1/releases/preview`. The CP compiles the plan and resolves the referenced implementations and dependencies. A preview is not an activation.
-3. **Publish and prepare.** Submit to `POST /admin/v1/releases` with a stable request ID. The CP coordinates preparation with the applicable serving DPs. A DP checks its required implementations and preheats the candidate; a rejection blocks that release without replacing the active revision.
+2. **Preview.** Send a stable requestId, release group, baseline and selected resource revisions to `POST /admin/v1/releases/preview`. The CP compiles the plan and resolves the referenced implementations and dependencies. A preview is not an activation.
+3. **Publish and prepare.** Submit to `POST /admin/v1/releases` with the unchanged preview input and its previewRef. Recover a lost response through `GET /admin/v1/release-requests` with releaseGroup and requestId. The CP coordinates preparation with the applicable serving DPs. A DP checks its required implementations and preheats the candidate; a rejection blocks that release without replacing the active revision.
 4. **Commit, apply, and admit.** The CP commits after the gate passes. Each DP applies the plan and becomes eligible for traffic once admission is open. Release acceptance, commitment, and convergence are distinct. Inspect `GET /admin/v1/releases/{id}` and `GET /admin/v1/status`; use the data listener's `/readyz` to check the local instance.
 
 A version swap governs new requests. An in-flight request keeps references to the plan and plugin implementations it started with, subject to revocation rules. Rolling back uses a new release; it does not undo revocations. Publish through Admin rather than editing runtime snapshots by hand.

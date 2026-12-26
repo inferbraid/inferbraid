@@ -129,7 +129,7 @@ def verify(directory, policy, version, commit):
         return values
 
     require(fields(binary) == dict(version=version, commit=commit, platform="linux/amd64",
-                                   go="go1.26.0", node="v22.22.0", npm="10.9.4"),
+                                   go="go1.26.12", node="v22.22.0", npm="10.9.4"),
             "binary build mismatch")
     info = fields(image)
     require(set(info) == {"version", "binary", "image", "imageId"}

@@ -26,18 +26,16 @@ const LANES: Array<Pick<FlowLane, 'id' | 'title' | 'subtitle'>> = [
   { id: 'entry-match', title: 'Entry Match', subtitle: 'Entry, operation, route key' },
   { id: 'l1', title: 'L1', subtitle: 'Match / Filter / Select' },
   { id: 'l2', title: 'L2', subtitle: 'Filter / Score / Pick' },
-  { id: 'execution', title: 'Execution Plan', subtitle: 'Selected pool and endpoint' },
+  { id: 'execution', title: 'Execution Plan', subtitle: 'Selected pool' },
 ]
 
 /** Horizontal stage cards derived from the redacted Explain trace. */
-export function ExplainFlowView({ response, model, entryId, customHeaders, sessionKey }: {
+export function ExplainFlowView({ response, model, entryId }: {
   response: ExplainResponse | null
   model?: string
   entryId?: string
-  customHeaders?: Record<string, string>
-  sessionKey?: string
 }) {
-  const lanes = response ? buildFlowLanes(response, { model, entryId, customHeaders, sessionKey }) : emptyLanes()
+  const lanes = response ? buildFlowLanes(response, { model, entryId }) : emptyLanes()
   return (
     <div className="overflow-x-auto" data-testid="explain-flow">
       <div className="flex min-w-[880px] gap-3" role="list" aria-label="Routing stages">
@@ -80,7 +78,7 @@ function emptyLanes(): FlowLane[] {
 
 function buildFlowLanes(
   response: ExplainResponse,
-  context: { model?: string; entryId?: string; customHeaders?: Record<string, string>; sessionKey?: string },
+  context: { model?: string; entryId?: string },
 ): FlowLane[] {
   const lanes = emptyLanes()
   const byId = new Map(lanes.map((lane) => [lane.id, lane]))
@@ -92,12 +90,9 @@ function buildFlowLanes(
   entry.steps.push({
     key: 'entry-0',
     label: `Entry ${context.entryId || '(entry)'} · model ${context.model || '(any)'}`,
-    status: 'matched',
+    status: 'simulation input',
     changed: false,
-    details: [
-      ...(context.sessionKey ? [`session: ${context.sessionKey}`] : []),
-      ...Object.entries(context.customHeaders ?? {}).map(([name, value]) => `${name}: ${value}`),
-    ],
+    details: [],
   })
 
   const trace = (response.trace ?? {}) as Record<string, unknown>
@@ -131,10 +126,8 @@ function buildFlowLanes(
     key: 'execution-selected',
     label: selected.poolId ? `Pool ${String(selected.poolId)}` : 'No pool selected',
     status: skippedL2 ? 'external_pool_skips_l2' : 'plan',
-    changed: Boolean(selected.poolId || selected.endpointId),
+    changed: Boolean(selected.poolId),
     details: [
-      ...(selected.endpointId ? [`endpoint: ${String(selected.endpointId)}`] : []),
-      ...(selected.endpointGeneration ? [`generation: ${String(selected.endpointGeneration)}`] : []),
       `revision: ${response.revision}`,
     ],
   })
@@ -164,9 +157,7 @@ function describeChange(detail: Record<string, unknown>): { changed: boolean; de
     details.push(`selected: ${String(detail.selectedId)}`)
     return { changed: true, details }
   }
-  if (detail.reason) details.push(String(detail.reason))
   if (detail.candidateId) details.push(`candidate: ${String(detail.candidateId)}`)
-  if (detail.endpointId) details.push(`endpoint: ${String(detail.endpointId)}`)
   return { changed: false, details }
 }
 

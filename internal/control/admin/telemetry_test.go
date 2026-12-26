@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -163,5 +164,37 @@ func TestTelemetryOverviewAndLogsWireFields(t *testing.T) {
 	}
 	if cursor, ok := page["nextCursor"].(float64); !ok || cursor <= 0 {
 		t.Errorf("nextCursor = %#v, want positive int64", page["nextCursor"])
+	}
+}
+
+func TestFeatureVisibilityAndUnknownEvidence(t *testing.T) {
+	s := newTelemetryAdmin(t)
+	g := admin.TokenGrant{Subject: "reader", Namespaces: map[string]bool{"a": true, "hidden": false}, ReleaseGroups: map[string]bool{"blue": true}}
+	for action, key := range map[string]string{admin.PermissionStats: "telemetry.callerKeyStats", admin.PermissionLogs: "telemetry.logs", admin.PermissionExport: "observer.export", adminv1.PermissionTelemetryRead: "telemetry.overview"} {
+		g.Permissions = map[string]bool{action: true}
+		s.Tokens["test-token"] = g
+		res := telemetryCall(t, s.Handler(), "/admin/v1/capabilities")
+		var view struct {
+			Features        map[string]map[string]any
+			AsOf, ExpiresAt time.Time
+		}
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &view) != nil || len(view.Features) != 1 || !view.ExpiresAt.After(view.AsOf) {
+			t.Fatal(res.Body)
+		}
+		f := view.Features[key]
+		if f == nil || f["applied"] != nil || f["dropped"] != nil || f["coverage"] != nil || f["watermark"] != nil || strings.Contains(res.Body.String(), "hidden") || strings.Contains(res.Body.String(), "operationId") != (action == admin.PermissionLogs) {
+			t.Fatal(res.Body)
+		}
+		if action == admin.PermissionExport {
+			if f["supported"] != false || f["enabled"] != nil {
+				t.Fatal(f)
+			}
+		} else if f["enabled"] != true || f["queryable"] != true {
+			t.Fatal(f)
+		}
+	}
+	s.Tokens["test-token"] = admin.TokenGrant{Subject: "status", Permissions: map[string]bool{adminv1.PermissionStatusRead: true}}
+	if res := telemetryCall(t, s.Handler(), "/admin/v1/telemetry/status"); res.Code != 403 {
+		t.Fatal(res.Body)
 	}
 }

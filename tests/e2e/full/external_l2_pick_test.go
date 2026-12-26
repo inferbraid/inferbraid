@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,8 +27,9 @@ import (
 type testExternalPicker struct {
 	pluginv1.UnimplementedPluginInfoServer
 	pluginv1.UnimplementedL2Server
-	sawAggregated atomic.Bool
-	emitPDPlan    atomic.Bool
+	calls      atomic.Int32
+	last       atomic.Pointer[pluginv1.L2DecisionRequest]
+	emitPDPlan atomic.Bool
 }
 
 func (*testExternalPicker) Describe(context.Context, *pluginv1.DescribeRequest) (*pluginv1.DescribeResponse, error) {
@@ -48,9 +51,8 @@ func (*testExternalPicker) ValidateConfig(_ context.Context, req *pluginv1.Valid
 }
 
 func (p *testExternalPicker) Pick(_ context.Context, req *pluginv1.L2DecisionRequest) (*pluginv1.PickResponse, error) {
-	if len(req.GetAggregatedScores()) > 0 {
-		p.sawAggregated.Store(true)
-	}
+	p.calls.Add(1)
+	p.last.Store(req)
 	if p.emitPDPlan.Load() {
 		raw, err := plans.MarshalPrefillDecodeV1(plans.PrefillDecodeV1{
 			SchemaVersion: plans.PlanPrefillDecodeV1,
@@ -84,6 +86,29 @@ func (p *testExternalPicker) Pick(_ context.Context, req *pluginv1.L2DecisionReq
 	}, nil
 }
 
+type faultScorer struct {
+	*testScorer
+	server *grpc.Server
+	fault  atomic.Value
+}
+
+func (s *faultScorer) Score(ctx context.Context, req *pluginv1.L2DecisionRequest) (*pluginv1.ScoreResponse, error) {
+	switch s.fault.Load() {
+	case "disconnect":
+		s.calls.Add(1)
+		// Drop the UDS transport while the required RPC is in flight.
+		go s.server.Stop()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	case "timeout":
+		s.calls.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	default:
+		return s.testScorer.Score(ctx, req)
+	}
+}
+
 func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("UDS peer identity verification requires Linux")
@@ -92,8 +117,9 @@ func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.
 	dir := t.TempDir()
 	scoreSocket := filepath.Join(dir, "score.sock")
 	pickSocket := filepath.Join(dir, "pick.sock")
-	scorer, picker := &testScorer{}, &testExternalPicker{}
+	scorer, picker := &faultScorer{testScorer: &testScorer{}}, &testExternalPicker{}
 	serveProtoPlugin(t, scoreSocket, func(server *grpc.Server) {
+		scorer.server = server
 		pluginv1.RegisterPluginInfoServer(server, scorer)
 		pluginv1.RegisterL2Server(server, scorer)
 	})
@@ -118,6 +144,7 @@ func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.
 	}
 
 	process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) {
+		opt.DevelopmentPlugins = true
 		opt.PluginCatalogFile = catalogFile
 	})
 	t.Cleanup(func() { process.stop(t) })
@@ -144,7 +171,7 @@ func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.
 			{ID: "preferred", Generation: "1", Address: preferredURL, Selectable: true, Capabilities: map[string]string{"role": "decode"}},
 		},
 		L2Pipeline: adminv1.StagePipeline{
-			Score: []adminv1.PluginMount{{Active: "demo-score@v1", Config: json.RawMessage(`{"endpoint":"preferred","weight":1}`)}},
+			Score: []adminv1.PluginMount{{Active: "demo-score@v1", TimeoutMillis: 200, Config: json.RawMessage(`{"endpoint":"preferred","weight":1}`)}},
 			Pick:  []adminv1.PluginMount{{Active: "demo-pick@v1", Config: json.RawMessage(`{"mode":"highest"}`)}},
 		},
 	})
@@ -172,7 +199,7 @@ func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
-	if !picker.sawAggregated.Load() {
+	if len(picker.last.Load().GetAggregatedScores()) == 0 {
 		t.Fatal("external L2.Pick did not receive aggregated_scores from prior L2.Score")
 	}
 	if preferred.ChatRequests.Load() != 1 || first.ChatRequests.Load() != 0 {
@@ -190,5 +217,66 @@ func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.
 	}
 	if preferred.ChatRequests.Load() != 1 || first.ChatRequests.Load() != 0 {
 		t.Fatalf("fail-closed PD plan must not send upstream traffic: preferred=%d first=%d", preferred.ChatRequests.Load(), first.ChatRequests.Load())
+	}
+
+	picker.emitPDPlan.Store(false)
+	score := func(id string, value float64) *pluginv1.CandidateScore {
+		return &pluginv1.CandidateScore{CandidateId: id, Score: value}
+	}
+	for _, tc := range []struct {
+		name   string
+		scores []*pluginv1.CandidateScore
+		valid  bool
+	}{
+		{"nan", []*pluginv1.CandidateScore{score("first", math.NaN())}, false},
+		{"positive_inf", []*pluginv1.CandidateScore{score("first", math.Inf(1))}, false},
+		{"negative_inf", []*pluginv1.CandidateScore{score("first", math.Inf(-1))}, false},
+		{"below", []*pluginv1.CandidateScore{score("first", -0.1)}, false},
+		{"above", []*pluginv1.CandidateScore{score("first", 1.1)}, false},
+		{"duplicate", []*pluginv1.CandidateScore{score("first", 0), score("first", 1)}, false},
+		{"unknown", []*pluginv1.CandidateScore{score("unknown", 1)}, false},
+		{"empty_required", nil, false},
+		{"zero", []*pluginv1.CandidateScore{score("first", 0), score("preferred", 1)}, true},
+		{"partial", []*pluginv1.CandidateScore{score("preferred", 0.5)}, true},
+		{"normal", []*pluginv1.CandidateScore{score("first", 0.25), score("preferred", 0.75)}, true},
+		{"timeout", nil, false},
+		{"disconnect", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scorer.fault.Store(tc.name)
+			scorer.override.Store(&pluginv1.ScoreResponse{Scores: tc.scores})
+			beforeScore, beforePick := scorer.calls.Load(), picker.calls.Load()
+			beforeFirst, beforePreferred := first.ChatRequests.Load(), preferred.ChatRequests.Load()
+			response := chat(t, client, process.dataURL)
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scores, picks := scorer.calls.Load()-beforeScore, picker.calls.Load()-beforePick
+			a, b := first.ChatRequests.Load()-beforeFirst, preferred.ChatRequests.Load()-beforePreferred
+			t.Logf("status=%d Score=%d Pick=%d upstream=%d/%d", response.StatusCode, scores, picks, a, b)
+			if scores != 1 || a != 0 {
+				t.Fatal("unexpected score or first endpoint calls")
+			}
+			if !tc.valid {
+				if response.StatusCode != http.StatusServiceUnavailable || picks != 0 || b != 0 {
+					t.Fatalf("want 503 before Pick and inference, got %s", body)
+				}
+				return
+			}
+			if response.StatusCode != http.StatusOK || picks != 1 || b != 1 {
+				t.Fatalf("expected one Pick and preferred inference: %s", body)
+			}
+			got := picker.last.Load().GetAggregatedScores()
+			if len(got) != len(tc.scores) {
+				t.Fatalf("aggregated scores: %v", got)
+			}
+			for i, want := range tc.scores {
+				if got[i].GetCandidateId() != want.GetCandidateId() || got[i].GetScore() != want.GetScore() {
+					t.Fatalf("aggregated scores: %v, want %v", got, tc.scores)
+				}
+			}
+		})
 	}
 }

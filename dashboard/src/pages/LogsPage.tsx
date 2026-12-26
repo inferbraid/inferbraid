@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { LoaderCircle, RefreshCw } from 'lucide-react'
 import type { AdminClient } from '../api/client'
 import type { TelemetryRequestLog } from '../api/types'
-import { queryFailure, telemetryIssue } from '../lib/availability'
+import { queryFailure } from '../lib/availability'
+import { current, denied, expired, telemetryState, unsupportedFilter } from '../lib/capabilities'
 import { RequestLogDrawer } from '../components/RequestLogDrawer'
 import {
   TELEMETRY_WINDOWS,
@@ -22,7 +23,9 @@ export interface LogsPageProps {
   namespace?: string
   /** Applied namespace change, mirrored by App into the hash route. */
   onNamespaceChange?: (value: string) => void
+  onApplyFilters?: (filters: NonNullable<LogsPageProps['initialFilter']>) => void
   initialFilter?: {
+    releaseGroup?: string
     routeKey?: string
     poolId?: string
     subject?: string
@@ -36,6 +39,7 @@ export interface LogsPageProps {
 interface Filters {
   window: TelemetryWindow
   namespace: string
+  releaseGroup: string
   routeKey: string
   poolId: string
   subject: string
@@ -44,6 +48,7 @@ interface Filters {
   requestId: string
 }
 
+const pending = 'Apply filters to load this scope.'
 const OPERATIONS = ['openai.chat', 'openai.responses', 'anthropic.messages'] as const
 const STATUS_CLASSES = ['2xx', '4xx', '5xx'] as const
 
@@ -51,6 +56,7 @@ function filtersFrom(initialFilter: LogsPageProps['initialFilter'], namespace?: 
   return {
     window: '24h',
     namespace: initialFilter?.namespace ?? namespace ?? '',
+    releaseGroup: initialFilter?.releaseGroup ?? '',
     routeKey: initialFilter?.routeKey ?? '',
     poolId: initialFilter?.poolId ?? '',
     subject: initialFilter?.subject ?? '',
@@ -60,10 +66,12 @@ function filtersFrom(initialFilter: LogsPageProps['initialFilter'], namespace?: 
   }
 }
 
-export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }: LogsPageProps) {
+export function LogsPage({ client, namespace, onNamespaceChange, onApplyFilters, initialFilter }: LogsPageProps) {
   const [disabledMessage, setDisabledMessage] = useState<string | null>(null)
   const [items, setItems] = useState<TelemetryRequestLog[]>([])
-  const [cursor, setCursor] = useState<number | undefined>()
+  const [note, setNote] = useState('')
+  const [complete, setComplete] = useState(false)
+  const pinned = useRef<{ source: string; filters: Filters; bounds: ReturnType<typeof windowBounds> } | undefined>(undefined)
   const [nextCursor, setNextCursor] = useState<number | undefined>()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -76,24 +84,32 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
   const load = useCallback(async (pageCursor?: number, override?: Filters) => {
     const id = ++requestSeq.current
     setSelected(null)
+    setNote('')
+    setComplete(false)
     setItems([])
     setNextCursor(undefined)
     setDisabledMessage(null)
-    const active = override ?? filtersRef.current
+    const previous = pageCursor === undefined ? undefined : pinned.current
+    const active = previous?.filters ?? override ?? filtersRef.current
+    pinned.current = undefined
     setLoading(true)
     setError(null)
     try {
-      const status = await client.getTelemetryStatus()
+      const access = await client.getCapabilities()
       if (id !== requestSeq.current) return
-      const issue = telemetryIssue(status)
-      if (issue) {
-        setDisabledMessage(issue)
+      const fields = ['operationId', 'routeKey', 'poolId', 'subject', 'statusClass', 'requestId'] as const
+      const state = telemetryState(access, 'telemetry.logs', active, fields.filter((name) => active[name].trim()))
+      if (state.issue) {
+        setDisabledMessage(state.issue)
         return
       }
-      const bounds = windowBounds(active.window)
+      const supported = access.features['telemetry.logs'].filters
+      const continuation = previous && previous.source === state.source && supported.includes('cursor')
+      const bounds = continuation ? previous.bounds : windowBounds(active.window)
       const page = await client.listTelemetryLogs({
         from: bounds.from,
         to: bounds.to,
+        releaseGroup: active.releaseGroup.trim() || undefined,
         namespace: active.namespace.trim() || undefined,
         routeKey: active.routeKey.trim() || undefined,
         poolId: active.poolId.trim() || undefined,
@@ -101,13 +117,18 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
         operationId: active.operationId.trim() || undefined,
         statusClass: active.statusClass || undefined,
         requestId: active.requestId.trim() || undefined,
-        limit: 50,
-        cursor: pageCursor,
+        limit: supported.includes('limit') ? 50 : undefined,
+        cursor: continuation ? pageCursor : undefined,
       })
       if (id !== requestSeq.current) return
+      if (!current(access)) { setError(expired); return }
       setItems(page.items)
-      setCursor(pageCursor)
-      setNextCursor(page.nextCursor)
+      setNote(state.note ?? '')
+      setComplete(Boolean(state.complete))
+      if (state.source && supported.includes('cursor') && page.nextCursor != null && Number.isSafeInteger(page.nextCursor)) {
+        pinned.current = { source: state.source, filters: active, bounds }
+        setNextCursor(page.nextCursor)
+      }
     } catch (err) {
       if (id !== requestSeq.current) return
       setError(queryFailure(err))
@@ -117,16 +138,7 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
   }, [client])
 
   // Deep-link backfill: initialFilter is read before the first request and on navigation.
-  const deepLinkKey = JSON.stringify([
-    initialFilter?.routeKey ?? '',
-    initialFilter?.poolId ?? '',
-    initialFilter?.subject ?? '',
-    initialFilter?.namespace ?? '',
-    initialFilter?.operationId ?? '',
-    initialFilter?.statusClass ?? '',
-    initialFilter?.requestId ?? '',
-    namespace ?? '',
-  ])
+  const deepLinkKey = JSON.stringify(filtersFrom(initialFilter, namespace))
   const lastDeepLink = useRef(deepLinkKey)
   useLayoutEffect(() => {
     if (lastDeepLink.current === deepLinkKey) return
@@ -143,16 +155,30 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
 
   function update(field: keyof Filters, value: string) {
     setFilters((current) => ({ ...current, [field]: value }))
+    requestSeq.current++
+    pinned.current = undefined
+    setSelected(null)
+    setItems([])
+    setNote('')
+    setError(null)
+    setNextCursor(undefined)
+    setLoading(false)
+    setDisabledMessage(pending)
   }
 
   function apply(next: Filters) {
     setFilters(next)
     filtersRef.current = next
+    if (onApplyFilters) {
+      const filter = Object.fromEntries(Object.entries(next).filter(([key, value]) => key !== 'window' && value.trim()))
+      lastDeepLink.current = JSON.stringify({ ...next, window: '24h' })
+      onApplyFilters(filter)
+    }
     onNamespaceChange?.(next.namespace.trim())
     void load(undefined, next)
   }
 
-  if (disabledMessage) {
+  if (disabledMessage && disabledMessage !== denied && disabledMessage !== pending && disabledMessage !== unsupportedFilter) {
     return (
       <section className="panel panel-body" data-testid="logs-disabled">
         <p className="eyebrow text-accent">Observe · degraded</p>
@@ -175,6 +201,7 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
                 ))}
               </select>
             </label>
+            <FilterField label="Release group" value={filters.releaseGroup} onChange={(value) => update('releaseGroup', value)} testId="logs-filter-group" />
             <FilterField label="Namespace" value={filters.namespace} onChange={(value) => update('namespace', value)} testId="logs-filter-namespace" />
             <FilterField label="Model (routeKey)" value={filters.routeKey} onChange={(value) => update('routeKey', value)} testId="logs-filter-route" />
             <FilterField label="Pool" value={filters.poolId} onChange={(value) => update('poolId', value)} testId="logs-filter-pool" />
@@ -200,12 +227,14 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
             <button type="button" className="btn btn-ghost" disabled={loading} onClick={() => apply(filtersFrom(undefined, undefined))}>
               Clear
             </button>
-            <button type="button" className="btn btn-secondary ml-auto" disabled={loading} onClick={() => void load(cursor)}>
+            <button type="button" className="btn btn-secondary ml-auto" disabled={loading} onClick={() => void load()}>
               <RefreshCw size={16} aria-hidden="true" /> Refresh
             </button>
           </div>
           <p className="muted mt-2 text-xs">Filters are applied with Apply filters; request ID is an exact lookup. Cursor pagination keeps the applied filter set.</p>
         </div>
+        {note && <p className="muted text-sm">{note}</p>}
+        {disabledMessage && <p role="status">{disabledMessage}</p>}
         {error ? <p className="banner banner-error" role="alert">{error}</p> : null}
         {loading && items.length === 0 ? (
           <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> Loading…</p>
@@ -260,8 +289,8 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
             </tbody>
           </table>
         </div>
-        {items.length === 0 && !loading && !error ? <p className="muted text-sm">No records returned. Window coverage is unknown.</p> : null}
-        {nextCursor ? (
+        {items.length === 0 && !loading && !error && !disabledMessage ? <p className="muted text-sm">{complete ? 'No records in this window.' : 'No records returned. Window coverage is unknown.'}</p> : null}
+        {nextCursor != null ? (
           <button type="button" className="btn btn-secondary" disabled={loading} data-testid="logs-next-page" onClick={() => void load(nextCursor)}>
             Next page
           </button>

@@ -101,7 +101,7 @@ func testOwnershipHandoff(t *testing.T, st store.Store) {
 	if err := check(); err != nil {
 		t.Fatal(err)
 	}
-	receipt := releaseIdempotency{RequestID: batch.RequestID, ReleaseGroup: "default", WriterGeneration: 1, Fingerprint: releaseRequestFingerprint(batch)}
+	receipt := releaseIdempotency{RequestID: batch.RequestID, ReleaseGroup: "default", WriterGeneration: 1, Fingerprint: ReleaseFingerprint(batch)}
 	if _, err := s.writeReleaseIdempotency(pub, batch, receipt); err != nil {
 		t.Fatal(err)
 	}

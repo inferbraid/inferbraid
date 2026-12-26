@@ -121,7 +121,7 @@ func TestRestrictedSelect(t *testing.T) {
 
 func runSelector(t *testing.T, catalog string, selector *selectorServer, pool string, filtered, fallback bool) {
 	t.Helper()
-	p := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) { opt.PluginCatalogFile = catalog })
+	p := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) { opt.DevelopmentPlugins = true; opt.PluginCatalogFile = catalog })
 	defer p.stop(t)
 	first, second := mockopenai.New(), mockopenai.New()
 	a, b := startMock(t, first), startMock(t, second)

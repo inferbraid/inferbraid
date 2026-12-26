@@ -1,3 +1,5 @@
+import { queryFailure } from '../lib/availability'
+import { gatewayExplain } from '../api/projections'
 import { useState, type FormEvent } from 'react'
 import { Play, Waypoints, Zap } from 'lucide-react'
 import type { ExplainResponse } from '../api/types'
@@ -77,9 +79,9 @@ export function ExplainPanel({
         headers: Object.keys(customHeaders).length ? customHeaders : undefined,
         sessionKey: sessionKey.trim() || undefined,
       })
-      setResult(res)
+      setResult(gatewayExplain(res))
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'explain failed')
+      setError(queryFailure(err))
     } finally {
       setBusy(false)
     }
@@ -194,15 +196,11 @@ export function ExplainPanel({
                   <p className="muted">Revision <code>{result.revision}</code></p>
                   {result.stub ? <span className="badge badge-pending">Stub response</span> : null}
                 </div>
-                {result.message ? <p>{result.message}</p> : null}
                 <ExplainFlowView
                   response={result}
                   model={model}
                   entryId={entryId}
-                  customHeaders={customHeaders}
-                  sessionKey={sessionKey}
                 />
-                <pre tabIndex={0} aria-label="Routing trace JSON" className="max-h-64 overflow-auto text-xs">{JSON.stringify(result.trace, null, 2)}</pre>
               </div>
             ) : (
               <div className="empty-state rounded-lg border border-dashed border-slate-200 bg-slate-50">

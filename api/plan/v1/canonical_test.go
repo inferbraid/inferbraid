@@ -48,3 +48,36 @@ func TestCanonicalPlanByteVector(t *testing.T) {
 		t.Fatalf("canonicalizing the plan changed the input: %s (%v)", after, err)
 	}
 }
+
+func TestStageConfigPrecisionAndUniqueNames(t *testing.T) {
+	for _, compat := range []bool{false, true} {
+		plan := func(raw string) Plan {
+			stage := Stage{Config: json.RawMessage(raw)}
+			if compat {
+				stage = Stage{ConfigJSON: []byte(raw)}
+			}
+			return Plan{Stages: []Stage{stage}}
+		}
+		if _, err := plan(`{"x":1,"\u0078":2}`).WithDigest(); err == nil {
+			t.Fatal("duplicate member accepted")
+		}
+		a, err := plan(`{"x":9007199254740993}`).WithDigest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := plan(`{"x":9007199254740992}`).WithDigest()
+		if err != nil || a.Digest == b.Digest {
+			t.Fatalf("distinct integers collapsed: %v", err)
+		}
+		got := a.Stages[0].Config
+		if compat {
+			got = a.Stages[0].ConfigJSON
+		}
+		if string(got) != `{"x":9007199254740993}` {
+			t.Fatalf("integer changed: %s", got)
+		}
+	}
+	if _, err := DecodeJSON([]byte(`{"stages":[{"config":{},"config":{}}]}`)); err == nil {
+		t.Fatal("duplicate config container accepted")
+	}
+}

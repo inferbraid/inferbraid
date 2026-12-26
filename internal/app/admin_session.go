@@ -161,7 +161,10 @@ func adminSessionMiddleware(server *admin.Server, configuredToken string, next h
 							return
 						}
 					}
-					cloned := r.Clone(r.Context())
+					cloned := r.Clone(admin.WithBrowserSession(r.Context(), cookie.Value, func() bool {
+						current, active := store.lookup(cookie.Value)
+						return active && current == token
+					}))
 					cloned.Header = r.Header.Clone()
 					cloned.Header.Set("Authorization", "Bearer "+token)
 					next.ServeHTTP(w, cloned)

@@ -20,6 +20,8 @@ const (
 // address). Cleanup calls for leases created by this endpoint always address
 // this VersionID so a replacement cannot finish old-version cleanup.
 type Endpoint struct {
+	singleUse bool
+	verify    func(PeerIdentity) error
 	Transport Transport `json:"transport"`
 	Address   string    `json:"address"`
 	// VersionID is the immutable plugin name@version this dialer is bound to.

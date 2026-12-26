@@ -312,7 +312,7 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
                   <p className={probeResult.errorCode === CONTROL_PLANE_UNREACHABLE ? 'warn' : 'error'} data-testid="pool-probe-failure">
                     {probeResult.errorCode === CONTROL_PLANE_UNREACHABLE
                       ? 'Control-plane network unreachable: the control plane cannot reach this address. This is not an upstream channel failure; forwarding happens on the data plane.'
-                      : `Failed: ${probeResult.message ?? probeResult.errorCode ?? 'unknown'}`}
+                      : `Failed: ${probeResult.errorCode ?? 'unknown'}`}
                   </p>
                 ) : (
                   <p className="hint">A successful probe does not prove that the data plane can forward after publishing.</p>

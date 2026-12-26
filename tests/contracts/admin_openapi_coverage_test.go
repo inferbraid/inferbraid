@@ -533,7 +533,13 @@ func TestAdminOpenAPILiveListeners(t *testing.T) {
 						Namespace: resource.Meta.Namespace, Kind: declaration.kind, Name: resource.Meta.Name, Revision: resource.Meta.Revision,
 					})
 				}
-				body, err := json.Marshal(adminv1.ReleaseRequest{RequestID: "explain", Selections: selections})
+				raw, err := json.Marshal(adminv1.PreviewRequest{RequestID: "explain", Selections: selections})
+				if err != nil {
+					t.Fatal(err)
+				}
+				preview := call(t, http.MethodPost, "/admin/v1/releases/preview", string(raw), 200)
+				ref := jsonValue(t, preview.Body.String()).(map[string]any)["previewRef"].(string)
+				body, err := json.Marshal(adminv1.ReleaseRequest{PreviewRef: ref, RequestID: "explain", Selections: selections})
 				if err != nil {
 					t.Fatal(err)
 				}

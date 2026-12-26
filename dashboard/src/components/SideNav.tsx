@@ -74,9 +74,9 @@ export function SideNav({
   onToggleCollapsed, onOpen, onSignOut,
 }: {
   view: WorkspaceView
-  counts: Record<ResourceKind, number>
+  counts?: Record<ResourceKind, number>
   catalogCount?: number
-  callerKeyCount: number
+  callerKeyCount?: number
   unpublished: boolean
   demo: boolean
   collapsed?: boolean
@@ -125,7 +125,7 @@ export function SideNav({
               const label = t(item.labelKey)
               const count = item.special === 'callerKeys' ? callerKeyCount
                 : item.special === 'catalog' ? catalogCount
-                  : item.count ? counts[item.count] : undefined
+                  : item.count ? counts?.[item.count] : undefined
               return (
                 <button
                   type="button"
@@ -139,10 +139,10 @@ export function SideNav({
                 >
                   {icon}
                   <span className={labelClass}>{label}</span>
-                  {item.special === 'callerKeys' ? (
+                  {item.special === 'callerKeys' && count !== undefined ? (
                     <span className="rounded-md bg-emerald-400/20 px-1.5 py-0.5 text-xs tabular-nums text-emerald-100" title={String(count)}>{count}</span>
                   ) : null}
-                  {(item.special === 'catalog' && count !== undefined) || item.count ? (
+                  {(item.special === 'catalog' || item.count) && count !== undefined ? (
                     <span className="rounded-md bg-white/10 px-1.5 py-0.5 text-xs tabular-nums text-slate-300" title={String(count)}>{count}</span>
                   ) : null}
                   {item.special === 'drafts' && unpublished ? (

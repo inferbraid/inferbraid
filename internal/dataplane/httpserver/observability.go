@@ -10,13 +10,13 @@ import (
 	"time"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
 const (
-	maxObserverDeliveries   = 64
 	maxObserverTextBytes    = 256
 	maxAttemptFailures      = 8
 	maxAttemptFailuresBytes = 2048
@@ -24,7 +24,9 @@ const (
 )
 
 type observerTarget struct {
-	id string
+	stage       *planv1.Stage
+	id          string
+	hostSubject string // Set only by the host telemetry dispatcher.
 	plugin.Observer
 }
 
@@ -41,11 +43,12 @@ func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[
 		scope = namespace + "/" + scope
 	}
 	var result []observerTarget
-	for _, stage := range applied.Stages {
+	for i := range applied.Stages {
+		stage := &applied.Stages[i]
 		if stage.StageNamespace() == namespace && stage.Scope == scope && stage.Category == string(plugin.CategoryObserver) &&
 			stage.Stage == plugin.StageConsumeEvents {
 			if observer := observers[stage.MountID]; observer != nil {
-				result = append(result, observerTarget{"mount/" + stage.MountID, observer})
+				result = append(result, observerTarget{stage: stage, id: "mount/" + stage.MountID, Observer: observer})
 			}
 		}
 	}
@@ -56,46 +59,15 @@ func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[
 // protects bookkeeping; observer code and waiters never hold it.
 type observerDelivery struct {
 	mu            sync.Mutex
-	active        int
-	byTarget      map[string]int
+	lanes         map[string]*observerLane
+	hosts         int
+	accepted      atomic.Uint64
 	idle          chan struct{}
 	dropped       atomic.Uint64 // host-side, before the plugin is called
 	pluginDropped atomic.Uint64 // reported by a valid EventAck
 	invalidAcks   atomic.Uint64 // negative or non-matching ack counts
 	timeouts      atomic.Uint64
 	errors        atomic.Uint64 // plugin/transport failures
-}
-
-func (d *observerDelivery) tryStart(id string) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.active >= maxObserverDeliveries || d.byTarget[id] >= maxObserverDeliveries/2 {
-		d.dropped.Add(1)
-		return false
-	}
-	if d.active == 0 {
-		d.idle = make(chan struct{})
-	}
-	if d.byTarget == nil {
-		d.byTarget = make(map[string]int)
-	}
-	d.byTarget[id]++
-	d.active++
-	return true
-}
-
-func (d *observerDelivery) done(id string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.byTarget[id]--
-	if d.byTarget[id] == 0 {
-		delete(d.byTarget, id)
-	}
-	d.active--
-	if d.active == 0 {
-		close(d.idle)
-		d.idle = nil
-	}
 }
 
 // WaitObservers waits for the current deliveries to reach zero. To drain an
@@ -126,6 +98,7 @@ func (s *Server) DroppedObserverDeliveries() uint64 {
 // the request path. The first release does not replay batches whose ack is
 // unknown or invalid, so loss stays observable instead of being retried.
 type ObserverAckStats struct {
+	Accepted      uint64
 	LocalDropped  uint64
 	PluginDropped uint64
 	InvalidAcks   uint64
@@ -135,6 +108,7 @@ type ObserverAckStats struct {
 
 func (s *Server) ObserverAckStats() ObserverAckStats {
 	return ObserverAckStats{
+		Accepted:      s.observerDelivery.accepted.Load(),
 		LocalDropped:  s.observerDelivery.dropped.Load(),
 		PluginDropped: s.observerDelivery.pluginDropped.Load(),
 		InvalidAcks:   s.observerDelivery.invalidAcks.Load(),
@@ -143,16 +117,20 @@ func (s *Server) ObserverAckStats() ObserverAckStats {
 	}
 }
 
-func (s *Server) emitHostObservers(pinned *plan.PinnedPlan, event observerEvent) {
+func (s *Server) emitHostObservers(pinned *plan.PinnedPlan, event observerEvent, subject string) {
 	if len(s.HostObservers) == 0 {
 		return
 	}
 	if event.kind != requestCompleted && event.kind != requestFailed {
 		return
 	}
+	if len(subject) > maxObserverTextBytes {
+		s.observerDelivery.dropped.Add(uint64(len(s.HostObservers)))
+		return
+	}
 	targets := make([]observerTarget, len(s.HostObservers))
 	for i, o := range s.HostObservers {
-		targets[i] = observerTarget{"host/" + strconv.Itoa(i), o}
+		targets[i] = observerTarget{id: "host/" + strconv.Itoa(i), Observer: o, hostSubject: subject}
 	}
 	s.emitObservers(pinned, targets, event)
 }
@@ -165,32 +143,15 @@ func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []observerTarg
 		s.observerDelivery.dropped.Add(uint64(len(observers)))
 		return
 	}
-	var id string
+	if event.facts != nil {
+		observers = event.trackTargets(observers)
+	}
+	id := event.id
 	for _, observer := range observers {
-		if !s.observerDelivery.tryStart(observer.id) {
-			continue
-		}
-		release := pinned.RetainRuntime()
-		if release == nil {
-			s.observerDelivery.dropped.Add(1)
-			s.observerDelivery.done(observer.id)
-			continue
-		}
 		if id == "" {
 			id = newHostRequestID()
 		}
-		go func(id string) {
-			defer s.observerDelivery.done(observer.id)
-			defer release()
-			ctx, cancel := context.WithTimeout(context.Background(), observerTimeout)
-			defer cancel()
-			ctx = plugin.WithCall(ctx, plugin.CallContext{
-				RequestID: event.requestID, AttemptID: event.attemptID, Mode: plugin.CallModeLive,
-			})
-			batch := plugin.EventBatch{Events: []plugin.Event{event.project(id)}}
-			ack, err := observer.ConsumeEvents(ctx, batch)
-			s.observerDelivery.recordAck(ack, len(batch.Events), err)
-		}(id)
+		s.observerDelivery.enqueue(pinned, observer, event, id)
 	}
 }
 
@@ -207,16 +168,18 @@ const (
 // Identities come from the matched plan and host-generated correlation IDs.
 // Result and failure labels are host classifications, never raw errors.
 type observerEvent struct {
-	kind, requestID, attemptID        string
-	namespace, entryID, routeKey      string
-	operationID, poolID, listener     string
-	subject, releaseGroup, endpointID string
-	result, failureKind               string
-	attemptFailuresJSON               string
-	durationMs, ttftMs, tsUnixMs      int64
-	status, attempts                  int
-	stream                            bool
-	usage                             meta.Usage
+	id                            string
+	facts                         *attribution.Trace
+	kind, requestID, attemptID    string
+	namespace, entryID, routeKey  string
+	operationID, poolID, listener string
+	releaseGroup, endpointID      string
+	result, failureKind           string
+	attemptFailuresJSON           string
+	durationMs, ttftMs, tsUnixMs  int64
+	status, attempts              int
+	stream                        bool
+	usage                         meta.Usage
 }
 
 func (e observerEvent) bounded() bool {
@@ -231,7 +194,7 @@ func (e observerEvent) bounded() bool {
 	for _, text := range []string{
 		e.kind, e.requestID, e.attemptID, e.namespace, e.entryID, e.routeKey,
 		e.operationID, e.poolID, e.listener, e.result, e.failureKind,
-		e.subject, e.releaseGroup, e.endpointID,
+		e.releaseGroup, e.endpointID,
 		string(e.usage.Availability), e.usage.Semantics,
 	} {
 		if len(text) > maxObserverTextBytes {
@@ -276,9 +239,6 @@ func (e observerEvent) project(id string) plugin.Event {
 			payload["tsUnixMs"] = e.tsUnixMs
 		}
 		payload["result"], payload["failureKind"], payload["attempts"] = e.result, e.failureKind, e.attempts
-		if e.subject != "" {
-			payload["subject"] = e.subject
-		}
 		if e.releaseGroup != "" {
 			payload["releaseGroup"] = e.releaseGroup
 		}
@@ -409,6 +369,57 @@ func (d *observerDelivery) recordAck(ack plugin.EventAck, count int, err error) 
 	case ack.Accepted < 0 || ack.Dropped < 0 || ack.Accepted > count || ack.Dropped != count-ack.Accepted:
 		d.invalidAcks.Add(1)
 	default:
+		d.accepted.Add(uint64(ack.Accepted))     //nolint:gosec // checked above
 		d.pluginDropped.Add(uint64(ack.Dropped)) //nolint:gosec // checked non-negative above
 	}
+}
+
+func (e observerEvent) delivery(id string, target observerTarget, phase, result string) {
+	if e.facts == nil {
+		return
+	}
+	r := e.facts.Base
+	r.EventID, r.EventType, r.AttemptID = id, e.kind, e.attemptID
+	if target.stage != nil {
+		r.ReceiverImplementationID = e.facts.ImplementationID(*target.stage)
+		r.ReceiverMount, r.ReceiverStage = target.stage.MountID, target.stage.Stage
+		r.Receiver, r.ReceiverVersion, r.ReceiverCarrier = target.stage.PluginName, target.stage.PluginVersion, target.stage.Carrier
+	} else {
+		r.ReceiverMount = target.id
+		r.ReceiverStage = plugin.StageConsumeEvents
+	}
+	r.Phase, r.Result = phase, result
+	e.facts.Publish(r)
+}
+
+// Wrap each selected recipient independently. A dropped job never dispatches.
+func (e observerEvent) trackTargets(targets []observerTarget) []observerTarget {
+	tracked := make([]observerTarget, len(targets))
+	for i, target := range targets {
+		e.delivery(e.id, target, "selected", "")
+		tracked[i] = target
+		tracked[i].Observer = &trackedObserver{Observer: target.Observer, target: target, event: e}
+	}
+	return tracked
+}
+
+type trackedObserver struct {
+	plugin.Observer
+	target observerTarget
+	event  observerEvent
+}
+
+func (o *trackedObserver) ConsumeEvents(ctx context.Context, batch plugin.EventBatch) (plugin.EventAck, error) {
+	e := o.event
+	ctx = e.facts.Context(ctx, 0, e.attemptID, e.id, e.kind)
+	e.delivery(e.id, o.target, "dispatch", "")
+	ack, err := o.Observer.ConsumeEvents(ctx, batch)
+	result := attribution.Outcome(err)
+	if err == nil && ack.Dropped == 1 && ack.Accepted == 0 {
+		result = "dropped"
+	} else if err == nil && (ack.Accepted != 1 || ack.Dropped != 0) {
+		result = "invalid_ack"
+	}
+	e.delivery(e.id, o.target, "dispatch_result", result)
+	return ack, err
 }

@@ -854,10 +854,12 @@ var Entries_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Releases_Preview_FullMethodName = "/inferbraid.admin.v1.Releases/Preview"
-	Releases_Create_FullMethodName  = "/inferbraid.admin.v1.Releases/Create"
-	Releases_Get_FullMethodName     = "/inferbraid.admin.v1.Releases/Get"
-	Releases_Revoke_FullMethodName  = "/inferbraid.admin.v1.Releases/Revoke"
+	Releases_Preview_FullMethodName   = "/inferbraid.admin.v1.Releases/Preview"
+	Releases_Create_FullMethodName    = "/inferbraid.admin.v1.Releases/Create"
+	Releases_Lookup_FullMethodName    = "/inferbraid.admin.v1.Releases/Lookup"
+	Releases_Inventory_FullMethodName = "/inferbraid.admin.v1.Releases/Inventory"
+	Releases_Get_FullMethodName       = "/inferbraid.admin.v1.Releases/Get"
+	Releases_Revoke_FullMethodName    = "/inferbraid.admin.v1.Releases/Revoke"
 )
 
 // ReleasesClient is the client API for Releases service.
@@ -866,6 +868,8 @@ const (
 type ReleasesClient interface {
 	Preview(ctx context.Context, in *PreviewRequest, opts ...grpc.CallOption) (*PreviewResponse, error)
 	Create(ctx context.Context, in *ReleaseRequest, opts ...grpc.CallOption) (*Release, error)
+	Lookup(ctx context.Context, in *LookupReleaseRequest, opts ...grpc.CallOption) (*Release, error)
+	Inventory(ctx context.Context, in *ReleaseInventoryRequest, opts ...grpc.CallOption) (*ReleaseInventory, error)
 	Get(ctx context.Context, in *GetReleaseRequest, opts ...grpc.CallOption) (*Release, error)
 	Revoke(ctx context.Context, in *RevocationRequest, opts ...grpc.CallOption) (*Revocation, error)
 }
@@ -898,6 +902,26 @@ func (c *releasesClient) Create(ctx context.Context, in *ReleaseRequest, opts ..
 	return out, nil
 }
 
+func (c *releasesClient) Lookup(ctx context.Context, in *LookupReleaseRequest, opts ...grpc.CallOption) (*Release, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Release)
+	err := c.cc.Invoke(ctx, Releases_Lookup_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *releasesClient) Inventory(ctx context.Context, in *ReleaseInventoryRequest, opts ...grpc.CallOption) (*ReleaseInventory, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReleaseInventory)
+	err := c.cc.Invoke(ctx, Releases_Inventory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *releasesClient) Get(ctx context.Context, in *GetReleaseRequest, opts ...grpc.CallOption) (*Release, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Release)
@@ -924,6 +948,8 @@ func (c *releasesClient) Revoke(ctx context.Context, in *RevocationRequest, opts
 type ReleasesServer interface {
 	Preview(context.Context, *PreviewRequest) (*PreviewResponse, error)
 	Create(context.Context, *ReleaseRequest) (*Release, error)
+	Lookup(context.Context, *LookupReleaseRequest) (*Release, error)
+	Inventory(context.Context, *ReleaseInventoryRequest) (*ReleaseInventory, error)
 	Get(context.Context, *GetReleaseRequest) (*Release, error)
 	Revoke(context.Context, *RevocationRequest) (*Revocation, error)
 	mustEmbedUnimplementedReleasesServer()
@@ -941,6 +967,12 @@ func (UnimplementedReleasesServer) Preview(context.Context, *PreviewRequest) (*P
 }
 func (UnimplementedReleasesServer) Create(context.Context, *ReleaseRequest) (*Release, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Create not implemented")
+}
+func (UnimplementedReleasesServer) Lookup(context.Context, *LookupReleaseRequest) (*Release, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Lookup not implemented")
+}
+func (UnimplementedReleasesServer) Inventory(context.Context, *ReleaseInventoryRequest) (*ReleaseInventory, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Inventory not implemented")
 }
 func (UnimplementedReleasesServer) Get(context.Context, *GetReleaseRequest) (*Release, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Get not implemented")
@@ -1005,6 +1037,42 @@ func _Releases_Create_Handler(srv interface{}, ctx context.Context, dec func(int
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Releases_Lookup_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(LookupReleaseRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReleasesServer).Lookup(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Releases_Lookup_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReleasesServer).Lookup(ctx, req.(*LookupReleaseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Releases_Inventory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReleaseInventoryRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReleasesServer).Inventory(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Releases_Inventory_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReleasesServer).Inventory(ctx, req.(*ReleaseInventoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Releases_Get_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetReleaseRequest)
 	if err := dec(in); err != nil {
@@ -1055,6 +1123,14 @@ var Releases_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Create",
 			Handler:    _Releases_Create_Handler,
+		},
+		{
+			MethodName: "Lookup",
+			Handler:    _Releases_Lookup_Handler,
+		},
+		{
+			MethodName: "Inventory",
+			Handler:    _Releases_Inventory_Handler,
 		},
 		{
 			MethodName: "Get",

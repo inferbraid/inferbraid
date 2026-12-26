@@ -246,6 +246,13 @@ func assertReleaseIssue(
 	if err := json.Unmarshal(body, &rejected); err != nil {
 		t.Fatal(err)
 	}
+	if field == "" {
+		for _, issue := range rejected.Issues {
+			if issue.FieldPath != "" || issue.Resource != "" || issue.Stage != "" || issue.Message != "declaration validation failed" {
+				t.Fatalf("unexpected private validation details: %+v", issue)
+			}
+		}
+	}
 	for _, issue := range rejected.Issues {
 		if issue.FieldPath == field && issue.Code == code {
 			return

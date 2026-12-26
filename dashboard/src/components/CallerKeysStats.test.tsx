@@ -1,3 +1,4 @@
+import { fixtureCapabilities } from '../api/fixture'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -14,7 +15,7 @@ const keys: CallerKey[] = [
 
 function statsClient(day: unknown[], week: unknown[] = []): AdminClient {
   return {
-    getTelemetryStatus: async () => ({ enabled: true }),
+    getCapabilities: async () => fixtureCapabilities(),
     getTelemetryCallerKeyStats: vi.fn(async ({ window }: { window?: string } = {}) => ({
       window: window ?? '24h',
       items: window === '7d' ? week : day,
@@ -107,4 +108,21 @@ describe('Caller API key read-only stats', () => {
     expect(screen.getByTestId('caller-key-dialog')).toBeInTheDocument()
     expect(screen.getByTestId('delete-caller-key-team-shared')).toBeInTheDocument()
   })
+})
+
+it('keeps partial windows distinct and applies group and namespace without operationId', async () => {
+  const client = statsClient([])
+  vi.mocked(client.getTelemetryCallerKeyStats).mockImplementation(async (query) => {
+    if (query?.window === '24h') throw new AdminAPIError({ code: 'unavailable', status: 503, message: 'private' })
+    return { window: '7d', items: [{ subject: 'team-shared', requests: 37 }] }
+  })
+  renderPanel(client)
+  await userEvent.type(screen.getByTestId('stats-group'), 'east')
+  await userEvent.click(screen.getByTestId('stats-apply'))
+  const cell = screen.getByTestId('caller-key-stats-team-shared')
+  await waitFor(() => expect(cell).toHaveTextContent(/24h: Query unavailable.*7d: 37 req/))
+  expect(cell).not.toHaveTextContent(/private|0 req/)
+  for (const window of ['24h', '7d']) {
+    expect(client.getTelemetryCallerKeyStats).toHaveBeenCalledWith({ namespace: 'default', releaseGroup: 'east', window })
+  }
 })

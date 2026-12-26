@@ -180,8 +180,10 @@ class PublishTests(unittest.TestCase):
             seal = dist / "package.json"
             binary.write_bytes(b"program")
             archive.write_bytes(b"archive")
-            info.write_text(f"version=v1.2.3\ngo=go1.26.0\nplatform=linux/amd64\ncommit={sha}\n"
+            info.write_text(f"version=v1.2.3\ngo=go1.26.12\nplatform=linux/amd64\ncommit={sha}\n"
                             "node=v22.22.0\nnpm=10.9.4\n")
+            if fault == "old toolchain":
+                info.write_text(info.read_text().replace("go1.26.12", "go1.26.0"))
             checksum.write_text(publisher.file_hash(binary) + "  " + binary.name + "\n")
             out = io.StringIO()
             with patch.dict(os.environ, GITHUB_REF_NAME="v1.2.3", GITHUB_RUN_ATTEMPT="1"), \
@@ -216,7 +218,7 @@ class PublishTests(unittest.TestCase):
             publisher.publish()
 
     def test_package_rejection(self):
-        for fault in ("missing", "extra", "symlink", "other run", "no output", "archive",
+        for fault in ("old toolchain", "missing", "extra", "symlink", "other run", "no output", "archive",
                       "binary", "checksum", "recomputed manifest", "commit", "platform", "version",
                       "wrong image", "wrong arch", "wrong program", "retagged"):
             with self.subTest(fault=fault):

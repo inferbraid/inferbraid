@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -130,6 +129,7 @@ func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 		}
 	}()
 	dataOptions := httpserver.Options{
+		Attribution:  opt.Attribution,
 		Pin:          runtime.client.PinHTTP,
 		PlanRequired: opt.Upstream == "",
 		Listener:     "data", Upstream: opt.Upstream,
@@ -200,7 +200,7 @@ func newSplitDataPlane(
 	}); err != nil {
 		return nil, err
 	}
-	if err := registerExternalPlugins(reg, opt.PluginCatalogFile); err != nil {
+	if err := registerExternalPlugins(reg, opt); err != nil {
 		return nil, err
 	}
 	host := pluginruntime.NewHost(reg)
@@ -750,31 +750,24 @@ func (d *splitDataPlane) status() map[string]any {
 	d.mu.RLock()
 	lastErr := d.lastErr
 	connectionID := d.connectionID
-	generation := d.sessionGen
 	callerKeySync := d.callerKeySync
-	partitions := make(map[string]string, len(d.partitionMarks))
-	maps.Copy(partitions, d.partitionMarks)
 	d.mu.RUnlock()
 	status := map[string]any{
-		"live":                 true,
-		"ready":                applied && d.client.IsAdmitted() && lastErr == nil,
-		"serviceIdentity":      d.options.ServiceID,
-		"releaseGroup":         d.options.ReleaseGroup,
-		"connected":            connectionID != "",
-		"controlPlane":         d.controlBaseURL(),
-		"connectionGeneration": generation,
-		"applied":              applied,
-		"appliedRevision":      "",
-		"admitted":             d.client.IsAdmitted(),
-		"partitionWatermarks":  partitions,
-		"callerKeySync":        callerKeySync,
-		"callerKeysFresh":      d.callerKeys.Fresh(),
+		"live":            true,
+		"ready":           applied && d.client.IsAdmitted() && lastErr == nil,
+		"releaseGroup":    d.options.ReleaseGroup,
+		"connected":       connectionID != "",
+		"applied":         applied,
+		"appliedRevision": "",
+		"admitted":        d.client.IsAdmitted(),
+		"callerKeySync":   callerKeySync,
+		"callerKeysFresh": d.callerKeys.Fresh(),
 	}
 	if applied {
 		status["appliedRevision"] = current.Revision
 	}
 	if lastErr != nil {
-		status["error"] = lastErr.Error()
+		status["error"] = "runtime unavailable"
 	}
 	return status
 }

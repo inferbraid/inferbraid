@@ -32,12 +32,12 @@ func TestReconcileStateMachineWithFakes(t *testing.T) {
 
 	entry := &operatorv1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "edge", UID: types.UID("uid-entry"), Generation: 1},
-		Spec: operatorv1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{
+		Spec: operatorv1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{
 			ReleaseGroup: "default",
 			Listener:     "public",
 			Host:         "demo.example.com",
 			PathPrefix:   "/v1",
-			MatchMode:    "prefix",
+			MatchMode:    "by_model",
 			Protocol:     adminv1.PluginMount{Active: "openai@v1"},
 		}},
 	}
@@ -50,10 +50,11 @@ func TestReconcileStateMachineWithFakes(t *testing.T) {
 		t.Fatal("mirror accept must not mark Programmed")
 	}
 
-	release, eval, err := rec.PublishReadyBatch(context.Background(), []controller.ObjectRef{ref})
+	release, err := rec.PublishReadyBatch(t.Context(), []controller.ObjectRef{ref}, "", func() error { return nil })
 	if err != nil {
 		t.Fatalf("publish: %v", err)
 	}
+	eval = status.Evaluate(controller.ReleaseFacts(1, true, "rev-1", release))
 	if release.State != "Converged" && eval.Programmed {
 		t.Fatalf("non-converged release must not look programmed: release=%#v eval=%#v", release, eval)
 	}
@@ -68,7 +69,7 @@ func TestReconcileStateMachineWithFakes(t *testing.T) {
 	admin.releases[release.ID] = stored
 	admin.mu.Unlock()
 
-	refreshed, err := rec.RefreshReleaseStatus(context.Background(), ref.UID, ref.Generation)
+	refreshed, err := admin.GetReleaseByRequest(t.Context(), "default", release.RequestID)
 	if err != nil {
 		t.Fatalf("refresh: %v", err)
 	}

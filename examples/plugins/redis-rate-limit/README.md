@@ -148,3 +148,18 @@ gateway returns 429, then succeeds after cancellation. Redis outage returns
 The fixture registers v1 and v2 separately. By default both use the current
 build. Set `IB_PREVIOUS_RRL` to the absolute path of a compatible previous
 Linux binary for the first gateway to exercise a real rolling upgrade.
+
+The same script also runs a separate single-gateway regression with fresh
+temporary SQLite storage and a dedicated, non-persistent Redis instance.
+Two synthetic subjects hold distinct one-slot buckets. An SSE request
+stays on mock A while an Admin release changes the route to mock B.
+The test reads both live lease IDs and scores, waits for renewals before
+and after the change, and reads the original stream through DONE and EOF.
+
+A test-only gRPC server wraps the example limiter and Redis backend. It
+records lease callbacks and connection closure. The old connection must
+remain open through cleanup and close while the new connection stays open.
+This is external lifecycle evidence. Internal reference counts are not
+exposed. Both ReleaseLease and OnFinish call the release script. The test
+counts the guarded Lua ZREM for each exact bucket and member via MONITOR
+on this disposable server only. Expiry alone cannot satisfy the check.

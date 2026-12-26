@@ -215,13 +215,16 @@ export interface ResourceSelection {
 }
 
 export interface PreviewRequest {
+  requestId: string
   releaseGroup: string
   baseRevision: string
   selections: ResourceSelection[]
 }
 
 export interface PreviewResponse {
-  plan: unknown
+  expiresAt?: string
+  previewRef?: string
+  plan?: unknown
   issues: Issue[] | null
   diff?: ReleaseDiff
 }
@@ -237,6 +240,7 @@ export interface ReleaseDiff {
 }
 
 export interface ReleaseRequest {
+  previewRef: string
   requestId: string
   releaseGroup: string
   baseRevision: string
@@ -277,6 +281,8 @@ export interface Release {
   state: ReleaseState
   issues?: Issue[]
   members?: ReleaseMemberStatus[]
+  /** Dashboard-only aggregate projected at the HTTP boundary. */
+  memberSummary?: string
   /** Optional detail fields returned by GET /admin/v1/releases/{id}; plan bytes are never returned. */
   committedAt?: string
   history?: ReleaseStatusEvent[]
@@ -286,10 +292,12 @@ export interface Release {
 export interface ReleaseGroupStatus {
   releaseGroup: string
   desiredRevision: string
-  converged: boolean
+  converged?: boolean
 }
 
 export interface Status {
+  applied?: boolean
+  appliedRevision?: string
   releaseGroups?: ReleaseGroupStatus[] | null
   /** Legacy split Admin status fields. */
   releaseGroup?: string

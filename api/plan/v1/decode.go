@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/inferbraid/inferbraid/api/configjson"
 )
 
 // DecodeJSON decodes the frozen plan wire shape without ignoring unknown
@@ -23,6 +25,11 @@ func DecodeJSON(data []byte) (Plan, error) {
 	}
 	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return Plan{}, errors.New("unexpected trailing data after execution plan")
+	}
+	// Check the original bytes as duplicate stage/config containers are no
+	// longer visible on the decoded struct.
+	if err := configjson.ValidateFor(data, plan); err != nil {
+		return Plan{}, fmt.Errorf("decode execution plan: %w", err)
 	}
 	return *plan, nil
 }

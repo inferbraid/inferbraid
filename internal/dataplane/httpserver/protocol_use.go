@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -123,4 +124,20 @@ func (r *Runtime) protocolChecker(stages inlineProtocolStages, binding inlinePro
 		return nil, fmt.Errorf("invalid inline protocol mount %q for %q", binding.mountID, binding.scope)
 	}
 	return check, nil
+}
+
+// Inline codecs check a pinned use grant. This is not an SPI invocation.
+func (r *Runtime) trackProtocolUse(ctx context.Context, stages []planv1.Stage, binding inlineProtocolBinding, trace *attribution.Trace, attempt int) error {
+	if trace == nil || binding.mountID == "" {
+		return r.checkProtocolUse(ctx, stages, binding)
+	}
+	for _, s := range stages {
+		if s.MountID == binding.mountID && s.StageNamespace() == binding.namespace && s.Scope == binding.scope && s.Stage == binding.stage {
+			trace.Stage(s, attempt, "selected", "")
+			err := r.checkProtocolUse(ctx, stages, binding)
+			trace.Stage(s, attempt, "inline_use_check", attribution.Outcome(err))
+			return err
+		}
+	}
+	return r.checkProtocolUse(ctx, stages, binding)
 }

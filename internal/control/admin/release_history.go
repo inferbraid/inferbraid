@@ -49,6 +49,10 @@ func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	}
 	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
 	snapshot := reader.Snapshot()
+	if snapshot.Error != "" {
+		writeAPIError(w, unavailableError("release history unavailable"))
+		return
+	}
 	if snapshot.ReleaseGroup != "" && snapshot.ReleaseGroup != releaseGroup {
 		writeAPIError(w, notFoundError("release group"))
 		return
@@ -118,7 +122,7 @@ type releaseHistorySortable struct {
 func releaseHistoryItems(snapshot release.Snapshot, grant TokenGrant) []releaseHistorySortable {
 	out := make([]releaseHistorySortable, 0, len(snapshot.Releases))
 	for id, record := range snapshot.Releases {
-		if record.ReleaseGroup != "" && record.ReleaseGroup != snapshot.ReleaseGroup && snapshot.ReleaseGroup != "" {
+		if record.ReleaseID != "" && record.ReleaseID != id || record.ReleaseGroup != "" && record.ReleaseGroup != snapshot.ReleaseGroup && snapshot.ReleaseGroup != "" {
 			continue
 		}
 		selections, allowed := selectionsForGrant(record, grant)
@@ -188,10 +192,13 @@ func selectionsForGrant(
 	if err != nil {
 		return nil, len(grant.Namespaces) == 0
 	}
+	if plan.ReleaseGroup != "" && (record.ReleaseGroup != "" && record.ReleaseGroup != plan.ReleaseGroup || !grant.Allows(adminv1.PermissionReleaseRead, "", plan.ReleaseGroup)) {
+		return nil, false
+	}
 	selections := make([]adminv1.ResourceSelection, 0, len(plan.SelectedDeclarations))
 	for _, selected := range plan.SelectedDeclarations {
 		namespace := normalizedNamespace(selected.Namespace)
-		if len(grant.Namespaces) != 0 && !grant.Namespaces[namespace] {
+		if !grant.Allows(releaseReads[selectionKey(adminv1.ResourceSelection(selected)).Kind], namespace, record.ReleaseGroup) {
 			continue
 		}
 		selections = append(selections, adminv1.ResourceSelection{

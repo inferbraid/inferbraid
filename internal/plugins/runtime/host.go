@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -42,6 +43,7 @@ type BreakerLimits struct {
 
 // MountSpec fixes one plugin instance to one stage.
 type MountSpec struct {
+	Resource         string
 	Namespace        string
 	ID               string
 	PluginKey        string
@@ -64,6 +66,7 @@ type MountSpec struct {
 
 // Plan is the immutable runtime portion of one execution-plan revision.
 type Plan struct {
+	ReleaseGroup     string
 	Revision         string
 	Mounts           []MountSpec
 	HostCapabilities plugin.CapabilitySet
@@ -246,7 +249,11 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	if spec.Carrier != "" && spec.Carrier != manifest.Runtime {
 		return fmt.Errorf("plugin runtime: mount %s carrier %q does not match %q", spec.ID, spec.Carrier, manifest.Runtime)
 	}
-	if spec.ImplementationID != "" && spec.ImplementationID != manifest.ImplementationID {
+	identity := manifest.ImplementationID
+	if approved, ok := factory.(registry.ApprovalProvider); ok {
+		identity = approved.PlanIdentity()
+	}
+	if (spec.ImplementationID != "" || identity != manifest.ImplementationID) && spec.ImplementationID != identity {
 		return fmt.Errorf("plugin runtime: mount %s implementation differs from the pinned version", spec.ID)
 	}
 	if spec.Category != "" && spec.Category != manifest.Category {
@@ -304,9 +311,9 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	}
 	var instance plugin.Instance
 	if scoped, ok := factory.(interface {
-		CreateInNamespace(context.Context, []byte, string) (plugin.Instance, error)
+		CreateForMount(context.Context, []byte, registry.MountScope) (plugin.Instance, error)
 	}); ok {
-		instance, err = scoped.CreateInNamespace(warmCtx, spec.Config, spec.Namespace)
+		instance, err = scoped.CreateForMount(warmCtx, spec.Config, registry.MountScope{Resource: spec.Resource, MountID: spec.ID, Namespace: spec.Namespace, ReleaseGroup: plan.ReleaseGroup, Stage: spec.Stage})
 	} else {
 		instance, err = factory.Create(warmCtx, spec.Config)
 	}
@@ -328,11 +335,13 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	if normalized.Category == "" {
 		normalized.Category = manifest.Category
 	}
+	g := newGovernor(spec.Limits)
+	g.observer = normalized.Stage == plugin.StageConsumeEvents
 	s.mounts[spec.ID] = &mount{
 		spec:       normalized,
 		manifest:   manifest,
 		instance:   instance,
-		governor:   newGovernor(spec.Limits),
+		governor:   g,
 		projection: projection,
 	}
 	return nil
@@ -811,14 +820,14 @@ func (r *Ref) invoke(
 		snapshot.mu.Unlock()
 		defer snapshot.release()
 		if !newUse {
-			return fn(workCtx)
+			return r.invokeInstance(workCtx, stage, fn)
 		}
 		tracked, release, err := r.beginUse(workCtx)
 		defer release()
 		if err != nil {
 			return nil, hostCallError{err}
 		}
-		value, err := fn(tracked)
+		value, err := r.invokeInstance(tracked, stage, fn)
 		if err != nil && workCtx.Err() == nil && tracked.Err() != nil {
 			return nil, hostCallError{context.Cause(tracked)}
 		}
@@ -950,4 +959,45 @@ func supportsStage(instance plugin.Instance, category plugin.Category, stage str
 	default:
 		return false
 	}
+}
+
+// invokeInstance runs inside the governor worker, after use checks. A timeout
+// observed by the dispatcher does not establish that this function returned.
+func (r *Ref) invokeInstance(ctx context.Context, stage string, fn func(context.Context) (any, error)) (any, error) {
+	trace, record := attribution.Invocation(ctx)
+	if trace == nil {
+		return fn(ctx)
+	}
+	m := r.mount
+	if stage == plugin.StageConsumeEvents {
+		record.ReceiverMount, record.ReceiverStage = m.spec.ID, stage
+		record.Receiver, record.ReceiverVersion = m.manifest.Name, m.manifest.Version
+		record.ReceiverImplementationID, record.ReceiverCarrier = m.manifest.ImplementationID, string(m.manifest.Runtime)
+	} else {
+		record.MountID, record.Stage = m.spec.ID, stage
+		record.Implementation, record.Version = m.manifest.Name, m.manifest.Version
+		record.ImplementationID, record.Carrier = m.manifest.ImplementationID, string(m.manifest.Runtime)
+	}
+	record.Phase = "called"
+	trace.Publish(record)
+	value, err := fn(ctx)
+	record.Phase, record.Result = "returned", attribution.Outcome(err)
+	if err == nil {
+		switch result := value.(type) {
+		case plugin.AuthResult:
+			if result.Rejected || result.Subject.ID == "" {
+				record.Result = "rejected"
+			}
+		case plugin.AdmitResult:
+			if result.Rejected {
+				record.Result = "rejected"
+			}
+		case plugin.EventAck:
+			if result.Dropped > 0 {
+				record.Result = "dropped"
+			}
+		}
+	}
+	trace.Publish(record)
+	return value, err
 }

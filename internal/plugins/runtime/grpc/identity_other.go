@@ -15,3 +15,6 @@ var errPeerIdentityUnsupported = errors.New("grpccarrier: unix socket peer ident
 func verifyUDSPeer(_ net.Conn, _ Endpoint) (PeerIdentity, error) {
 	return PeerIdentity{}, errPeerIdentityUnsupported
 }
+
+func protected(string, bool) error                 { return errPeerIdentityUnsupported }
+func (Installation) verifyPeer(PeerIdentity) error { return errPeerIdentityUnsupported }

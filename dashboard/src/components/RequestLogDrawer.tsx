@@ -68,7 +68,6 @@ export function RequestLogDrawer({
             <Row label="Status" value={row.statusCode ? String(row.statusCode) : '—'} />
             <Row label="Result" value={row.result} />
             <Row label="Release group" value={row.releaseGroup} />
-            <Row label="Instance ID" value={row.instanceId} />
             <Row label="Entry ID" value={row.entryId} />
             <Row label="Listener" value={row.listener} />
             <Row label="Namespace" value={row.namespace} />

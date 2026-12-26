@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +42,8 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
+
+var errRestoreRejected = errors.New("restore committed plan rejected")
 
 const mergedInstanceID = "merged-dp"
 
@@ -154,15 +155,18 @@ func (s *releaseSubmitter) Submit(
 	}
 	releaseID := request.RequestID
 	record, err := s.coordinator.BeginRelease(ctx, release.ReleaseRequest{
-		ReleaseID:         releaseID,
-		RequestID:         request.RequestID,
-		BaseRevision:      request.BaseRevision,
-		CandidateRevision: plan.Revision,
-		PlanDigest:        plan.Digest,
-		Plan:              raw,
-		WarmDeadline:      time.Now().UTC().Add(30 * time.Second),
-		WriterGeneration:  admin.PublicationGeneration(ctx),
-		Authorize:         func(ctx context.Context, tx store.Txn) error { return admin.GuardPublication(ctx, tx, request) },
+		ReleaseID:                releaseID,
+		InputFingerprint:         admin.ReleaseFingerprint(request),
+		IntentDigest:             request.IntentDigest(),
+		AuthorizationFingerprint: admin.PublicationScope(ctx),
+		RequestID:                request.RequestID,
+		BaseRevision:             request.BaseRevision,
+		CandidateRevision:        plan.Revision,
+		PlanDigest:               plan.Digest,
+		Plan:                     raw,
+		WarmDeadline:             time.Now().UTC().Add(30 * time.Second),
+		WriterGeneration:         admin.PublicationGeneration(ctx),
+		Authorize:                func(ctx context.Context, tx store.Txn) error { return admin.GuardCandidate(ctx, tx, request, plan) },
 		FenceBindings: func(ctx context.Context, tx store.Txn) error {
 			return ctrldiscovery.FenceReleaseBindings(ctx, tx, plan)
 		},
@@ -218,21 +222,6 @@ func (s *releaseSubmitter) planForRelease(id string) (planv1.Plan, bool) {
 }
 
 func (s *releaseSubmitter) adminRelease(record release.ReleaseRecord) adminv1.Release {
-	snapshot, err := s.snapshot()
-	if err != nil {
-		snapshot = s.coordinator.Snapshot()
-	}
-	members := make([]adminv1.ReleaseMemberStatus, 0, len(snapshot.Members))
-	for id, member := range snapshot.Members {
-		_, prepared := record.PreparedACKs[id]
-		members = append(members, adminv1.ReleaseMemberStatus{
-			InstanceID: id, SessionGeneration: member.SessionGeneration,
-			Prepared: prepared, AppliedRevision: member.AppliedRevision,
-		})
-	}
-	sort.Slice(members, func(i, j int) bool {
-		return members[i].InstanceID < members[j].InstanceID
-	})
 	return adminv1.Release{
 		ID:                record.ReleaseID,
 		RequestID:         record.ReleaseID,
@@ -241,7 +230,6 @@ func (s *releaseSubmitter) adminRelease(record release.ReleaseRecord) adminv1.Re
 		CandidateRevision: record.CandidateRevision,
 		PlanDigest:        record.PlanDigest,
 		State:             string(record.Status),
-		Members:           members,
 	}
 }
 
@@ -523,6 +511,17 @@ func (m *mergedRuntime) process(ctx context.Context, messages []syncv1.ControlMe
 				continue
 			}
 			next, err := m.activate(ctx, *message.Activate)
+			// A cold DP with no active plan may wait for a corrective release.
+			// Never acknowledge the failed restore or discard later control messages.
+			if errors.Is(err, errRestoreRejected) && ctx.Err() == nil {
+				if _, active := m.dp.CurrentPlan(); !active {
+					m.statusMu.Lock()
+					m.lastErr = err
+					m.statusMu.Unlock()
+					slog.WarnContext(ctx, "committed plan rejected during recovery, awaiting a corrective release")
+					continue
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -660,7 +659,7 @@ func (m *mergedRuntime) activate(
 		}
 		reply := m.dpSession.PrepareCommitted(ctx, command, candidate)
 		if reply.Nack != nil {
-			return nil, fmt.Errorf("restore committed plan: %s", reply.Nack.Reason)
+			return nil, fmt.Errorf("%w: %s", errRestoreRejected, reply.Nack.Reason)
 		}
 		replies = m.dpSession.Activate(command)
 	}
@@ -858,7 +857,7 @@ func (d *dataPlaneRuntime) prepareRuntime(
 		return nil, err
 	}
 	snapshot, err := d.host.Prepare(ctx, pluginruntime.Plan{
-		Revision: plan.Revision, Mounts: mounts, HostCapabilities: d.caps.BuiltinHost(),
+		ReleaseGroup: plan.ReleaseGroup, Revision: plan.Revision, Mounts: mounts, HostCapabilities: d.caps.BuiltinHost(),
 		PluginUse: d.useGuard,
 		CarrierCapabilities: map[plugin.Runtime]plugin.CapabilitySet{
 			plugin.RuntimeGRPC: capabilities.GRPCHostCapabilities(),
@@ -881,7 +880,7 @@ func runtimeMountSpec(stage planv1.Stage) pluginruntime.MountSpec {
 		key = stage.PluginName + "@builtin"
 	}
 	spec := pluginruntime.MountSpec{
-		Namespace: stage.StageNamespace(), ID: stage.MountID, PluginKey: key, Category: plugin.Category(stage.Category),
+		Resource: stage.Scope, Namespace: stage.StageNamespace(), ID: stage.MountID, PluginKey: key, Category: plugin.Category(stage.Category),
 		VersionID: revocationref.VersionID(stage.Namespace, stage.PluginName, stage.PluginVersion),
 		Carrier:   plugin.Runtime(stage.Carrier),
 		Stage:     stage.Stage, Config: append([]byte(nil), stage.Config...),
@@ -1119,7 +1118,7 @@ func (m *mergedRuntime) status() map[string]any {
 		status["appliedRevision"] = applied.Revision
 	}
 	if lastErr != nil {
-		status["error"] = lastErr.Error()
+		status["error"] = "runtime unavailable"
 	}
 	return status
 }

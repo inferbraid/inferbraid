@@ -362,56 +362,26 @@ func (c *Client) GetRelease(ctx context.Context, id string) (adminv1.Release, er
 type ReleaseGroupView struct {
 	CommittedRevision string
 	CommittedDigest   string
-	Members           []GroupMember
-}
-
-type GroupMember struct {
-	State               string `json:"state"`
-	AdmissionGeneration string `json:"admissionGeneration"`
-	AdmissionRevision   string `json:"admissionRevision"`
-	AppliedRevision     string `json:"appliedRevision"`
-	AppliedPlanDigest   string `json:"appliedPlanDigest"`
+	Group             string
+	Admission         adminv1.GroupAdmission
 }
 
 func (c *Client) GetReleaseGroup(ctx context.Context, group string) (ReleaseGroupView, error) {
-	type groupStatus struct {
-		Group    string  `json:"releaseGroup"`
-		Revision *string `json:"committedRevision"`
-		Digest   string  `json:"committedPlanDigest"`
-	}
-	var status struct {
-		groupStatus
-		DataPlanes *[]GroupMember `json:"dataPlanes"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, "/admin/v1/status", "", nil, &status); err != nil {
-		return ReleaseGroupView{}, err
-	}
-	if status.Group != "" && status.DataPlanes != nil && status.Revision != nil {
-		if status.Group != group {
-			return ReleaseGroupView{}, fmt.Errorf("control plane serves release group %q, not %q", status.Group, group)
-		}
-		return ReleaseGroupView{*status.Revision, status.Digest, *status.DataPlanes}, nil
-	}
-
-	// Merged mode reports a single gateway in /status without naming the
-	// release group. Its group endpoint exposes the actual coordinator view.
 	var snapshot struct {
-		groupStatus
-		Members map[string]GroupMember `json:"members"`
-		Error   string                 `json:"error"`
+		Group     string                 `json:"releaseGroup"`
+		Revision  *string                `json:"committedRevision"`
+		Digest    string                 `json:"committedPlanDigest"`
+		Admission adminv1.GroupAdmission `json:"admission"`
+		Error     string                 `json:"error"`
 	}
 	path := "/admin/v1/release-groups/" + url.PathEscape(group) + "/status"
 	if err := c.doJSON(ctx, http.MethodGet, path, "", nil, &snapshot); err != nil {
 		return ReleaseGroupView{}, err
 	}
-	if snapshot.Group != group || snapshot.Revision == nil || snapshot.Members == nil || snapshot.Error != "" {
-		return ReleaseGroupView{}, fmt.Errorf("control plane returned no authoritative status for release group %q", group)
+	if group == "" || snapshot.Group != group || snapshot.Revision == nil || snapshot.Error != "" {
+		return ReleaseGroupView{}, fmt.Errorf("no authoritative status for release group %q", group)
 	}
-	view := ReleaseGroupView{CommittedRevision: *snapshot.Revision, CommittedDigest: snapshot.Digest}
-	for _, member := range snapshot.Members {
-		view.Members = append(view.Members, member)
-	}
-	return view, nil
+	return ReleaseGroupView{Group: group, CommittedRevision: *snapshot.Revision, CommittedDigest: snapshot.Digest, Admission: snapshot.Admission}, nil
 }
 
 type crdSourceContextKey struct{}

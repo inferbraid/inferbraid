@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"strings"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/api/configjson"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
 	"github.com/inferbraid/inferbraid/internal/control/discovery"
@@ -127,7 +129,7 @@ func (s *Server) handlePutEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input entryInput
-	if !decodeJSON(w, r, &input) {
+	if !decodeMountDeclaration(w, r, &input) {
 		return
 	}
 	if !grant.allowsEntry(input.ReleaseGroup) {
@@ -622,7 +624,7 @@ func (s *Server) handlePutRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var spec adminv1.ModelRouteSpec
-	if !decodeJSON(w, r, &spec) {
+	if !decodeMountDeclaration(w, r, &spec) {
 		return
 	}
 	var result adminv1.ModelRoute
@@ -683,7 +685,7 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var spec adminv1.BackendPoolSpec
-	if !decodeJSON(w, r, &spec) {
+	if !decodeMountDeclaration(w, r, &spec) {
 		return
 	}
 	if issues := compiler.ValidateExternalPoolSpec(namespace, name, spec); len(issues) != 0 {
@@ -743,11 +745,7 @@ func (s *Server) ensurePlanDiscoveryBindings(ctx context.Context, plan planv1.Pl
 			PoolUID:   pool.UID,
 			BindingID: pool.DiscoveryBindingID,
 		}
-		if binding, err := s.DiscoveryAuthority.Snapshot(ctx, key); errors.Is(err, store.ErrNotFound) {
-			if err := s.DiscoveryAuthority.CreateBinding(ctx, key, discovery.Definition{Source: "dynamic"}); err != nil {
-				return err
-			}
-		} else if err != nil {
+		if binding, err := s.DiscoveryAuthority.Snapshot(ctx, key); err != nil {
 			return err
 		} else if binding.Retired {
 			return discovery.ErrRetired
@@ -1044,6 +1042,25 @@ func (s *Server) writeServiceError(w http.ResponseWriter, err error) {
 		return
 	}
 	s.writeStoreError(w, err)
+}
+
+// Only Entry, ModelRoute and BackendPool carry plugin mounts. Check the
+// original document before typed decoding or auth normalization can drop keys.
+func decodeMountDeclaration(w http.ResponseWriter, r *http.Request, output any) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err != nil {
+		writeAPIError(w, invalidArgumentError("invalid JSON request body"))
+		return false
+	}
+	if err := configjson.ValidateFor(raw, output); err != nil {
+		writeAPIError(w, invalidArgumentError(err.Error()))
+		return false
+	}
+	if err := json.Unmarshal(raw, output); err != nil {
+		writeAPIError(w, invalidArgumentError("invalid JSON request body"))
+		return false
+	}
+	return true
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, output any) bool {

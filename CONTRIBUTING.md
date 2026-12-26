@@ -2,7 +2,7 @@
 
 ## Development setup
 
-- Go 1.26.0
+- Go 1.26.12
 - `make`
 - golangci-lint 2.13.2
 - The pinned [API tools](#api-and-generated-artifacts) for `make check`
@@ -64,6 +64,16 @@ schemas at `4e08da9` using the pinned `buf build api --as-file-descriptor-set
 that should be refreshed when adding fields. `make generate` writes generated
 bindings under `api/gen/go`, copies the plugin bindings into `api/plugin/v1`,
 and removes the duplicate plugin package.
+
+After reviewing any generated plugin binding changes, refresh both scaffold
+pins from the repository root and run the read-only verification. It builds
+a temporary scaffold and checks its copies against the regenerated files.
+Use `shasum -a 256` if `sha256sum` is unavailable.
+
+```bash
+sha256sum api/plugin/v1/plugin.pb.go api/plugin/v1/plugin_grpc.pb.go > scripts/plugin-template/api.sha256
+make check-generated
+```
 
 ## Public Core releases
 

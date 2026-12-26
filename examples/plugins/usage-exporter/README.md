@@ -34,7 +34,7 @@ runtime="$(mktemp -d /tmp/ib-plugin.XXXXXX)"
 go build -o "${runtime}/usage-exporter" .
 "${runtime}/usage-exporter" --socket "${runtime}/plugin.sock" --sink "${runtime}/usage.jsonl" --max-batch 128
 
-# Terminal 2: register the trusted version via --plugin-catalog-file,
+# Terminal 2: use --development-plugins --plugin-catalog-file in isolated development,
 # declare an observer@grpc PluginVersion, and mount it on an Entry's
 # observerPlugins. Publish a release and send chat / SSE requests.
 # The host dials the Unix socket with SO_PEERCRED verification (Linux).

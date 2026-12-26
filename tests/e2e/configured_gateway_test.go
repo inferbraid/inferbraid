@@ -16,6 +16,9 @@ import (
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/internal/app"
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
+
+	"github.com/inferbraid/inferbraid/internal/testutil"
 	"github.com/inferbraid/inferbraid/internal/testutil/mockopenai"
 )
 
@@ -193,12 +196,16 @@ type configuredProcess struct {
 
 func startConfiguredProcess(t *testing.T, storePath string) *configuredProcess {
 	t.Helper()
+	return startTrackedProcess(t, storePath, nil)
+}
+func startTrackedProcess(t *testing.T, storePath string, facts *attribution.Buffer) *configuredProcess {
+	t.Helper()
 	dataAddr := reserveAddress(t)
 	adminAddr := reserveAddress(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- app.Serve(ctx, app.ServeOptions{
+		errCh <- app.Serve(ctx, app.ServeOptions{Attribution: facts,
 			StoreDSN:      "sqlite://" + storePath,
 			Listen:        dataAddr,
 			AdminListen:   adminAddr,
@@ -512,6 +519,10 @@ func waitAdmitted(t *testing.T, client *http.Client, adminURL, revision string) 
 
 func adminRequest(t *testing.T, client *http.Client, method, target, ifMatch string, value any) *http.Response {
 	t.Helper()
+	if req, ok := value.(adminv1.ReleaseRequest); ok && req.PreviewRef == "" {
+		value = testutil.PreviewSubmission(t, client, target, req, adminRequest)
+	}
+
 	var body io.Reader
 	if value != nil {
 		raw, err := json.Marshal(value)
@@ -552,9 +563,14 @@ func chat(
 	request.Host = configuredHost
 	request.Header.Set("Authorization", "Bearer "+key)
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Request-ID", "forged")
 	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ids := response.Header.Values("X-Request-ID"); len(ids) != 1 || len(ids[0]) != 32 {
+		response.Body.Close()
+		t.Fatalf("request IDs: %v", ids)
 	}
 	return response
 }
@@ -608,4 +624,73 @@ func (s *activeStream) finish(t *testing.T) []byte {
 	}
 	_ = s.response.Body.Close()
 	return append(s.prefix.Bytes(), rest...)
+}
+
+func TestAttributionThroughRollback(t *testing.T) {
+	facts := attribution.New(256)
+	process := startTrackedProcess(t, filepath.Join(t.TempDir(), "facts.db"), facts)
+	defer process.stop(t)
+	barrier := mockopenai.NewBarrier()
+	defer barrier.Release()
+	a := startMock(t, mockopenai.New(mockopenai.WithStreamFrames(mockopenai.StreamFrame{Content: "pinned"}), mockopenai.WithFinalFrameBarrier(barrier)))
+	b := startMock(t, mockopenai.New())
+	client := &http.Client{Timeout: 10 * time.Second}
+	original := putConfiguredDeclarations(t, client, process.adminURL, a, a, b)
+	publish := func(id, base string, rev declarationRevisions) string {
+		release := publishPlan(t, client, process.adminURL, id, base, rev)
+		waitAdmitted(t, client, process.adminURL, release.CandidateRevision)
+		return release.CandidateRevision
+	}
+	first := publish("first", "", original)
+	stream := beginStream(t, client, process.dataURL)
+	stream.readUntil(t, "pinned")
+	oldID := stream.response.Header.Get("X-Request-ID")
+	next := original
+	next.route = updateRouteWeights(t, client, process.adminURL, next.route, 0, 100)
+	second := publish("second", first, next)
+	request := func() string {
+		resp := chat(t.Context(), t, client, process.dataURL, configuredAPIKey, false)
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+		return resp.Header.Get("X-Request-ID")
+	}
+	secondID := request()
+	third := publish("rollback", second, original)
+	thirdID := request()
+	barrier.Release()
+	stream.finish(t)
+	want := map[string]string{oldID: first, secondID: second, thirdID: third}
+	if len(want) != 3 || first == third {
+		t.Fatal("reused request or revision")
+	}
+	calls := map[string]bool{}
+	sends, events := map[string]bool{}, map[string]bool{}
+	deadline := time.After(3 * time.Second)
+	for len(events) < 3 {
+		select {
+		case r := <-facts.Records():
+			if r.Revision != want[r.RequestID] || r.InstanceID == "" || r.SessionGeneration == "" || r.Digest == "" || r.ReleaseGroup != "configured-e2e" || r.Namespace != "default" {
+				t.Fatalf("pin: %+v", r)
+			}
+			if r.Phase == "called" && r.Stage == "Authenticate" && r.MountID != "" && r.Version != "" && r.Implementation != "" {
+				calls[r.RequestID] = true
+			}
+			if r.Phase == "send" && r.AttemptID == r.RequestID+"/attempt/1" && r.Result != "" {
+				sends[r.RequestID] = true
+			}
+			if r.EventType == "request.completed" && r.EventID != "" {
+				events[r.RequestID] = true
+			}
+		case <-deadline:
+			t.Fatalf("events: %v", events)
+		}
+	}
+	if len(calls) != 3 {
+		t.Fatalf("calls %v", calls)
+	}
+	if len(sends) != 3 || facts.Dropped() != 0 {
+		t.Fatalf("sends %v dropped %d", sends, facts.Dropped())
+	}
 }

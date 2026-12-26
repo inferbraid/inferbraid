@@ -1502,18 +1502,227 @@ func (x *ResourceSelection) GetRevision() string {
 	return ""
 }
 
+type LookupReleaseRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ReleaseGroup  string                 `protobuf:"bytes,1,opt,name=release_group,json=releaseGroup,proto3" json:"release_group,omitempty"`
+	RequestId     string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LookupReleaseRequest) Reset() {
+	*x = LookupReleaseRequest{}
+	mi := &file_admin_v1_admin_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LookupReleaseRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LookupReleaseRequest) ProtoMessage() {}
+
+func (x *LookupReleaseRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LookupReleaseRequest.ProtoReflect.Descriptor instead.
+func (*LookupReleaseRequest) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *LookupReleaseRequest) GetReleaseGroup() string {
+	if x != nil {
+		return x.ReleaseGroup
+	}
+	return ""
+}
+
+func (x *LookupReleaseRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+type ReleaseInventoryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ReleaseGroup  string                 `protobuf:"bytes,1,opt,name=release_group,json=releaseGroup,proto3" json:"release_group,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseInventoryRequest) Reset() {
+	*x = ReleaseInventoryRequest{}
+	mi := &file_admin_v1_admin_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseInventoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseInventoryRequest) ProtoMessage() {}
+
+func (x *ReleaseInventoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseInventoryRequest.ProtoReflect.Descriptor instead.
+func (*ReleaseInventoryRequest) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ReleaseInventoryRequest) GetReleaseGroup() string {
+	if x != nil {
+		return x.ReleaseGroup
+	}
+	return ""
+}
+
+type ReleaseInventory struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	WriterGeneration uint64                 `protobuf:"varint,1,opt,name=writer_generation,json=writerGeneration,proto3" json:"writer_generation,omitempty"`
+	BaseRevision     string                 `protobuf:"bytes,2,opt,name=base_revision,json=baseRevision,proto3" json:"base_revision,omitempty"`
+	Objects          []*ResourceSelection   `protobuf:"bytes,3,rep,name=objects,proto3" json:"objects,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ReleaseInventory) Reset() {
+	*x = ReleaseInventory{}
+	mi := &file_admin_v1_admin_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseInventory) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseInventory) ProtoMessage() {}
+
+func (x *ReleaseInventory) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseInventory.ProtoReflect.Descriptor instead.
+func (*ReleaseInventory) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ReleaseInventory) GetWriterGeneration() uint64 {
+	if x != nil {
+		return x.WriterGeneration
+	}
+	return 0
+}
+
+func (x *ReleaseInventory) GetBaseRevision() string {
+	if x != nil {
+		return x.BaseRevision
+	}
+	return ""
+}
+
+func (x *ReleaseInventory) GetObjects() []*ResourceSelection {
+	if x != nil {
+		return x.Objects
+	}
+	return nil
+}
+
+type InventoryReplacement struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	WriterGeneration uint64                 `protobuf:"varint,1,opt,name=writer_generation,json=writerGeneration,proto3" json:"writer_generation,omitempty"`
+	Removed          []*ResourceSelection   `protobuf:"bytes,2,rep,name=removed,proto3" json:"removed,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *InventoryReplacement) Reset() {
+	*x = InventoryReplacement{}
+	mi := &file_admin_v1_admin_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InventoryReplacement) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InventoryReplacement) ProtoMessage() {}
+
+func (x *InventoryReplacement) ProtoReflect() protoreflect.Message {
+	mi := &file_admin_v1_admin_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InventoryReplacement.ProtoReflect.Descriptor instead.
+func (*InventoryReplacement) Descriptor() ([]byte, []int) {
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *InventoryReplacement) GetWriterGeneration() uint64 {
+	if x != nil {
+		return x.WriterGeneration
+	}
+	return 0
+}
+
+func (x *InventoryReplacement) GetRemoved() []*ResourceSelection {
+	if x != nil {
+		return x.Removed
+	}
+	return nil
+}
+
 type PreviewRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ReleaseGroup  string                 `protobuf:"bytes,1,opt,name=release_group,json=releaseGroup,proto3" json:"release_group,omitempty"`
 	BaseRevision  string                 `protobuf:"bytes,2,opt,name=base_revision,json=baseRevision,proto3" json:"base_revision,omitempty"`
 	Selections    []*ResourceSelection   `protobuf:"bytes,3,rep,name=selections,proto3" json:"selections,omitempty"`
+	RequestId     string                 `protobuf:"bytes,4,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PreviewRequest) Reset() {
 	*x = PreviewRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[19]
+	mi := &file_admin_v1_admin_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1525,7 +1734,7 @@ func (x *PreviewRequest) String() string {
 func (*PreviewRequest) ProtoMessage() {}
 
 func (x *PreviewRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[19]
+	mi := &file_admin_v1_admin_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1538,7 +1747,7 @@ func (x *PreviewRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PreviewRequest.ProtoReflect.Descriptor instead.
 func (*PreviewRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{19}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *PreviewRequest) GetReleaseGroup() string {
@@ -1562,17 +1771,25 @@ func (x *PreviewRequest) GetSelections() []*ResourceSelection {
 	return nil
 }
 
+func (x *PreviewRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
 type PreviewResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PlanJson      []byte                 `protobuf:"bytes,1,opt,name=plan_json,json=planJson,proto3" json:"plan_json,omitempty"`
 	Issues        []*Issue               `protobuf:"bytes,2,rep,name=issues,proto3" json:"issues,omitempty"`
+	PreviewRef    string                 `protobuf:"bytes,3,opt,name=preview_ref,json=previewRef,proto3" json:"preview_ref,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PreviewResponse) Reset() {
 	*x = PreviewResponse{}
-	mi := &file_admin_v1_admin_proto_msgTypes[20]
+	mi := &file_admin_v1_admin_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1584,7 +1801,7 @@ func (x *PreviewResponse) String() string {
 func (*PreviewResponse) ProtoMessage() {}
 
 func (x *PreviewResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[20]
+	mi := &file_admin_v1_admin_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1597,7 +1814,7 @@ func (x *PreviewResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PreviewResponse.ProtoReflect.Descriptor instead.
 func (*PreviewResponse) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{20}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *PreviewResponse) GetPlanJson() []byte {
@@ -1614,19 +1831,28 @@ func (x *PreviewResponse) GetIssues() []*Issue {
 	return nil
 }
 
+func (x *PreviewResponse) GetPreviewRef() string {
+	if x != nil {
+		return x.PreviewRef
+	}
+	return ""
+}
+
 type ReleaseRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	ReleaseGroup  string                 `protobuf:"bytes,2,opt,name=release_group,json=releaseGroup,proto3" json:"release_group,omitempty"`
 	BaseRevision  string                 `protobuf:"bytes,3,opt,name=base_revision,json=baseRevision,proto3" json:"base_revision,omitempty"`
 	Selections    []*ResourceSelection   `protobuf:"bytes,4,rep,name=selections,proto3" json:"selections,omitempty"`
+	PreviewRef    string                 `protobuf:"bytes,5,opt,name=preview_ref,json=previewRef,proto3" json:"preview_ref,omitempty"`
+	Inventory     *InventoryReplacement  `protobuf:"bytes,6,opt,name=inventory,proto3" json:"inventory,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ReleaseRequest) Reset() {
 	*x = ReleaseRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[21]
+	mi := &file_admin_v1_admin_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1638,7 +1864,7 @@ func (x *ReleaseRequest) String() string {
 func (*ReleaseRequest) ProtoMessage() {}
 
 func (x *ReleaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[21]
+	mi := &file_admin_v1_admin_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1651,7 +1877,7 @@ func (x *ReleaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseRequest.ProtoReflect.Descriptor instead.
 func (*ReleaseRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{21}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ReleaseRequest) GetRequestId() string {
@@ -1682,6 +1908,20 @@ func (x *ReleaseRequest) GetSelections() []*ResourceSelection {
 	return nil
 }
 
+func (x *ReleaseRequest) GetPreviewRef() string {
+	if x != nil {
+		return x.PreviewRef
+	}
+	return ""
+}
+
+func (x *ReleaseRequest) GetInventory() *InventoryReplacement {
+	if x != nil {
+		return x.Inventory
+	}
+	return nil
+}
+
 type Release struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Id                string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -1699,7 +1939,7 @@ type Release struct {
 
 func (x *Release) Reset() {
 	*x = Release{}
-	mi := &file_admin_v1_admin_proto_msgTypes[22]
+	mi := &file_admin_v1_admin_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1711,7 +1951,7 @@ func (x *Release) String() string {
 func (*Release) ProtoMessage() {}
 
 func (x *Release) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[22]
+	mi := &file_admin_v1_admin_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1724,7 +1964,7 @@ func (x *Release) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Release.ProtoReflect.Descriptor instead.
 func (*Release) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{22}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *Release) GetId() string {
@@ -1802,7 +2042,7 @@ type ReleaseMemberStatus struct {
 
 func (x *ReleaseMemberStatus) Reset() {
 	*x = ReleaseMemberStatus{}
-	mi := &file_admin_v1_admin_proto_msgTypes[23]
+	mi := &file_admin_v1_admin_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1814,7 +2054,7 @@ func (x *ReleaseMemberStatus) String() string {
 func (*ReleaseMemberStatus) ProtoMessage() {}
 
 func (x *ReleaseMemberStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[23]
+	mi := &file_admin_v1_admin_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1827,7 +2067,7 @@ func (x *ReleaseMemberStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseMemberStatus.ProtoReflect.Descriptor instead.
 func (*ReleaseMemberStatus) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{23}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ReleaseMemberStatus) GetInstanceId() string {
@@ -1871,7 +2111,7 @@ type Issue struct {
 
 func (x *Issue) Reset() {
 	*x = Issue{}
-	mi := &file_admin_v1_admin_proto_msgTypes[24]
+	mi := &file_admin_v1_admin_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1883,7 +2123,7 @@ func (x *Issue) String() string {
 func (*Issue) ProtoMessage() {}
 
 func (x *Issue) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[24]
+	mi := &file_admin_v1_admin_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1896,7 +2136,7 @@ func (x *Issue) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Issue.ProtoReflect.Descriptor instead.
 func (*Issue) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{24}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *Issue) GetCode() string {
@@ -1946,7 +2186,7 @@ type PutCredentialRequest struct {
 
 func (x *PutCredentialRequest) Reset() {
 	*x = PutCredentialRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[25]
+	mi := &file_admin_v1_admin_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1958,7 +2198,7 @@ func (x *PutCredentialRequest) String() string {
 func (*PutCredentialRequest) ProtoMessage() {}
 
 func (x *PutCredentialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[25]
+	mi := &file_admin_v1_admin_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1971,7 +2211,7 @@ func (x *PutCredentialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutCredentialRequest.ProtoReflect.Descriptor instead.
 func (*PutCredentialRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{25}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *PutCredentialRequest) GetNamespace() string {
@@ -2012,7 +2252,7 @@ type GetCredentialRequest struct {
 
 func (x *GetCredentialRequest) Reset() {
 	*x = GetCredentialRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[26]
+	mi := &file_admin_v1_admin_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2024,7 +2264,7 @@ func (x *GetCredentialRequest) String() string {
 func (*GetCredentialRequest) ProtoMessage() {}
 
 func (x *GetCredentialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[26]
+	mi := &file_admin_v1_admin_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2037,7 +2277,7 @@ func (x *GetCredentialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCredentialRequest.ProtoReflect.Descriptor instead.
 func (*GetCredentialRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{26}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *GetCredentialRequest) GetNamespace() string {
@@ -2065,7 +2305,7 @@ type DeleteCredentialRequest struct {
 
 func (x *DeleteCredentialRequest) Reset() {
 	*x = DeleteCredentialRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[27]
+	mi := &file_admin_v1_admin_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2077,7 +2317,7 @@ func (x *DeleteCredentialRequest) String() string {
 func (*DeleteCredentialRequest) ProtoMessage() {}
 
 func (x *DeleteCredentialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[27]
+	mi := &file_admin_v1_admin_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2090,7 +2330,7 @@ func (x *DeleteCredentialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteCredentialRequest.ProtoReflect.Descriptor instead.
 func (*DeleteCredentialRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{27}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *DeleteCredentialRequest) GetNamespace() string {
@@ -2127,7 +2367,7 @@ type PutPluginVersionRequest struct {
 
 func (x *PutPluginVersionRequest) Reset() {
 	*x = PutPluginVersionRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[28]
+	mi := &file_admin_v1_admin_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2139,7 +2379,7 @@ func (x *PutPluginVersionRequest) String() string {
 func (*PutPluginVersionRequest) ProtoMessage() {}
 
 func (x *PutPluginVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[28]
+	mi := &file_admin_v1_admin_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2152,7 +2392,7 @@ func (x *PutPluginVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutPluginVersionRequest.ProtoReflect.Descriptor instead.
 func (*PutPluginVersionRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{28}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *PutPluginVersionRequest) GetNamespace() string {
@@ -2201,7 +2441,7 @@ type GetPluginVersionRequest struct {
 
 func (x *GetPluginVersionRequest) Reset() {
 	*x = GetPluginVersionRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[29]
+	mi := &file_admin_v1_admin_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2213,7 +2453,7 @@ func (x *GetPluginVersionRequest) String() string {
 func (*GetPluginVersionRequest) ProtoMessage() {}
 
 func (x *GetPluginVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[29]
+	mi := &file_admin_v1_admin_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2226,7 +2466,7 @@ func (x *GetPluginVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPluginVersionRequest.ProtoReflect.Descriptor instead.
 func (*GetPluginVersionRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{29}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *GetPluginVersionRequest) GetNamespace() string {
@@ -2262,7 +2502,7 @@ type DeletePluginVersionRequest struct {
 
 func (x *DeletePluginVersionRequest) Reset() {
 	*x = DeletePluginVersionRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[30]
+	mi := &file_admin_v1_admin_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2274,7 +2514,7 @@ func (x *DeletePluginVersionRequest) String() string {
 func (*DeletePluginVersionRequest) ProtoMessage() {}
 
 func (x *DeletePluginVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[30]
+	mi := &file_admin_v1_admin_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2287,7 +2527,7 @@ func (x *DeletePluginVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePluginVersionRequest.ProtoReflect.Descriptor instead.
 func (*DeletePluginVersionRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{30}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *DeletePluginVersionRequest) GetNamespace() string {
@@ -2330,7 +2570,7 @@ type PutPoolRequest struct {
 
 func (x *PutPoolRequest) Reset() {
 	*x = PutPoolRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[31]
+	mi := &file_admin_v1_admin_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2342,7 +2582,7 @@ func (x *PutPoolRequest) String() string {
 func (*PutPoolRequest) ProtoMessage() {}
 
 func (x *PutPoolRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[31]
+	mi := &file_admin_v1_admin_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2355,7 +2595,7 @@ func (x *PutPoolRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutPoolRequest.ProtoReflect.Descriptor instead.
 func (*PutPoolRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{31}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *PutPoolRequest) GetNamespace() string {
@@ -2396,7 +2636,7 @@ type GetPoolRequest struct {
 
 func (x *GetPoolRequest) Reset() {
 	*x = GetPoolRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[32]
+	mi := &file_admin_v1_admin_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2408,7 +2648,7 @@ func (x *GetPoolRequest) String() string {
 func (*GetPoolRequest) ProtoMessage() {}
 
 func (x *GetPoolRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[32]
+	mi := &file_admin_v1_admin_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2421,7 +2661,7 @@ func (x *GetPoolRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPoolRequest.ProtoReflect.Descriptor instead.
 func (*GetPoolRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{32}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *GetPoolRequest) GetNamespace() string {
@@ -2449,7 +2689,7 @@ type DeletePoolRequest struct {
 
 func (x *DeletePoolRequest) Reset() {
 	*x = DeletePoolRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[33]
+	mi := &file_admin_v1_admin_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2461,7 +2701,7 @@ func (x *DeletePoolRequest) String() string {
 func (*DeletePoolRequest) ProtoMessage() {}
 
 func (x *DeletePoolRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[33]
+	mi := &file_admin_v1_admin_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2474,7 +2714,7 @@ func (x *DeletePoolRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePoolRequest.ProtoReflect.Descriptor instead.
 func (*DeletePoolRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{33}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *DeletePoolRequest) GetNamespace() string {
@@ -2511,7 +2751,7 @@ type PutEntryRequest struct {
 
 func (x *PutEntryRequest) Reset() {
 	*x = PutEntryRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[34]
+	mi := &file_admin_v1_admin_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2523,7 +2763,7 @@ func (x *PutEntryRequest) String() string {
 func (*PutEntryRequest) ProtoMessage() {}
 
 func (x *PutEntryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[34]
+	mi := &file_admin_v1_admin_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2536,7 +2776,7 @@ func (x *PutEntryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutEntryRequest.ProtoReflect.Descriptor instead.
 func (*PutEntryRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{34}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *PutEntryRequest) GetNamespace() string {
@@ -2584,7 +2824,7 @@ type GetEntryRequest struct {
 
 func (x *GetEntryRequest) Reset() {
 	*x = GetEntryRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[35]
+	mi := &file_admin_v1_admin_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2596,7 +2836,7 @@ func (x *GetEntryRequest) String() string {
 func (*GetEntryRequest) ProtoMessage() {}
 
 func (x *GetEntryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[35]
+	mi := &file_admin_v1_admin_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2609,7 +2849,7 @@ func (x *GetEntryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetEntryRequest.ProtoReflect.Descriptor instead.
 func (*GetEntryRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{35}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *GetEntryRequest) GetNamespace() string {
@@ -2637,7 +2877,7 @@ type DeleteEntryRequest struct {
 
 func (x *DeleteEntryRequest) Reset() {
 	*x = DeleteEntryRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[36]
+	mi := &file_admin_v1_admin_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2649,7 +2889,7 @@ func (x *DeleteEntryRequest) String() string {
 func (*DeleteEntryRequest) ProtoMessage() {}
 
 func (x *DeleteEntryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[36]
+	mi := &file_admin_v1_admin_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2662,7 +2902,7 @@ func (x *DeleteEntryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEntryRequest.ProtoReflect.Descriptor instead.
 func (*DeleteEntryRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{36}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *DeleteEntryRequest) GetNamespace() string {
@@ -2699,7 +2939,7 @@ type PutRouteRequest struct {
 
 func (x *PutRouteRequest) Reset() {
 	*x = PutRouteRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[37]
+	mi := &file_admin_v1_admin_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2711,7 +2951,7 @@ func (x *PutRouteRequest) String() string {
 func (*PutRouteRequest) ProtoMessage() {}
 
 func (x *PutRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[37]
+	mi := &file_admin_v1_admin_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2724,7 +2964,7 @@ func (x *PutRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutRouteRequest.ProtoReflect.Descriptor instead.
 func (*PutRouteRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{37}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *PutRouteRequest) GetNamespace() string {
@@ -2773,7 +3013,7 @@ type GetRouteRequest struct {
 
 func (x *GetRouteRequest) Reset() {
 	*x = GetRouteRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[38]
+	mi := &file_admin_v1_admin_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2785,7 +3025,7 @@ func (x *GetRouteRequest) String() string {
 func (*GetRouteRequest) ProtoMessage() {}
 
 func (x *GetRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[38]
+	mi := &file_admin_v1_admin_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2798,7 +3038,7 @@ func (x *GetRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRouteRequest.ProtoReflect.Descriptor instead.
 func (*GetRouteRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{38}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *GetRouteRequest) GetNamespace() string {
@@ -2834,7 +3074,7 @@ type DeleteRouteRequest struct {
 
 func (x *DeleteRouteRequest) Reset() {
 	*x = DeleteRouteRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[39]
+	mi := &file_admin_v1_admin_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2846,7 +3086,7 @@ func (x *DeleteRouteRequest) String() string {
 func (*DeleteRouteRequest) ProtoMessage() {}
 
 func (x *DeleteRouteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[39]
+	mi := &file_admin_v1_admin_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2859,7 +3099,7 @@ func (x *DeleteRouteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteRouteRequest.ProtoReflect.Descriptor instead.
 func (*DeleteRouteRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{39}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *DeleteRouteRequest) GetNamespace() string {
@@ -2899,7 +3139,7 @@ type GetReleaseRequest struct {
 
 func (x *GetReleaseRequest) Reset() {
 	*x = GetReleaseRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[40]
+	mi := &file_admin_v1_admin_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2911,7 +3151,7 @@ func (x *GetReleaseRequest) String() string {
 func (*GetReleaseRequest) ProtoMessage() {}
 
 func (x *GetReleaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[40]
+	mi := &file_admin_v1_admin_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2924,7 +3164,7 @@ func (x *GetReleaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetReleaseRequest.ProtoReflect.Descriptor instead.
 func (*GetReleaseRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{40}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *GetReleaseRequest) GetId() string {
@@ -2947,7 +3187,7 @@ type RevocationRequest struct {
 
 func (x *RevocationRequest) Reset() {
 	*x = RevocationRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[41]
+	mi := &file_admin_v1_admin_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2959,7 +3199,7 @@ func (x *RevocationRequest) String() string {
 func (*RevocationRequest) ProtoMessage() {}
 
 func (x *RevocationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[41]
+	mi := &file_admin_v1_admin_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2972,7 +3212,7 @@ func (x *RevocationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevocationRequest.ProtoReflect.Descriptor instead.
 func (*RevocationRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{41}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *RevocationRequest) GetRequestId() string {
@@ -3020,7 +3260,7 @@ type Revocation struct {
 
 func (x *Revocation) Reset() {
 	*x = Revocation{}
-	mi := &file_admin_v1_admin_proto_msgTypes[42]
+	mi := &file_admin_v1_admin_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3032,7 +3272,7 @@ func (x *Revocation) String() string {
 func (*Revocation) ProtoMessage() {}
 
 func (x *Revocation) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[42]
+	mi := &file_admin_v1_admin_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3045,7 +3285,7 @@ func (x *Revocation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Revocation.ProtoReflect.Descriptor instead.
 func (*Revocation) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{42}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *Revocation) GetId() string {
@@ -3073,7 +3313,7 @@ type ListBindingsRequest struct {
 
 func (x *ListBindingsRequest) Reset() {
 	*x = ListBindingsRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[43]
+	mi := &file_admin_v1_admin_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3085,7 +3325,7 @@ func (x *ListBindingsRequest) String() string {
 func (*ListBindingsRequest) ProtoMessage() {}
 
 func (x *ListBindingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[43]
+	mi := &file_admin_v1_admin_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3098,7 +3338,7 @@ func (x *ListBindingsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBindingsRequest.ProtoReflect.Descriptor instead.
 func (*ListBindingsRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{43}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *ListBindingsRequest) GetNamespace() string {
@@ -3131,7 +3371,7 @@ type ListBindingsResponse struct {
 
 func (x *ListBindingsResponse) Reset() {
 	*x = ListBindingsResponse{}
-	mi := &file_admin_v1_admin_proto_msgTypes[44]
+	mi := &file_admin_v1_admin_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3143,7 +3383,7 @@ func (x *ListBindingsResponse) String() string {
 func (*ListBindingsResponse) ProtoMessage() {}
 
 func (x *ListBindingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[44]
+	mi := &file_admin_v1_admin_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3156,7 +3396,7 @@ func (x *ListBindingsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBindingsResponse.ProtoReflect.Descriptor instead.
 func (*ListBindingsResponse) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{44}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *ListBindingsResponse) GetBindings() []*DiscoveryBinding {
@@ -3178,7 +3418,7 @@ type DiscoveryBinding struct {
 
 func (x *DiscoveryBinding) Reset() {
 	*x = DiscoveryBinding{}
-	mi := &file_admin_v1_admin_proto_msgTypes[45]
+	mi := &file_admin_v1_admin_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3190,7 +3430,7 @@ func (x *DiscoveryBinding) String() string {
 func (*DiscoveryBinding) ProtoMessage() {}
 
 func (x *DiscoveryBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[45]
+	mi := &file_admin_v1_admin_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3203,7 +3443,7 @@ func (x *DiscoveryBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiscoveryBinding.ProtoReflect.Descriptor instead.
 func (*DiscoveryBinding) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{45}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *DiscoveryBinding) GetNamespace() string {
@@ -3247,7 +3487,7 @@ type SetWriterRequest struct {
 
 func (x *SetWriterRequest) Reset() {
 	*x = SetWriterRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[46]
+	mi := &file_admin_v1_admin_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3259,7 +3499,7 @@ func (x *SetWriterRequest) String() string {
 func (*SetWriterRequest) ProtoMessage() {}
 
 func (x *SetWriterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[46]
+	mi := &file_admin_v1_admin_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3272,7 +3512,7 @@ func (x *SetWriterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetWriterRequest.ProtoReflect.Descriptor instead.
 func (*SetWriterRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{46}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *SetWriterRequest) GetNamespace() string {
@@ -3325,7 +3565,7 @@ type ReplaceEndpointsRequest struct {
 
 func (x *ReplaceEndpointsRequest) Reset() {
 	*x = ReplaceEndpointsRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[47]
+	mi := &file_admin_v1_admin_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3337,7 +3577,7 @@ func (x *ReplaceEndpointsRequest) String() string {
 func (*ReplaceEndpointsRequest) ProtoMessage() {}
 
 func (x *ReplaceEndpointsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[47]
+	mi := &file_admin_v1_admin_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3350,7 +3590,7 @@ func (x *ReplaceEndpointsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplaceEndpointsRequest.ProtoReflect.Descriptor instead.
 func (*ReplaceEndpointsRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{47}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ReplaceEndpointsRequest) GetNamespace() string {
@@ -3414,7 +3654,7 @@ type EndpointInventory struct {
 
 func (x *EndpointInventory) Reset() {
 	*x = EndpointInventory{}
-	mi := &file_admin_v1_admin_proto_msgTypes[48]
+	mi := &file_admin_v1_admin_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3426,7 +3666,7 @@ func (x *EndpointInventory) String() string {
 func (*EndpointInventory) ProtoMessage() {}
 
 func (x *EndpointInventory) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[48]
+	mi := &file_admin_v1_admin_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3439,7 +3679,7 @@ func (x *EndpointInventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventory.ProtoReflect.Descriptor instead.
 func (*EndpointInventory) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{48}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *EndpointInventory) GetBindingId() string {
@@ -3483,7 +3723,7 @@ type ClaimObservationRequest struct {
 
 func (x *ClaimObservationRequest) Reset() {
 	*x = ClaimObservationRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[49]
+	mi := &file_admin_v1_admin_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3495,7 +3735,7 @@ func (x *ClaimObservationRequest) String() string {
 func (*ClaimObservationRequest) ProtoMessage() {}
 
 func (x *ClaimObservationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[49]
+	mi := &file_admin_v1_admin_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3508,7 +3748,7 @@ func (x *ClaimObservationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimObservationRequest.ProtoReflect.Descriptor instead.
 func (*ClaimObservationRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{49}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *ClaimObservationRequest) GetNamespace() string {
@@ -3557,7 +3797,7 @@ type ObservationClaim struct {
 
 func (x *ObservationClaim) Reset() {
 	*x = ObservationClaim{}
-	mi := &file_admin_v1_admin_proto_msgTypes[50]
+	mi := &file_admin_v1_admin_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3569,7 +3809,7 @@ func (x *ObservationClaim) String() string {
 func (*ObservationClaim) ProtoMessage() {}
 
 func (x *ObservationClaim) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[50]
+	mi := &file_admin_v1_admin_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3582,7 +3822,7 @@ func (x *ObservationClaim) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObservationClaim.ProtoReflect.Descriptor instead.
 func (*ObservationClaim) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{50}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ObservationClaim) GetRoundId() string {
@@ -3623,7 +3863,7 @@ type AcknowledgeObservationRequest struct {
 
 func (x *AcknowledgeObservationRequest) Reset() {
 	*x = AcknowledgeObservationRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[51]
+	mi := &file_admin_v1_admin_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3635,7 +3875,7 @@ func (x *AcknowledgeObservationRequest) String() string {
 func (*AcknowledgeObservationRequest) ProtoMessage() {}
 
 func (x *AcknowledgeObservationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[51]
+	mi := &file_admin_v1_admin_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3648,7 +3888,7 @@ func (x *AcknowledgeObservationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AcknowledgeObservationRequest.ProtoReflect.Descriptor instead.
 func (*AcknowledgeObservationRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{51}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *AcknowledgeObservationRequest) GetNamespace() string {
@@ -3723,7 +3963,7 @@ type ListCallerKeysRequest struct {
 
 func (x *ListCallerKeysRequest) Reset() {
 	*x = ListCallerKeysRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[52]
+	mi := &file_admin_v1_admin_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3735,7 +3975,7 @@ func (x *ListCallerKeysRequest) String() string {
 func (*ListCallerKeysRequest) ProtoMessage() {}
 
 func (x *ListCallerKeysRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[52]
+	mi := &file_admin_v1_admin_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3748,7 +3988,7 @@ func (x *ListCallerKeysRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCallerKeysRequest.ProtoReflect.Descriptor instead.
 func (*ListCallerKeysRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{52}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ListCallerKeysRequest) GetNamespace() string {
@@ -3767,7 +4007,7 @@ type ListCallerKeysResponse struct {
 
 func (x *ListCallerKeysResponse) Reset() {
 	*x = ListCallerKeysResponse{}
-	mi := &file_admin_v1_admin_proto_msgTypes[53]
+	mi := &file_admin_v1_admin_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3779,7 +4019,7 @@ func (x *ListCallerKeysResponse) String() string {
 func (*ListCallerKeysResponse) ProtoMessage() {}
 
 func (x *ListCallerKeysResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[53]
+	mi := &file_admin_v1_admin_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3792,7 +4032,7 @@ func (x *ListCallerKeysResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCallerKeysResponse.ProtoReflect.Descriptor instead.
 func (*ListCallerKeysResponse) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{53}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *ListCallerKeysResponse) GetItems() []*CallerKey {
@@ -3812,7 +4052,7 @@ type GetCallerKeyRequest struct {
 
 func (x *GetCallerKeyRequest) Reset() {
 	*x = GetCallerKeyRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[54]
+	mi := &file_admin_v1_admin_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3824,7 +4064,7 @@ func (x *GetCallerKeyRequest) String() string {
 func (*GetCallerKeyRequest) ProtoMessage() {}
 
 func (x *GetCallerKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[54]
+	mi := &file_admin_v1_admin_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3837,7 +4077,7 @@ func (x *GetCallerKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCallerKeyRequest.ProtoReflect.Descriptor instead.
 func (*GetCallerKeyRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{54}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *GetCallerKeyRequest) GetNamespace() string {
@@ -3865,7 +4105,7 @@ type DeleteCallerKeyRequest struct {
 
 func (x *DeleteCallerKeyRequest) Reset() {
 	*x = DeleteCallerKeyRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[55]
+	mi := &file_admin_v1_admin_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3877,7 +4117,7 @@ func (x *DeleteCallerKeyRequest) String() string {
 func (*DeleteCallerKeyRequest) ProtoMessage() {}
 
 func (x *DeleteCallerKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[55]
+	mi := &file_admin_v1_admin_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3890,7 +4130,7 @@ func (x *DeleteCallerKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteCallerKeyRequest.ProtoReflect.Descriptor instead.
 func (*DeleteCallerKeyRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{55}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *DeleteCallerKeyRequest) GetNamespace() string {
@@ -3926,7 +4166,7 @@ type PutCallerKeyRequest struct {
 
 func (x *PutCallerKeyRequest) Reset() {
 	*x = PutCallerKeyRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[56]
+	mi := &file_admin_v1_admin_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3938,7 +4178,7 @@ func (x *PutCallerKeyRequest) String() string {
 func (*PutCallerKeyRequest) ProtoMessage() {}
 
 func (x *PutCallerKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[56]
+	mi := &file_admin_v1_admin_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3951,7 +4191,7 @@ func (x *PutCallerKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutCallerKeyRequest.ProtoReflect.Descriptor instead.
 func (*PutCallerKeyRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{56}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *PutCallerKeyRequest) GetNamespace() string {
@@ -3992,7 +4232,7 @@ type CallerKey struct {
 
 func (x *CallerKey) Reset() {
 	*x = CallerKey{}
-	mi := &file_admin_v1_admin_proto_msgTypes[57]
+	mi := &file_admin_v1_admin_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4004,7 +4244,7 @@ func (x *CallerKey) String() string {
 func (*CallerKey) ProtoMessage() {}
 
 func (x *CallerKey) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[57]
+	mi := &file_admin_v1_admin_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4017,7 +4257,7 @@ func (x *CallerKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallerKey.ProtoReflect.Descriptor instead.
 func (*CallerKey) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{57}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *CallerKey) GetMeta() *ResourceMeta {
@@ -4052,7 +4292,7 @@ type CallerKeySpec struct {
 
 func (x *CallerKeySpec) Reset() {
 	*x = CallerKeySpec{}
-	mi := &file_admin_v1_admin_proto_msgTypes[58]
+	mi := &file_admin_v1_admin_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4064,7 +4304,7 @@ func (x *CallerKeySpec) String() string {
 func (*CallerKeySpec) ProtoMessage() {}
 
 func (x *CallerKeySpec) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[58]
+	mi := &file_admin_v1_admin_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4077,7 +4317,7 @@ func (x *CallerKeySpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallerKeySpec.ProtoReflect.Descriptor instead.
 func (*CallerKeySpec) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{58}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *CallerKeySpec) GetSubject() string {
@@ -4162,7 +4402,7 @@ type CallerKeyWrite struct {
 
 func (x *CallerKeyWrite) Reset() {
 	*x = CallerKeyWrite{}
-	mi := &file_admin_v1_admin_proto_msgTypes[59]
+	mi := &file_admin_v1_admin_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4174,7 +4414,7 @@ func (x *CallerKeyWrite) String() string {
 func (*CallerKeyWrite) ProtoMessage() {}
 
 func (x *CallerKeyWrite) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[59]
+	mi := &file_admin_v1_admin_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4187,7 +4427,7 @@ func (x *CallerKeyWrite) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallerKeyWrite.ProtoReflect.Descriptor instead.
 func (*CallerKeyWrite) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{59}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *CallerKeyWrite) GetSubject() string {
@@ -4277,7 +4517,7 @@ type CallerKeyWriteResponse struct {
 
 func (x *CallerKeyWriteResponse) Reset() {
 	*x = CallerKeyWriteResponse{}
-	mi := &file_admin_v1_admin_proto_msgTypes[60]
+	mi := &file_admin_v1_admin_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4289,7 +4529,7 @@ func (x *CallerKeyWriteResponse) String() string {
 func (*CallerKeyWriteResponse) ProtoMessage() {}
 
 func (x *CallerKeyWriteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[60]
+	mi := &file_admin_v1_admin_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4302,7 +4542,7 @@ func (x *CallerKeyWriteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallerKeyWriteResponse.ProtoReflect.Descriptor instead.
 func (*CallerKeyWriteResponse) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{60}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *CallerKeyWriteResponse) GetCallerKey() *CallerKey {
@@ -4334,7 +4574,7 @@ type WithdrawalRequest struct {
 
 func (x *WithdrawalRequest) Reset() {
 	*x = WithdrawalRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[61]
+	mi := &file_admin_v1_admin_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4346,7 +4586,7 @@ func (x *WithdrawalRequest) String() string {
 func (*WithdrawalRequest) ProtoMessage() {}
 
 func (x *WithdrawalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[61]
+	mi := &file_admin_v1_admin_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4359,7 +4599,7 @@ func (x *WithdrawalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WithdrawalRequest.ProtoReflect.Descriptor instead.
 func (*WithdrawalRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{61}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *WithdrawalRequest) GetRequestId() string {
@@ -4431,7 +4671,7 @@ type Withdrawal struct {
 
 func (x *Withdrawal) Reset() {
 	*x = Withdrawal{}
-	mi := &file_admin_v1_admin_proto_msgTypes[62]
+	mi := &file_admin_v1_admin_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4443,7 +4683,7 @@ func (x *Withdrawal) String() string {
 func (*Withdrawal) ProtoMessage() {}
 
 func (x *Withdrawal) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[62]
+	mi := &file_admin_v1_admin_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4456,7 +4696,7 @@ func (x *Withdrawal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Withdrawal.ProtoReflect.Descriptor instead.
 func (*Withdrawal) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{62}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *Withdrawal) GetId() string {
@@ -4552,7 +4792,7 @@ type GetWithdrawalRequest struct {
 
 func (x *GetWithdrawalRequest) Reset() {
 	*x = GetWithdrawalRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[63]
+	mi := &file_admin_v1_admin_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4564,7 +4804,7 @@ func (x *GetWithdrawalRequest) String() string {
 func (*GetWithdrawalRequest) ProtoMessage() {}
 
 func (x *GetWithdrawalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[63]
+	mi := &file_admin_v1_admin_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4577,7 +4817,7 @@ func (x *GetWithdrawalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWithdrawalRequest.ProtoReflect.Descriptor instead.
 func (*GetWithdrawalRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{63}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *GetWithdrawalRequest) GetId() string {
@@ -4600,7 +4840,7 @@ type ConfirmWithdrawalRequest struct {
 
 func (x *ConfirmWithdrawalRequest) Reset() {
 	*x = ConfirmWithdrawalRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[64]
+	mi := &file_admin_v1_admin_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4612,7 +4852,7 @@ func (x *ConfirmWithdrawalRequest) String() string {
 func (*ConfirmWithdrawalRequest) ProtoMessage() {}
 
 func (x *ConfirmWithdrawalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[64]
+	mi := &file_admin_v1_admin_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4625,7 +4865,7 @@ func (x *ConfirmWithdrawalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfirmWithdrawalRequest.ProtoReflect.Descriptor instead.
 func (*ConfirmWithdrawalRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{64}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *ConfirmWithdrawalRequest) GetId() string {
@@ -4672,7 +4912,7 @@ type Status struct {
 
 func (x *Status) Reset() {
 	*x = Status{}
-	mi := &file_admin_v1_admin_proto_msgTypes[65]
+	mi := &file_admin_v1_admin_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4684,7 +4924,7 @@ func (x *Status) String() string {
 func (*Status) ProtoMessage() {}
 
 func (x *Status) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[65]
+	mi := &file_admin_v1_admin_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4697,7 +4937,7 @@ func (x *Status) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Status.ProtoReflect.Descriptor instead.
 func (*Status) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{65}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *Status) GetReleaseGroups() []*ReleaseGroupStatus {
@@ -4718,7 +4958,7 @@ type ReleaseGroupStatus struct {
 
 func (x *ReleaseGroupStatus) Reset() {
 	*x = ReleaseGroupStatus{}
-	mi := &file_admin_v1_admin_proto_msgTypes[66]
+	mi := &file_admin_v1_admin_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4730,7 +4970,7 @@ func (x *ReleaseGroupStatus) String() string {
 func (*ReleaseGroupStatus) ProtoMessage() {}
 
 func (x *ReleaseGroupStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[66]
+	mi := &file_admin_v1_admin_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4743,7 +4983,7 @@ func (x *ReleaseGroupStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseGroupStatus.ProtoReflect.Descriptor instead.
 func (*ReleaseGroupStatus) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{66}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *ReleaseGroupStatus) GetReleaseGroup() string {
@@ -4778,7 +5018,7 @@ type Snapshot struct {
 
 func (x *Snapshot) Reset() {
 	*x = Snapshot{}
-	mi := &file_admin_v1_admin_proto_msgTypes[67]
+	mi := &file_admin_v1_admin_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4790,7 +5030,7 @@ func (x *Snapshot) String() string {
 func (*Snapshot) ProtoMessage() {}
 
 func (x *Snapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[67]
+	mi := &file_admin_v1_admin_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4803,7 +5043,7 @@ func (x *Snapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Snapshot.ProtoReflect.Descriptor instead.
 func (*Snapshot) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{67}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *Snapshot) GetVersion() string {
@@ -4839,7 +5079,7 @@ type ExplainRequest struct {
 
 func (x *ExplainRequest) Reset() {
 	*x = ExplainRequest{}
-	mi := &file_admin_v1_admin_proto_msgTypes[68]
+	mi := &file_admin_v1_admin_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4851,7 +5091,7 @@ func (x *ExplainRequest) String() string {
 func (*ExplainRequest) ProtoMessage() {}
 
 func (x *ExplainRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[68]
+	mi := &file_admin_v1_admin_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4864,7 +5104,7 @@ func (x *ExplainRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExplainRequest.ProtoReflect.Descriptor instead.
 func (*ExplainRequest) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{68}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *ExplainRequest) GetNamespace() string {
@@ -4905,7 +5145,7 @@ type ExplainResponse struct {
 
 func (x *ExplainResponse) Reset() {
 	*x = ExplainResponse{}
-	mi := &file_admin_v1_admin_proto_msgTypes[69]
+	mi := &file_admin_v1_admin_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4917,7 +5157,7 @@ func (x *ExplainResponse) String() string {
 func (*ExplainResponse) ProtoMessage() {}
 
 func (x *ExplainResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_admin_v1_admin_proto_msgTypes[69]
+	mi := &file_admin_v1_admin_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4930,7 +5170,7 @@ func (x *ExplainResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExplainResponse.ProtoReflect.Descriptor instead.
 func (*ExplainResponse) Descriptor() ([]byte, []int) {
-	return file_admin_v1_admin_proto_rawDescGZIP(), []int{69}
+	return file_admin_v1_admin_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *ExplainResponse) GetRevision() string {
@@ -5109,16 +5349,33 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1a\n" +
-	"\brevision\x18\x04 \x01(\tR\brevision\"\xa2\x01\n" +
+	"\brevision\x18\x04 \x01(\tR\brevision\"Z\n" +
+	"\x14LookupReleaseRequest\x12#\n" +
+	"\rrelease_group\x18\x01 \x01(\tR\freleaseGroup\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tR\trequestId\">\n" +
+	"\x17ReleaseInventoryRequest\x12#\n" +
+	"\rrelease_group\x18\x01 \x01(\tR\freleaseGroup\"\xa6\x01\n" +
+	"\x10ReleaseInventory\x12+\n" +
+	"\x11writer_generation\x18\x01 \x01(\x04R\x10writerGeneration\x12#\n" +
+	"\rbase_revision\x18\x02 \x01(\tR\fbaseRevision\x12@\n" +
+	"\aobjects\x18\x03 \x03(\v2&.inferbraid.admin.v1.ResourceSelectionR\aobjects\"\x85\x01\n" +
+	"\x14InventoryReplacement\x12+\n" +
+	"\x11writer_generation\x18\x01 \x01(\x04R\x10writerGeneration\x12@\n" +
+	"\aremoved\x18\x02 \x03(\v2&.inferbraid.admin.v1.ResourceSelectionR\aremoved\"\xc1\x01\n" +
 	"\x0ePreviewRequest\x12#\n" +
 	"\rrelease_group\x18\x01 \x01(\tR\freleaseGroup\x12#\n" +
 	"\rbase_revision\x18\x02 \x01(\tR\fbaseRevision\x12F\n" +
 	"\n" +
 	"selections\x18\x03 \x03(\v2&.inferbraid.admin.v1.ResourceSelectionR\n" +
-	"selections\"b\n" +
+	"selections\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x04 \x01(\tR\trequestId\"\x83\x01\n" +
 	"\x0fPreviewResponse\x12\x1b\n" +
 	"\tplan_json\x18\x01 \x01(\fR\bplanJson\x122\n" +
-	"\x06issues\x18\x02 \x03(\v2\x1a.inferbraid.admin.v1.IssueR\x06issues\"\xc1\x01\n" +
+	"\x06issues\x18\x02 \x03(\v2\x1a.inferbraid.admin.v1.IssueR\x06issues\x12\x1f\n" +
+	"\vpreview_ref\x18\x03 \x01(\tR\n" +
+	"previewRef\"\xab\x02\n" +
 	"\x0eReleaseRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12#\n" +
@@ -5126,7 +5383,10 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\rbase_revision\x18\x03 \x01(\tR\fbaseRevision\x12F\n" +
 	"\n" +
 	"selections\x18\x04 \x03(\v2&.inferbraid.admin.v1.ResourceSelectionR\n" +
-	"selections\"\xe0\x02\n" +
+	"selections\x12\x1f\n" +
+	"\vpreview_ref\x18\x05 \x01(\tR\n" +
+	"previewRef\x12G\n" +
+	"\tinventory\x18\x06 \x01(\v2).inferbraid.admin.v1.InventoryReplacementR\tinventory\"\xe0\x02\n" +
 	"\aRelease\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -5426,10 +5686,12 @@ const file_admin_v1_admin_proto_rawDesc = "" +
 	"\vDeleteEntry\x12'.inferbraid.admin.v1.DeleteEntryRequest\x1a\x16.google.protobuf.Empty\x12Q\n" +
 	"\bPutRoute\x12$.inferbraid.admin.v1.PutRouteRequest\x1a\x1f.inferbraid.admin.v1.ModelRoute\x12Q\n" +
 	"\bGetRoute\x12$.inferbraid.admin.v1.GetRouteRequest\x1a\x1f.inferbraid.admin.v1.ModelRoute\x12N\n" +
-	"\vDeleteRoute\x12'.inferbraid.admin.v1.DeleteRouteRequest\x1a\x16.google.protobuf.Empty2\xcd\x02\n" +
+	"\vDeleteRoute\x12'.inferbraid.admin.v1.DeleteRouteRequest\x1a\x16.google.protobuf.Empty2\x82\x04\n" +
 	"\bReleases\x12T\n" +
 	"\aPreview\x12#.inferbraid.admin.v1.PreviewRequest\x1a$.inferbraid.admin.v1.PreviewResponse\x12K\n" +
-	"\x06Create\x12#.inferbraid.admin.v1.ReleaseRequest\x1a\x1c.inferbraid.admin.v1.Release\x12K\n" +
+	"\x06Create\x12#.inferbraid.admin.v1.ReleaseRequest\x1a\x1c.inferbraid.admin.v1.Release\x12Q\n" +
+	"\x06Lookup\x12).inferbraid.admin.v1.LookupReleaseRequest\x1a\x1c.inferbraid.admin.v1.Release\x12`\n" +
+	"\tInventory\x12,.inferbraid.admin.v1.ReleaseInventoryRequest\x1a%.inferbraid.admin.v1.ReleaseInventory\x12K\n" +
 	"\x03Get\x12&.inferbraid.admin.v1.GetReleaseRequest\x1a\x1c.inferbraid.admin.v1.Release\x12Q\n" +
 	"\x06Revoke\x12&.inferbraid.admin.v1.RevocationRequest\x1a\x1f.inferbraid.admin.v1.Revocation2\x90\x03\n" +
 	"\n" +
@@ -5468,7 +5730,7 @@ func file_admin_v1_admin_proto_rawDescGZIP() []byte {
 	return file_admin_v1_admin_proto_rawDescData
 }
 
-var file_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 78)
+var file_admin_v1_admin_proto_msgTypes = make([]protoimpl.MessageInfo, 82)
 var file_admin_v1_admin_proto_goTypes = []any{
 	(*ResourceMeta)(nil),                  // 0: inferbraid.admin.v1.ResourceMeta
 	(*Source)(nil),                        // 1: inferbraid.admin.v1.Source
@@ -5489,66 +5751,70 @@ var file_admin_v1_admin_proto_goTypes = []any{
 	(*CredentialVersion)(nil),             // 16: inferbraid.admin.v1.CredentialVersion
 	(*Credential)(nil),                    // 17: inferbraid.admin.v1.Credential
 	(*ResourceSelection)(nil),             // 18: inferbraid.admin.v1.ResourceSelection
-	(*PreviewRequest)(nil),                // 19: inferbraid.admin.v1.PreviewRequest
-	(*PreviewResponse)(nil),               // 20: inferbraid.admin.v1.PreviewResponse
-	(*ReleaseRequest)(nil),                // 21: inferbraid.admin.v1.ReleaseRequest
-	(*Release)(nil),                       // 22: inferbraid.admin.v1.Release
-	(*ReleaseMemberStatus)(nil),           // 23: inferbraid.admin.v1.ReleaseMemberStatus
-	(*Issue)(nil),                         // 24: inferbraid.admin.v1.Issue
-	(*PutCredentialRequest)(nil),          // 25: inferbraid.admin.v1.PutCredentialRequest
-	(*GetCredentialRequest)(nil),          // 26: inferbraid.admin.v1.GetCredentialRequest
-	(*DeleteCredentialRequest)(nil),       // 27: inferbraid.admin.v1.DeleteCredentialRequest
-	(*PutPluginVersionRequest)(nil),       // 28: inferbraid.admin.v1.PutPluginVersionRequest
-	(*GetPluginVersionRequest)(nil),       // 29: inferbraid.admin.v1.GetPluginVersionRequest
-	(*DeletePluginVersionRequest)(nil),    // 30: inferbraid.admin.v1.DeletePluginVersionRequest
-	(*PutPoolRequest)(nil),                // 31: inferbraid.admin.v1.PutPoolRequest
-	(*GetPoolRequest)(nil),                // 32: inferbraid.admin.v1.GetPoolRequest
-	(*DeletePoolRequest)(nil),             // 33: inferbraid.admin.v1.DeletePoolRequest
-	(*PutEntryRequest)(nil),               // 34: inferbraid.admin.v1.PutEntryRequest
-	(*GetEntryRequest)(nil),               // 35: inferbraid.admin.v1.GetEntryRequest
-	(*DeleteEntryRequest)(nil),            // 36: inferbraid.admin.v1.DeleteEntryRequest
-	(*PutRouteRequest)(nil),               // 37: inferbraid.admin.v1.PutRouteRequest
-	(*GetRouteRequest)(nil),               // 38: inferbraid.admin.v1.GetRouteRequest
-	(*DeleteRouteRequest)(nil),            // 39: inferbraid.admin.v1.DeleteRouteRequest
-	(*GetReleaseRequest)(nil),             // 40: inferbraid.admin.v1.GetReleaseRequest
-	(*RevocationRequest)(nil),             // 41: inferbraid.admin.v1.RevocationRequest
-	(*Revocation)(nil),                    // 42: inferbraid.admin.v1.Revocation
-	(*ListBindingsRequest)(nil),           // 43: inferbraid.admin.v1.ListBindingsRequest
-	(*ListBindingsResponse)(nil),          // 44: inferbraid.admin.v1.ListBindingsResponse
-	(*DiscoveryBinding)(nil),              // 45: inferbraid.admin.v1.DiscoveryBinding
-	(*SetWriterRequest)(nil),              // 46: inferbraid.admin.v1.SetWriterRequest
-	(*ReplaceEndpointsRequest)(nil),       // 47: inferbraid.admin.v1.ReplaceEndpointsRequest
-	(*EndpointInventory)(nil),             // 48: inferbraid.admin.v1.EndpointInventory
-	(*ClaimObservationRequest)(nil),       // 49: inferbraid.admin.v1.ClaimObservationRequest
-	(*ObservationClaim)(nil),              // 50: inferbraid.admin.v1.ObservationClaim
-	(*AcknowledgeObservationRequest)(nil), // 51: inferbraid.admin.v1.AcknowledgeObservationRequest
-	(*ListCallerKeysRequest)(nil),         // 52: inferbraid.admin.v1.ListCallerKeysRequest
-	(*ListCallerKeysResponse)(nil),        // 53: inferbraid.admin.v1.ListCallerKeysResponse
-	(*GetCallerKeyRequest)(nil),           // 54: inferbraid.admin.v1.GetCallerKeyRequest
-	(*DeleteCallerKeyRequest)(nil),        // 55: inferbraid.admin.v1.DeleteCallerKeyRequest
-	(*PutCallerKeyRequest)(nil),           // 56: inferbraid.admin.v1.PutCallerKeyRequest
-	(*CallerKey)(nil),                     // 57: inferbraid.admin.v1.CallerKey
-	(*CallerKeySpec)(nil),                 // 58: inferbraid.admin.v1.CallerKeySpec
-	(*CallerKeyWrite)(nil),                // 59: inferbraid.admin.v1.CallerKeyWrite
-	(*CallerKeyWriteResponse)(nil),        // 60: inferbraid.admin.v1.CallerKeyWriteResponse
-	(*WithdrawalRequest)(nil),             // 61: inferbraid.admin.v1.WithdrawalRequest
-	(*Withdrawal)(nil),                    // 62: inferbraid.admin.v1.Withdrawal
-	(*GetWithdrawalRequest)(nil),          // 63: inferbraid.admin.v1.GetWithdrawalRequest
-	(*ConfirmWithdrawalRequest)(nil),      // 64: inferbraid.admin.v1.ConfirmWithdrawalRequest
-	(*Status)(nil),                        // 65: inferbraid.admin.v1.Status
-	(*ReleaseGroupStatus)(nil),            // 66: inferbraid.admin.v1.ReleaseGroupStatus
-	(*Snapshot)(nil),                      // 67: inferbraid.admin.v1.Snapshot
-	(*ExplainRequest)(nil),                // 68: inferbraid.admin.v1.ExplainRequest
-	(*ExplainResponse)(nil),               // 69: inferbraid.admin.v1.ExplainResponse
-	nil,                                   // 70: inferbraid.admin.v1.Endpoint.CapabilitiesEntry
-	nil,                                   // 71: inferbraid.admin.v1.DiscoverySpec.SelectorEntry
-	nil,                                   // 72: inferbraid.admin.v1.BackendPoolSpec.CapabilitiesEntry
-	nil,                                   // 73: inferbraid.admin.v1.PluginVersionSpec.LabelsEntry
-	nil,                                   // 74: inferbraid.admin.v1.CredentialWrite.MetadataEntry
-	nil,                                   // 75: inferbraid.admin.v1.CredentialVersion.MaskedMetadataEntry
-	nil,                                   // 76: inferbraid.admin.v1.CallerKeySpec.AttrsEntry
-	nil,                                   // 77: inferbraid.admin.v1.CallerKeyWrite.AttrsEntry
-	(*emptypb.Empty)(nil),                 // 78: google.protobuf.Empty
+	(*LookupReleaseRequest)(nil),          // 19: inferbraid.admin.v1.LookupReleaseRequest
+	(*ReleaseInventoryRequest)(nil),       // 20: inferbraid.admin.v1.ReleaseInventoryRequest
+	(*ReleaseInventory)(nil),              // 21: inferbraid.admin.v1.ReleaseInventory
+	(*InventoryReplacement)(nil),          // 22: inferbraid.admin.v1.InventoryReplacement
+	(*PreviewRequest)(nil),                // 23: inferbraid.admin.v1.PreviewRequest
+	(*PreviewResponse)(nil),               // 24: inferbraid.admin.v1.PreviewResponse
+	(*ReleaseRequest)(nil),                // 25: inferbraid.admin.v1.ReleaseRequest
+	(*Release)(nil),                       // 26: inferbraid.admin.v1.Release
+	(*ReleaseMemberStatus)(nil),           // 27: inferbraid.admin.v1.ReleaseMemberStatus
+	(*Issue)(nil),                         // 28: inferbraid.admin.v1.Issue
+	(*PutCredentialRequest)(nil),          // 29: inferbraid.admin.v1.PutCredentialRequest
+	(*GetCredentialRequest)(nil),          // 30: inferbraid.admin.v1.GetCredentialRequest
+	(*DeleteCredentialRequest)(nil),       // 31: inferbraid.admin.v1.DeleteCredentialRequest
+	(*PutPluginVersionRequest)(nil),       // 32: inferbraid.admin.v1.PutPluginVersionRequest
+	(*GetPluginVersionRequest)(nil),       // 33: inferbraid.admin.v1.GetPluginVersionRequest
+	(*DeletePluginVersionRequest)(nil),    // 34: inferbraid.admin.v1.DeletePluginVersionRequest
+	(*PutPoolRequest)(nil),                // 35: inferbraid.admin.v1.PutPoolRequest
+	(*GetPoolRequest)(nil),                // 36: inferbraid.admin.v1.GetPoolRequest
+	(*DeletePoolRequest)(nil),             // 37: inferbraid.admin.v1.DeletePoolRequest
+	(*PutEntryRequest)(nil),               // 38: inferbraid.admin.v1.PutEntryRequest
+	(*GetEntryRequest)(nil),               // 39: inferbraid.admin.v1.GetEntryRequest
+	(*DeleteEntryRequest)(nil),            // 40: inferbraid.admin.v1.DeleteEntryRequest
+	(*PutRouteRequest)(nil),               // 41: inferbraid.admin.v1.PutRouteRequest
+	(*GetRouteRequest)(nil),               // 42: inferbraid.admin.v1.GetRouteRequest
+	(*DeleteRouteRequest)(nil),            // 43: inferbraid.admin.v1.DeleteRouteRequest
+	(*GetReleaseRequest)(nil),             // 44: inferbraid.admin.v1.GetReleaseRequest
+	(*RevocationRequest)(nil),             // 45: inferbraid.admin.v1.RevocationRequest
+	(*Revocation)(nil),                    // 46: inferbraid.admin.v1.Revocation
+	(*ListBindingsRequest)(nil),           // 47: inferbraid.admin.v1.ListBindingsRequest
+	(*ListBindingsResponse)(nil),          // 48: inferbraid.admin.v1.ListBindingsResponse
+	(*DiscoveryBinding)(nil),              // 49: inferbraid.admin.v1.DiscoveryBinding
+	(*SetWriterRequest)(nil),              // 50: inferbraid.admin.v1.SetWriterRequest
+	(*ReplaceEndpointsRequest)(nil),       // 51: inferbraid.admin.v1.ReplaceEndpointsRequest
+	(*EndpointInventory)(nil),             // 52: inferbraid.admin.v1.EndpointInventory
+	(*ClaimObservationRequest)(nil),       // 53: inferbraid.admin.v1.ClaimObservationRequest
+	(*ObservationClaim)(nil),              // 54: inferbraid.admin.v1.ObservationClaim
+	(*AcknowledgeObservationRequest)(nil), // 55: inferbraid.admin.v1.AcknowledgeObservationRequest
+	(*ListCallerKeysRequest)(nil),         // 56: inferbraid.admin.v1.ListCallerKeysRequest
+	(*ListCallerKeysResponse)(nil),        // 57: inferbraid.admin.v1.ListCallerKeysResponse
+	(*GetCallerKeyRequest)(nil),           // 58: inferbraid.admin.v1.GetCallerKeyRequest
+	(*DeleteCallerKeyRequest)(nil),        // 59: inferbraid.admin.v1.DeleteCallerKeyRequest
+	(*PutCallerKeyRequest)(nil),           // 60: inferbraid.admin.v1.PutCallerKeyRequest
+	(*CallerKey)(nil),                     // 61: inferbraid.admin.v1.CallerKey
+	(*CallerKeySpec)(nil),                 // 62: inferbraid.admin.v1.CallerKeySpec
+	(*CallerKeyWrite)(nil),                // 63: inferbraid.admin.v1.CallerKeyWrite
+	(*CallerKeyWriteResponse)(nil),        // 64: inferbraid.admin.v1.CallerKeyWriteResponse
+	(*WithdrawalRequest)(nil),             // 65: inferbraid.admin.v1.WithdrawalRequest
+	(*Withdrawal)(nil),                    // 66: inferbraid.admin.v1.Withdrawal
+	(*GetWithdrawalRequest)(nil),          // 67: inferbraid.admin.v1.GetWithdrawalRequest
+	(*ConfirmWithdrawalRequest)(nil),      // 68: inferbraid.admin.v1.ConfirmWithdrawalRequest
+	(*Status)(nil),                        // 69: inferbraid.admin.v1.Status
+	(*ReleaseGroupStatus)(nil),            // 70: inferbraid.admin.v1.ReleaseGroupStatus
+	(*Snapshot)(nil),                      // 71: inferbraid.admin.v1.Snapshot
+	(*ExplainRequest)(nil),                // 72: inferbraid.admin.v1.ExplainRequest
+	(*ExplainResponse)(nil),               // 73: inferbraid.admin.v1.ExplainResponse
+	nil,                                   // 74: inferbraid.admin.v1.Endpoint.CapabilitiesEntry
+	nil,                                   // 75: inferbraid.admin.v1.DiscoverySpec.SelectorEntry
+	nil,                                   // 76: inferbraid.admin.v1.BackendPoolSpec.CapabilitiesEntry
+	nil,                                   // 77: inferbraid.admin.v1.PluginVersionSpec.LabelsEntry
+	nil,                                   // 78: inferbraid.admin.v1.CredentialWrite.MetadataEntry
+	nil,                                   // 79: inferbraid.admin.v1.CredentialVersion.MaskedMetadataEntry
+	nil,                                   // 80: inferbraid.admin.v1.CallerKeySpec.AttrsEntry
+	nil,                                   // 81: inferbraid.admin.v1.CallerKeyWrite.AttrsEntry
+	(*emptypb.Empty)(nil),                 // 82: google.protobuf.Empty
 }
 var file_admin_v1_admin_proto_depIdxs = []int32{
 	1,  // 0: inferbraid.admin.v1.ResourceMeta.source:type_name -> inferbraid.admin.v1.Source
@@ -5571,120 +5837,127 @@ var file_admin_v1_admin_proto_depIdxs = []int32{
 	2,  // 17: inferbraid.admin.v1.StagePipeline.score:type_name -> inferbraid.admin.v1.PluginMount
 	2,  // 18: inferbraid.admin.v1.StagePipeline.pick:type_name -> inferbraid.admin.v1.PluginMount
 	2,  // 19: inferbraid.admin.v1.StagePipeline.post_schedule:type_name -> inferbraid.admin.v1.PluginMount
-	70, // 20: inferbraid.admin.v1.Endpoint.capabilities:type_name -> inferbraid.admin.v1.Endpoint.CapabilitiesEntry
-	71, // 21: inferbraid.admin.v1.DiscoverySpec.selector:type_name -> inferbraid.admin.v1.DiscoverySpec.SelectorEntry
+	74, // 20: inferbraid.admin.v1.Endpoint.capabilities:type_name -> inferbraid.admin.v1.Endpoint.CapabilitiesEntry
+	75, // 21: inferbraid.admin.v1.DiscoverySpec.selector:type_name -> inferbraid.admin.v1.DiscoverySpec.SelectorEntry
 	2,  // 22: inferbraid.admin.v1.BackendPoolSpec.protocol:type_name -> inferbraid.admin.v1.PluginMount
-	72, // 23: inferbraid.admin.v1.BackendPoolSpec.capabilities:type_name -> inferbraid.admin.v1.BackendPoolSpec.CapabilitiesEntry
+	76, // 23: inferbraid.admin.v1.BackendPoolSpec.capabilities:type_name -> inferbraid.admin.v1.BackendPoolSpec.CapabilitiesEntry
 	9,  // 24: inferbraid.admin.v1.BackendPoolSpec.static_endpoints:type_name -> inferbraid.admin.v1.Endpoint
 	10, // 25: inferbraid.admin.v1.BackendPoolSpec.discovery:type_name -> inferbraid.admin.v1.DiscoverySpec
 	2,  // 26: inferbraid.admin.v1.BackendPoolSpec.metrics_collectors:type_name -> inferbraid.admin.v1.PluginMount
 	8,  // 27: inferbraid.admin.v1.BackendPoolSpec.l2_pipeline:type_name -> inferbraid.admin.v1.StagePipeline
 	0,  // 28: inferbraid.admin.v1.BackendPool.meta:type_name -> inferbraid.admin.v1.ResourceMeta
 	11, // 29: inferbraid.admin.v1.BackendPool.spec:type_name -> inferbraid.admin.v1.BackendPoolSpec
-	73, // 30: inferbraid.admin.v1.PluginVersionSpec.labels:type_name -> inferbraid.admin.v1.PluginVersionSpec.LabelsEntry
+	77, // 30: inferbraid.admin.v1.PluginVersionSpec.labels:type_name -> inferbraid.admin.v1.PluginVersionSpec.LabelsEntry
 	0,  // 31: inferbraid.admin.v1.PluginVersion.meta:type_name -> inferbraid.admin.v1.ResourceMeta
 	13, // 32: inferbraid.admin.v1.PluginVersion.spec:type_name -> inferbraid.admin.v1.PluginVersionSpec
-	74, // 33: inferbraid.admin.v1.CredentialWrite.metadata:type_name -> inferbraid.admin.v1.CredentialWrite.MetadataEntry
-	75, // 34: inferbraid.admin.v1.CredentialVersion.masked_metadata:type_name -> inferbraid.admin.v1.CredentialVersion.MaskedMetadataEntry
+	78, // 33: inferbraid.admin.v1.CredentialWrite.metadata:type_name -> inferbraid.admin.v1.CredentialWrite.MetadataEntry
+	79, // 34: inferbraid.admin.v1.CredentialVersion.masked_metadata:type_name -> inferbraid.admin.v1.CredentialVersion.MaskedMetadataEntry
 	0,  // 35: inferbraid.admin.v1.Credential.meta:type_name -> inferbraid.admin.v1.ResourceMeta
 	16, // 36: inferbraid.admin.v1.Credential.versions:type_name -> inferbraid.admin.v1.CredentialVersion
-	18, // 37: inferbraid.admin.v1.PreviewRequest.selections:type_name -> inferbraid.admin.v1.ResourceSelection
-	24, // 38: inferbraid.admin.v1.PreviewResponse.issues:type_name -> inferbraid.admin.v1.Issue
-	18, // 39: inferbraid.admin.v1.ReleaseRequest.selections:type_name -> inferbraid.admin.v1.ResourceSelection
-	24, // 40: inferbraid.admin.v1.Release.issues:type_name -> inferbraid.admin.v1.Issue
-	23, // 41: inferbraid.admin.v1.Release.members:type_name -> inferbraid.admin.v1.ReleaseMemberStatus
-	15, // 42: inferbraid.admin.v1.PutCredentialRequest.credential:type_name -> inferbraid.admin.v1.CredentialWrite
-	13, // 43: inferbraid.admin.v1.PutPluginVersionRequest.plugin:type_name -> inferbraid.admin.v1.PluginVersionSpec
-	11, // 44: inferbraid.admin.v1.PutPoolRequest.pool:type_name -> inferbraid.admin.v1.BackendPoolSpec
-	3,  // 45: inferbraid.admin.v1.PutEntryRequest.entry:type_name -> inferbraid.admin.v1.EntrySpec
-	5,  // 46: inferbraid.admin.v1.PutRouteRequest.route:type_name -> inferbraid.admin.v1.ModelRouteSpec
-	45, // 47: inferbraid.admin.v1.ListBindingsResponse.bindings:type_name -> inferbraid.admin.v1.DiscoveryBinding
-	9,  // 48: inferbraid.admin.v1.ReplaceEndpointsRequest.endpoints:type_name -> inferbraid.admin.v1.Endpoint
-	9,  // 49: inferbraid.admin.v1.EndpointInventory.endpoints:type_name -> inferbraid.admin.v1.Endpoint
-	9,  // 50: inferbraid.admin.v1.AcknowledgeObservationRequest.endpoints:type_name -> inferbraid.admin.v1.Endpoint
-	57, // 51: inferbraid.admin.v1.ListCallerKeysResponse.items:type_name -> inferbraid.admin.v1.CallerKey
-	59, // 52: inferbraid.admin.v1.PutCallerKeyRequest.spec:type_name -> inferbraid.admin.v1.CallerKeyWrite
-	0,  // 53: inferbraid.admin.v1.CallerKey.meta:type_name -> inferbraid.admin.v1.ResourceMeta
-	58, // 54: inferbraid.admin.v1.CallerKey.spec:type_name -> inferbraid.admin.v1.CallerKeySpec
-	76, // 55: inferbraid.admin.v1.CallerKeySpec.attrs:type_name -> inferbraid.admin.v1.CallerKeySpec.AttrsEntry
-	77, // 56: inferbraid.admin.v1.CallerKeyWrite.attrs:type_name -> inferbraid.admin.v1.CallerKeyWrite.AttrsEntry
-	57, // 57: inferbraid.admin.v1.CallerKeyWriteResponse.caller_key:type_name -> inferbraid.admin.v1.CallerKey
-	66, // 58: inferbraid.admin.v1.Status.release_groups:type_name -> inferbraid.admin.v1.ReleaseGroupStatus
-	25, // 59: inferbraid.admin.v1.Credentials.PutCredential:input_type -> inferbraid.admin.v1.PutCredentialRequest
-	26, // 60: inferbraid.admin.v1.Credentials.GetCredential:input_type -> inferbraid.admin.v1.GetCredentialRequest
-	27, // 61: inferbraid.admin.v1.Credentials.DeleteCredential:input_type -> inferbraid.admin.v1.DeleteCredentialRequest
-	28, // 62: inferbraid.admin.v1.PluginVersions.PutPluginVersion:input_type -> inferbraid.admin.v1.PutPluginVersionRequest
-	29, // 63: inferbraid.admin.v1.PluginVersions.GetPluginVersion:input_type -> inferbraid.admin.v1.GetPluginVersionRequest
-	30, // 64: inferbraid.admin.v1.PluginVersions.DeletePluginVersion:input_type -> inferbraid.admin.v1.DeletePluginVersionRequest
-	31, // 65: inferbraid.admin.v1.Pools.PutPool:input_type -> inferbraid.admin.v1.PutPoolRequest
-	32, // 66: inferbraid.admin.v1.Pools.GetPool:input_type -> inferbraid.admin.v1.GetPoolRequest
-	33, // 67: inferbraid.admin.v1.Pools.DeletePool:input_type -> inferbraid.admin.v1.DeletePoolRequest
-	34, // 68: inferbraid.admin.v1.Entries.PutEntry:input_type -> inferbraid.admin.v1.PutEntryRequest
-	35, // 69: inferbraid.admin.v1.Entries.GetEntry:input_type -> inferbraid.admin.v1.GetEntryRequest
-	36, // 70: inferbraid.admin.v1.Entries.DeleteEntry:input_type -> inferbraid.admin.v1.DeleteEntryRequest
-	37, // 71: inferbraid.admin.v1.Entries.PutRoute:input_type -> inferbraid.admin.v1.PutRouteRequest
-	38, // 72: inferbraid.admin.v1.Entries.GetRoute:input_type -> inferbraid.admin.v1.GetRouteRequest
-	39, // 73: inferbraid.admin.v1.Entries.DeleteRoute:input_type -> inferbraid.admin.v1.DeleteRouteRequest
-	19, // 74: inferbraid.admin.v1.Releases.Preview:input_type -> inferbraid.admin.v1.PreviewRequest
-	21, // 75: inferbraid.admin.v1.Releases.Create:input_type -> inferbraid.admin.v1.ReleaseRequest
-	40, // 76: inferbraid.admin.v1.Releases.Get:input_type -> inferbraid.admin.v1.GetReleaseRequest
-	41, // 77: inferbraid.admin.v1.Releases.Revoke:input_type -> inferbraid.admin.v1.RevocationRequest
-	52, // 78: inferbraid.admin.v1.CallerKeys.ListCallerKeys:input_type -> inferbraid.admin.v1.ListCallerKeysRequest
-	56, // 79: inferbraid.admin.v1.CallerKeys.PutCallerKey:input_type -> inferbraid.admin.v1.PutCallerKeyRequest
-	54, // 80: inferbraid.admin.v1.CallerKeys.GetCallerKey:input_type -> inferbraid.admin.v1.GetCallerKeyRequest
-	55, // 81: inferbraid.admin.v1.CallerKeys.DeleteCallerKey:input_type -> inferbraid.admin.v1.DeleteCallerKeyRequest
-	43, // 82: inferbraid.admin.v1.Discovery.ListBindings:input_type -> inferbraid.admin.v1.ListBindingsRequest
-	46, // 83: inferbraid.admin.v1.Discovery.SetWriter:input_type -> inferbraid.admin.v1.SetWriterRequest
-	47, // 84: inferbraid.admin.v1.Discovery.ReplaceEndpoints:input_type -> inferbraid.admin.v1.ReplaceEndpointsRequest
-	49, // 85: inferbraid.admin.v1.Discovery.ClaimObservation:input_type -> inferbraid.admin.v1.ClaimObservationRequest
-	51, // 86: inferbraid.admin.v1.Discovery.AcknowledgeObservation:input_type -> inferbraid.admin.v1.AcknowledgeObservationRequest
-	61, // 87: inferbraid.admin.v1.Operations.CreateWithdrawal:input_type -> inferbraid.admin.v1.WithdrawalRequest
-	63, // 88: inferbraid.admin.v1.Operations.GetWithdrawal:input_type -> inferbraid.admin.v1.GetWithdrawalRequest
-	64, // 89: inferbraid.admin.v1.Operations.ConfirmIngress:input_type -> inferbraid.admin.v1.ConfirmWithdrawalRequest
-	64, // 90: inferbraid.admin.v1.Operations.ConfirmTermination:input_type -> inferbraid.admin.v1.ConfirmWithdrawalRequest
-	78, // 91: inferbraid.admin.v1.Operations.GetStatus:input_type -> google.protobuf.Empty
-	78, // 92: inferbraid.admin.v1.Operations.GetSnapshot:input_type -> google.protobuf.Empty
-	68, // 93: inferbraid.admin.v1.Operations.Explain:input_type -> inferbraid.admin.v1.ExplainRequest
-	17, // 94: inferbraid.admin.v1.Credentials.PutCredential:output_type -> inferbraid.admin.v1.Credential
-	17, // 95: inferbraid.admin.v1.Credentials.GetCredential:output_type -> inferbraid.admin.v1.Credential
-	78, // 96: inferbraid.admin.v1.Credentials.DeleteCredential:output_type -> google.protobuf.Empty
-	14, // 97: inferbraid.admin.v1.PluginVersions.PutPluginVersion:output_type -> inferbraid.admin.v1.PluginVersion
-	14, // 98: inferbraid.admin.v1.PluginVersions.GetPluginVersion:output_type -> inferbraid.admin.v1.PluginVersion
-	78, // 99: inferbraid.admin.v1.PluginVersions.DeletePluginVersion:output_type -> google.protobuf.Empty
-	12, // 100: inferbraid.admin.v1.Pools.PutPool:output_type -> inferbraid.admin.v1.BackendPool
-	12, // 101: inferbraid.admin.v1.Pools.GetPool:output_type -> inferbraid.admin.v1.BackendPool
-	78, // 102: inferbraid.admin.v1.Pools.DeletePool:output_type -> google.protobuf.Empty
-	4,  // 103: inferbraid.admin.v1.Entries.PutEntry:output_type -> inferbraid.admin.v1.Entry
-	4,  // 104: inferbraid.admin.v1.Entries.GetEntry:output_type -> inferbraid.admin.v1.Entry
-	78, // 105: inferbraid.admin.v1.Entries.DeleteEntry:output_type -> google.protobuf.Empty
-	6,  // 106: inferbraid.admin.v1.Entries.PutRoute:output_type -> inferbraid.admin.v1.ModelRoute
-	6,  // 107: inferbraid.admin.v1.Entries.GetRoute:output_type -> inferbraid.admin.v1.ModelRoute
-	78, // 108: inferbraid.admin.v1.Entries.DeleteRoute:output_type -> google.protobuf.Empty
-	20, // 109: inferbraid.admin.v1.Releases.Preview:output_type -> inferbraid.admin.v1.PreviewResponse
-	22, // 110: inferbraid.admin.v1.Releases.Create:output_type -> inferbraid.admin.v1.Release
-	22, // 111: inferbraid.admin.v1.Releases.Get:output_type -> inferbraid.admin.v1.Release
-	42, // 112: inferbraid.admin.v1.Releases.Revoke:output_type -> inferbraid.admin.v1.Revocation
-	53, // 113: inferbraid.admin.v1.CallerKeys.ListCallerKeys:output_type -> inferbraid.admin.v1.ListCallerKeysResponse
-	60, // 114: inferbraid.admin.v1.CallerKeys.PutCallerKey:output_type -> inferbraid.admin.v1.CallerKeyWriteResponse
-	57, // 115: inferbraid.admin.v1.CallerKeys.GetCallerKey:output_type -> inferbraid.admin.v1.CallerKey
-	78, // 116: inferbraid.admin.v1.CallerKeys.DeleteCallerKey:output_type -> google.protobuf.Empty
-	44, // 117: inferbraid.admin.v1.Discovery.ListBindings:output_type -> inferbraid.admin.v1.ListBindingsResponse
-	45, // 118: inferbraid.admin.v1.Discovery.SetWriter:output_type -> inferbraid.admin.v1.DiscoveryBinding
-	48, // 119: inferbraid.admin.v1.Discovery.ReplaceEndpoints:output_type -> inferbraid.admin.v1.EndpointInventory
-	50, // 120: inferbraid.admin.v1.Discovery.ClaimObservation:output_type -> inferbraid.admin.v1.ObservationClaim
-	48, // 121: inferbraid.admin.v1.Discovery.AcknowledgeObservation:output_type -> inferbraid.admin.v1.EndpointInventory
-	62, // 122: inferbraid.admin.v1.Operations.CreateWithdrawal:output_type -> inferbraid.admin.v1.Withdrawal
-	62, // 123: inferbraid.admin.v1.Operations.GetWithdrawal:output_type -> inferbraid.admin.v1.Withdrawal
-	62, // 124: inferbraid.admin.v1.Operations.ConfirmIngress:output_type -> inferbraid.admin.v1.Withdrawal
-	62, // 125: inferbraid.admin.v1.Operations.ConfirmTermination:output_type -> inferbraid.admin.v1.Withdrawal
-	65, // 126: inferbraid.admin.v1.Operations.GetStatus:output_type -> inferbraid.admin.v1.Status
-	67, // 127: inferbraid.admin.v1.Operations.GetSnapshot:output_type -> inferbraid.admin.v1.Snapshot
-	69, // 128: inferbraid.admin.v1.Operations.Explain:output_type -> inferbraid.admin.v1.ExplainResponse
-	94, // [94:129] is the sub-list for method output_type
-	59, // [59:94] is the sub-list for method input_type
-	59, // [59:59] is the sub-list for extension type_name
-	59, // [59:59] is the sub-list for extension extendee
-	0,  // [0:59] is the sub-list for field type_name
+	18, // 37: inferbraid.admin.v1.ReleaseInventory.objects:type_name -> inferbraid.admin.v1.ResourceSelection
+	18, // 38: inferbraid.admin.v1.InventoryReplacement.removed:type_name -> inferbraid.admin.v1.ResourceSelection
+	18, // 39: inferbraid.admin.v1.PreviewRequest.selections:type_name -> inferbraid.admin.v1.ResourceSelection
+	28, // 40: inferbraid.admin.v1.PreviewResponse.issues:type_name -> inferbraid.admin.v1.Issue
+	18, // 41: inferbraid.admin.v1.ReleaseRequest.selections:type_name -> inferbraid.admin.v1.ResourceSelection
+	22, // 42: inferbraid.admin.v1.ReleaseRequest.inventory:type_name -> inferbraid.admin.v1.InventoryReplacement
+	28, // 43: inferbraid.admin.v1.Release.issues:type_name -> inferbraid.admin.v1.Issue
+	27, // 44: inferbraid.admin.v1.Release.members:type_name -> inferbraid.admin.v1.ReleaseMemberStatus
+	15, // 45: inferbraid.admin.v1.PutCredentialRequest.credential:type_name -> inferbraid.admin.v1.CredentialWrite
+	13, // 46: inferbraid.admin.v1.PutPluginVersionRequest.plugin:type_name -> inferbraid.admin.v1.PluginVersionSpec
+	11, // 47: inferbraid.admin.v1.PutPoolRequest.pool:type_name -> inferbraid.admin.v1.BackendPoolSpec
+	3,  // 48: inferbraid.admin.v1.PutEntryRequest.entry:type_name -> inferbraid.admin.v1.EntrySpec
+	5,  // 49: inferbraid.admin.v1.PutRouteRequest.route:type_name -> inferbraid.admin.v1.ModelRouteSpec
+	49, // 50: inferbraid.admin.v1.ListBindingsResponse.bindings:type_name -> inferbraid.admin.v1.DiscoveryBinding
+	9,  // 51: inferbraid.admin.v1.ReplaceEndpointsRequest.endpoints:type_name -> inferbraid.admin.v1.Endpoint
+	9,  // 52: inferbraid.admin.v1.EndpointInventory.endpoints:type_name -> inferbraid.admin.v1.Endpoint
+	9,  // 53: inferbraid.admin.v1.AcknowledgeObservationRequest.endpoints:type_name -> inferbraid.admin.v1.Endpoint
+	61, // 54: inferbraid.admin.v1.ListCallerKeysResponse.items:type_name -> inferbraid.admin.v1.CallerKey
+	63, // 55: inferbraid.admin.v1.PutCallerKeyRequest.spec:type_name -> inferbraid.admin.v1.CallerKeyWrite
+	0,  // 56: inferbraid.admin.v1.CallerKey.meta:type_name -> inferbraid.admin.v1.ResourceMeta
+	62, // 57: inferbraid.admin.v1.CallerKey.spec:type_name -> inferbraid.admin.v1.CallerKeySpec
+	80, // 58: inferbraid.admin.v1.CallerKeySpec.attrs:type_name -> inferbraid.admin.v1.CallerKeySpec.AttrsEntry
+	81, // 59: inferbraid.admin.v1.CallerKeyWrite.attrs:type_name -> inferbraid.admin.v1.CallerKeyWrite.AttrsEntry
+	61, // 60: inferbraid.admin.v1.CallerKeyWriteResponse.caller_key:type_name -> inferbraid.admin.v1.CallerKey
+	70, // 61: inferbraid.admin.v1.Status.release_groups:type_name -> inferbraid.admin.v1.ReleaseGroupStatus
+	29, // 62: inferbraid.admin.v1.Credentials.PutCredential:input_type -> inferbraid.admin.v1.PutCredentialRequest
+	30, // 63: inferbraid.admin.v1.Credentials.GetCredential:input_type -> inferbraid.admin.v1.GetCredentialRequest
+	31, // 64: inferbraid.admin.v1.Credentials.DeleteCredential:input_type -> inferbraid.admin.v1.DeleteCredentialRequest
+	32, // 65: inferbraid.admin.v1.PluginVersions.PutPluginVersion:input_type -> inferbraid.admin.v1.PutPluginVersionRequest
+	33, // 66: inferbraid.admin.v1.PluginVersions.GetPluginVersion:input_type -> inferbraid.admin.v1.GetPluginVersionRequest
+	34, // 67: inferbraid.admin.v1.PluginVersions.DeletePluginVersion:input_type -> inferbraid.admin.v1.DeletePluginVersionRequest
+	35, // 68: inferbraid.admin.v1.Pools.PutPool:input_type -> inferbraid.admin.v1.PutPoolRequest
+	36, // 69: inferbraid.admin.v1.Pools.GetPool:input_type -> inferbraid.admin.v1.GetPoolRequest
+	37, // 70: inferbraid.admin.v1.Pools.DeletePool:input_type -> inferbraid.admin.v1.DeletePoolRequest
+	38, // 71: inferbraid.admin.v1.Entries.PutEntry:input_type -> inferbraid.admin.v1.PutEntryRequest
+	39, // 72: inferbraid.admin.v1.Entries.GetEntry:input_type -> inferbraid.admin.v1.GetEntryRequest
+	40, // 73: inferbraid.admin.v1.Entries.DeleteEntry:input_type -> inferbraid.admin.v1.DeleteEntryRequest
+	41, // 74: inferbraid.admin.v1.Entries.PutRoute:input_type -> inferbraid.admin.v1.PutRouteRequest
+	42, // 75: inferbraid.admin.v1.Entries.GetRoute:input_type -> inferbraid.admin.v1.GetRouteRequest
+	43, // 76: inferbraid.admin.v1.Entries.DeleteRoute:input_type -> inferbraid.admin.v1.DeleteRouteRequest
+	23, // 77: inferbraid.admin.v1.Releases.Preview:input_type -> inferbraid.admin.v1.PreviewRequest
+	25, // 78: inferbraid.admin.v1.Releases.Create:input_type -> inferbraid.admin.v1.ReleaseRequest
+	19, // 79: inferbraid.admin.v1.Releases.Lookup:input_type -> inferbraid.admin.v1.LookupReleaseRequest
+	20, // 80: inferbraid.admin.v1.Releases.Inventory:input_type -> inferbraid.admin.v1.ReleaseInventoryRequest
+	44, // 81: inferbraid.admin.v1.Releases.Get:input_type -> inferbraid.admin.v1.GetReleaseRequest
+	45, // 82: inferbraid.admin.v1.Releases.Revoke:input_type -> inferbraid.admin.v1.RevocationRequest
+	56, // 83: inferbraid.admin.v1.CallerKeys.ListCallerKeys:input_type -> inferbraid.admin.v1.ListCallerKeysRequest
+	60, // 84: inferbraid.admin.v1.CallerKeys.PutCallerKey:input_type -> inferbraid.admin.v1.PutCallerKeyRequest
+	58, // 85: inferbraid.admin.v1.CallerKeys.GetCallerKey:input_type -> inferbraid.admin.v1.GetCallerKeyRequest
+	59, // 86: inferbraid.admin.v1.CallerKeys.DeleteCallerKey:input_type -> inferbraid.admin.v1.DeleteCallerKeyRequest
+	47, // 87: inferbraid.admin.v1.Discovery.ListBindings:input_type -> inferbraid.admin.v1.ListBindingsRequest
+	50, // 88: inferbraid.admin.v1.Discovery.SetWriter:input_type -> inferbraid.admin.v1.SetWriterRequest
+	51, // 89: inferbraid.admin.v1.Discovery.ReplaceEndpoints:input_type -> inferbraid.admin.v1.ReplaceEndpointsRequest
+	53, // 90: inferbraid.admin.v1.Discovery.ClaimObservation:input_type -> inferbraid.admin.v1.ClaimObservationRequest
+	55, // 91: inferbraid.admin.v1.Discovery.AcknowledgeObservation:input_type -> inferbraid.admin.v1.AcknowledgeObservationRequest
+	65, // 92: inferbraid.admin.v1.Operations.CreateWithdrawal:input_type -> inferbraid.admin.v1.WithdrawalRequest
+	67, // 93: inferbraid.admin.v1.Operations.GetWithdrawal:input_type -> inferbraid.admin.v1.GetWithdrawalRequest
+	68, // 94: inferbraid.admin.v1.Operations.ConfirmIngress:input_type -> inferbraid.admin.v1.ConfirmWithdrawalRequest
+	68, // 95: inferbraid.admin.v1.Operations.ConfirmTermination:input_type -> inferbraid.admin.v1.ConfirmWithdrawalRequest
+	82, // 96: inferbraid.admin.v1.Operations.GetStatus:input_type -> google.protobuf.Empty
+	82, // 97: inferbraid.admin.v1.Operations.GetSnapshot:input_type -> google.protobuf.Empty
+	72, // 98: inferbraid.admin.v1.Operations.Explain:input_type -> inferbraid.admin.v1.ExplainRequest
+	17, // 99: inferbraid.admin.v1.Credentials.PutCredential:output_type -> inferbraid.admin.v1.Credential
+	17, // 100: inferbraid.admin.v1.Credentials.GetCredential:output_type -> inferbraid.admin.v1.Credential
+	82, // 101: inferbraid.admin.v1.Credentials.DeleteCredential:output_type -> google.protobuf.Empty
+	14, // 102: inferbraid.admin.v1.PluginVersions.PutPluginVersion:output_type -> inferbraid.admin.v1.PluginVersion
+	14, // 103: inferbraid.admin.v1.PluginVersions.GetPluginVersion:output_type -> inferbraid.admin.v1.PluginVersion
+	82, // 104: inferbraid.admin.v1.PluginVersions.DeletePluginVersion:output_type -> google.protobuf.Empty
+	12, // 105: inferbraid.admin.v1.Pools.PutPool:output_type -> inferbraid.admin.v1.BackendPool
+	12, // 106: inferbraid.admin.v1.Pools.GetPool:output_type -> inferbraid.admin.v1.BackendPool
+	82, // 107: inferbraid.admin.v1.Pools.DeletePool:output_type -> google.protobuf.Empty
+	4,  // 108: inferbraid.admin.v1.Entries.PutEntry:output_type -> inferbraid.admin.v1.Entry
+	4,  // 109: inferbraid.admin.v1.Entries.GetEntry:output_type -> inferbraid.admin.v1.Entry
+	82, // 110: inferbraid.admin.v1.Entries.DeleteEntry:output_type -> google.protobuf.Empty
+	6,  // 111: inferbraid.admin.v1.Entries.PutRoute:output_type -> inferbraid.admin.v1.ModelRoute
+	6,  // 112: inferbraid.admin.v1.Entries.GetRoute:output_type -> inferbraid.admin.v1.ModelRoute
+	82, // 113: inferbraid.admin.v1.Entries.DeleteRoute:output_type -> google.protobuf.Empty
+	24, // 114: inferbraid.admin.v1.Releases.Preview:output_type -> inferbraid.admin.v1.PreviewResponse
+	26, // 115: inferbraid.admin.v1.Releases.Create:output_type -> inferbraid.admin.v1.Release
+	26, // 116: inferbraid.admin.v1.Releases.Lookup:output_type -> inferbraid.admin.v1.Release
+	21, // 117: inferbraid.admin.v1.Releases.Inventory:output_type -> inferbraid.admin.v1.ReleaseInventory
+	26, // 118: inferbraid.admin.v1.Releases.Get:output_type -> inferbraid.admin.v1.Release
+	46, // 119: inferbraid.admin.v1.Releases.Revoke:output_type -> inferbraid.admin.v1.Revocation
+	57, // 120: inferbraid.admin.v1.CallerKeys.ListCallerKeys:output_type -> inferbraid.admin.v1.ListCallerKeysResponse
+	64, // 121: inferbraid.admin.v1.CallerKeys.PutCallerKey:output_type -> inferbraid.admin.v1.CallerKeyWriteResponse
+	61, // 122: inferbraid.admin.v1.CallerKeys.GetCallerKey:output_type -> inferbraid.admin.v1.CallerKey
+	82, // 123: inferbraid.admin.v1.CallerKeys.DeleteCallerKey:output_type -> google.protobuf.Empty
+	48, // 124: inferbraid.admin.v1.Discovery.ListBindings:output_type -> inferbraid.admin.v1.ListBindingsResponse
+	49, // 125: inferbraid.admin.v1.Discovery.SetWriter:output_type -> inferbraid.admin.v1.DiscoveryBinding
+	52, // 126: inferbraid.admin.v1.Discovery.ReplaceEndpoints:output_type -> inferbraid.admin.v1.EndpointInventory
+	54, // 127: inferbraid.admin.v1.Discovery.ClaimObservation:output_type -> inferbraid.admin.v1.ObservationClaim
+	52, // 128: inferbraid.admin.v1.Discovery.AcknowledgeObservation:output_type -> inferbraid.admin.v1.EndpointInventory
+	66, // 129: inferbraid.admin.v1.Operations.CreateWithdrawal:output_type -> inferbraid.admin.v1.Withdrawal
+	66, // 130: inferbraid.admin.v1.Operations.GetWithdrawal:output_type -> inferbraid.admin.v1.Withdrawal
+	66, // 131: inferbraid.admin.v1.Operations.ConfirmIngress:output_type -> inferbraid.admin.v1.Withdrawal
+	66, // 132: inferbraid.admin.v1.Operations.ConfirmTermination:output_type -> inferbraid.admin.v1.Withdrawal
+	69, // 133: inferbraid.admin.v1.Operations.GetStatus:output_type -> inferbraid.admin.v1.Status
+	71, // 134: inferbraid.admin.v1.Operations.GetSnapshot:output_type -> inferbraid.admin.v1.Snapshot
+	73, // 135: inferbraid.admin.v1.Operations.Explain:output_type -> inferbraid.admin.v1.ExplainResponse
+	99, // [99:136] is the sub-list for method output_type
+	62, // [62:99] is the sub-list for method input_type
+	62, // [62:62] is the sub-list for extension type_name
+	62, // [62:62] is the sub-list for extension extendee
+	0,  // [0:62] is the sub-list for field type_name
 }
 
 func init() { file_admin_v1_admin_proto_init() }
@@ -5700,7 +5973,7 @@ func file_admin_v1_admin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_admin_v1_admin_proto_rawDesc), len(file_admin_v1_admin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   78,
+			NumMessages:   82,
 			NumExtensions: 0,
 			NumServices:   8,
 		},

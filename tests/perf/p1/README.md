@@ -7,7 +7,7 @@ runs. Run commands at repository root unless indicated.
 
 ## Independent replay
 
-Use Go 1.26.0 and CPython 3.12 (standard library only). Pin the binary and
+Use Go 1.26.12 and CPython 3.12 (standard library only). Pin the binary and
 interpreter image by digest for each campaign. The example deliberately
 contains pending, incomparable and inapplicable cells. Its A/A arm has
 constant synthetic observations. It is unsuitable for selecting thresholds.

@@ -37,9 +37,9 @@ export const en = {
   'locale.zhCN': '简体中文',
 
   'page.overview.title': 'Overview',
-  'page.overview.description': 'Traffic KPIs when built-in telemetry is enabled, plus the recommended setup path for new routes.',
+  'page.overview.description': 'Review traffic and gateway configuration within your authorized scope.',
   'page.logs.title': 'Request logs',
-  'page.logs.description': 'Redacted terminal request facts. Requires --enable-telemetry on the gateway host.',
+  'page.logs.description': 'Search redacted request records within your authorized scope.',
   'page.models.title': 'Models hub',
   'page.models.description': 'Published model names from route declarations, with quick-connect snippets for callers.',
   'page.caller-keys.title': 'Caller API keys',

@@ -40,7 +40,7 @@ class Verification(unittest.TestCase):
                 assets[name] = b"fixture"
                 assets[name + ".sha256"] = f"{hashlib.sha256(b'fixture').hexdigest()}  {name}\n".encode()
             assets[binary + ".buildinfo"] = (
-                f"version={VERSION}\ngo=go1.26.0\nplatform=linux/amd64\ncommit={COMMIT}\n"
+                f"version={VERSION}\ngo=go1.26.12\nplatform=linux/amd64\ncommit={COMMIT}\n"
                 "node=v22.22.0\nnpm=10.9.4\n").encode()
             assets[image + ".buildinfo"] = (
                 f"version={VERSION}\nimage=fixture:{VERSION}\nimageId=sha256:{'0'*64}\nbinary={binary}\n").encode()

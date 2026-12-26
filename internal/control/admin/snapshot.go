@@ -1,11 +1,14 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/internal/control/callerkeys"
@@ -71,6 +74,19 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 			resources["plugins"] = append(resources["plugins"], json.RawMessage(obj.Payload))
 		}
 	}
+	browser := r.Header.Get("X-InferBraid-UI") == "1"
+	if browser {
+		for _, records := range resources {
+			for i, record := range records {
+				projected, err := browserSnapshot(record)
+				if err != nil {
+					writeAPIError(w, unavailableError("snapshot projection failed"))
+					return
+				}
+				records[i] = projected
+			}
+		}
+	}
 	raw, err := json.Marshal(resources)
 	if err != nil {
 		writeAPIError(w, unavailableError("snapshot encode failed"))
@@ -78,7 +94,7 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, adminv1.Snapshot{
 		Version:   version.String(),
-		Redacted:  false,
+		Redacted:  browser,
 		Resources: raw,
 	})
 }
@@ -107,4 +123,35 @@ func listSnapshotObjects(
 		}
 	}
 	return objects, nil
+}
+
+// The list view does not need opaque plugin configuration, endpoint addresses
+// or free-form metadata. Editors read the authorized resource separately.
+func browserSnapshot(raw json.RawMessage) (json.RawMessage, error) {
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return nil, fmt.Errorf("decode snapshot resource: %w", err)
+	}
+	var project func(any)
+	project = func(v any) {
+		switch node := v.(type) {
+		case []any:
+			for _, item := range node {
+				project(item)
+			}
+		case map[string]any:
+			for key, item := range node {
+				switch strings.ToLower(key) {
+				case "config", "configjson", "address", "labels", "metadata", "material", "externalid", "capabilities":
+					delete(node, key)
+				default:
+					project(item)
+				}
+			}
+		}
+	}
+	project(value)
+	return json.Marshal(value)
 }

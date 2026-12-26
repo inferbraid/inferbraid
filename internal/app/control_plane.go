@@ -127,7 +127,7 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	}); err != nil {
 		return err
 	}
-	if err := registerExternalPlugins(reg, opt.PluginCatalogFile); err != nil {
+	if err := registerExternalPlugins(reg, opt); err != nil {
 		return err
 	}
 	coordinator, err := release.OpenCoordinator(ctx, opt.ReleaseGroup, st, []string{"sync/v1"})
@@ -894,25 +894,13 @@ func (c *controlPlaneRuntime) status(ctx context.Context) (map[string]any, error
 		return nil, err
 	}
 	snapshot := coordinator.Snapshot()
-	members := make([]release.MemberRecord, 0, len(snapshot.Members))
-	for _, member := range snapshot.Members {
-		members = append(members, member)
-	}
-	sort.Slice(members, func(i, j int) bool {
-		return members[i].InstanceID < members[j].InstanceID
-	})
 	var candidate any
 	if snapshot.Warming != nil {
-		candidate = snapshot.Warming.Prepare
+		p := snapshot.Warming.Prepare
+		candidate = map[string]string{"releaseId": p.ReleaseID, "releaseGroup": p.ReleaseGroup, "candidateRevision": p.CandidateRevision, "planDigest": p.PlanDigest}
 	}
-	converged := snapshot.CommittedRevision != ""
-	for _, member := range members {
-		if member.AwaitingApply || member.AppliedRevision != snapshot.CommittedRevision ||
-			member.AppliedPlanDigest != snapshot.CommittedPlanDigest {
-			converged = false
-			break
-		}
-	}
+	progress := admin.GroupProgress(snapshot)
+	converged := snapshot.CommittedRevision != "" && progress.Applied == progress.Registered
 	var lastCommittedAt time.Time
 	for _, record := range snapshot.CommitRecords {
 		if record.DesiredRevision != snapshot.CommittedRevision ||
@@ -949,11 +937,10 @@ func (c *controlPlaneRuntime) status(ctx context.Context) (map[string]any, error
 		"converged":             converged,
 		"unconvergedSeconds":    unconvergedSeconds,
 		"releaseGroups":         groups,
-		"dataPlanes":            members,
+		"memberSummary":         progress,
 		"endpointWatermarks":    []any{},
 		"observationWatermarks": []any{},
 		"revocationWatermark":   snapshot.RevocationWatermark,
-		"drainProgress":         snapshot.PlanReferences,
 	}, nil
 }
 

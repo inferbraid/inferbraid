@@ -1,0 +1,188 @@
+// Minimal third-party InferBraid gRPC plugin.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pluginv1 "MODULEPATH/api/plugin/v1"
+)
+
+const contract = "inferbraid.plugin.v1"
+
+type plugin struct {
+	pluginv1.UnimplementedPluginInfoServer
+	pluginv1.UnimplementedL2Server
+}
+
+func (plugin) Describe(context.Context, *pluginv1.DescribeRequest) (*pluginv1.DescribeResponse, error) {
+	return &pluginv1.DescribeResponse{
+		Name: "NAMEHERE", Version: "v1", ImplementationId: "example/NAMEHERE/1",
+		Category: "l2", Runtime: "grpc", Stages: []string{"Score"},
+		ContractVersion: contract, CarrierVersion: contract,
+	}, nil
+}
+
+// The host removes weight and optional before validation and scoring.
+// Read exactly one case-sensitive field. Reject duplicate keys and trailing JSON.
+func preferredID(raw []byte) (string, bool) {
+	if !json.Valid(raw) {
+		return "", false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	opening, err := dec.Token()
+	if err != nil || opening != json.Delim('{') {
+		return "", false
+	}
+	key, err := dec.Token()
+	if err != nil || key != "preferredId" {
+		return "", false
+	}
+	var id string
+	if dec.Decode(&id) != nil || dec.More() || strings.TrimSpace(id) == "" {
+		return "", false
+	}
+	return id, true
+}
+
+const configError = `expected {"preferredId":"endpoint-id"} with a non-blank ID and no other fields`
+
+func (plugin) ValidateConfig(_ context.Context, req *pluginv1.ValidateConfigRequest) (*pluginv1.ValidateConfigResponse, error) {
+	if _, ok := preferredID(req.GetConfig()); !ok {
+		return &pluginv1.ValidateConfigResponse{Reason: configError}, nil
+	}
+	return &pluginv1.ValidateConfigResponse{Ok: true}, nil
+}
+
+func (plugin) Score(ctx context.Context, req *pluginv1.L2DecisionRequest) (*pluginv1.ScoreResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	id, ok := preferredID(req.GetConfig())
+	if !ok {
+		return nil, status.Error(codes.InvalidArgument, configError)
+	}
+	if len(req.GetCandidates()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "expected at least one candidate")
+	}
+	// A preference cannot introduce a candidate. A missing target gives no bonus.
+	out := &pluginv1.ScoreResponse{Scores: make([]*pluginv1.CandidateScore, 0, len(req.Candidates))}
+	for _, candidate := range req.Candidates {
+		if candidate.GetId() == "" {
+			return nil, status.Error(codes.InvalidArgument, "expected a candidate ID")
+		}
+		score := &pluginv1.CandidateScore{CandidateId: candidate.Id}
+		if candidate.Id == id {
+			score.Score = 1
+		}
+		out.Scores = append(out.Scores, score)
+	}
+	return out, nil
+}
+
+func listen(path string) (*net.UnixListener, func(), error) {
+	if path == "" || path[0] == '@' || path != filepath.Clean(path) {
+		return nil, nil, fmt.Errorf("expected a clean filesystem socket path")
+	}
+	dir := filepath.Dir(path)
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("inspect socket directory: %w", err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return nil, nil, fmt.Errorf("socket directory must be private (0700) and owned by this user")
+	}
+	// Some systems follow dangling links during bind.
+	if _, err := os.Lstat(path); err == nil {
+		return nil, nil, fmt.Errorf("socket path already exists: %s", path)
+	} else if !os.IsNotExist(err) {
+		return nil, nil, fmt.Errorf("inspect socket path: %w", err)
+	}
+	// Bind exclusively. Never unlink a previous listener or a replacement.
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, nil, fmt.Errorf("bind socket: %w", err)
+	}
+	ln.SetUnlinkOnClose(false)
+	owned, err := os.Lstat(path)
+	if err != nil || owned.Mode()&os.ModeSocket == 0 {
+		ln.Close()
+		return nil, nil, fmt.Errorf("cannot identify bound socket %q", path)
+	}
+	return ln, func() {
+		ln.Close()
+		if current, err := os.Lstat(path); err == nil && os.SameFile(owned, current) {
+			_ = os.Remove(path)
+		}
+	}, nil
+}
+
+func serve(ctx context.Context, srv *grpc.Server, ln net.Listener) error {
+	result := make(chan error, 1)
+	go func() { result <- srv.Serve(ln) }()
+	select {
+	case err := <-result:
+		srv.Stop()
+		return err
+	case <-ctx.Done():
+		done := make(chan struct{})
+		go func() { srv.GracefulStop(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			srv.Stop()
+		}
+		return <-result
+	}
+}
+
+func run() error {
+	path := flag.String("socket", "", "Unix socket in an owned 0700 directory (default: new private directory)")
+	flag.Parse()
+	if *path == "" {
+		dir, err := os.MkdirTemp("", "ib-")
+		if err != nil {
+			return fmt.Errorf("create socket directory: %w", err)
+		}
+		defer os.Remove(dir)
+		*path = filepath.Join(dir, "s")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	ln, cleanup, err := listen(*path)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	srv := newServer(nil)
+	fmt.Println(*path)
+	return serve(ctx, srv, ln)
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func newServer(intercept grpc.UnaryServerInterceptor) *grpc.Server {
+	srv := grpc.NewServer(grpc.MaxRecvMsgSize(1<<20), grpc.UnaryInterceptor(intercept))
+	pluginv1.RegisterPluginInfoServer(srv, plugin{})
+	pluginv1.RegisterL2Server(srv, plugin{})
+	return srv
+}

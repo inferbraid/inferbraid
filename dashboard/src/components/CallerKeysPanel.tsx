@@ -4,10 +4,15 @@ import {
 } from 'lucide-react'
 import type { CallerKey, CallerKeyWrite, CallerKeyWriteResponse, TelemetryCallerKeyStat } from '../api/types'
 import { AdminAPIError, type AdminClient } from '../api/client'
-import { denied, queryFailure, telemetryIssue } from '../lib/availability'
+import { queryFailure } from '../lib/availability'
+import { current, denied, expired, telemetryState } from '../lib/capabilities'
 import { DeleteConfirm } from './DeleteConfirm'
 
 export interface CallerKeysPanelProps {
+  initialNamespace?: string
+  initialGroup?: string
+  canWrite?: boolean
+  canDelete?: boolean
   callerKeys: CallerKey[]
   namespaces: string[]
   entriesByNamespace: Record<string, string[]>
@@ -26,10 +31,15 @@ export interface CallerKeysPanelProps {
 }
 
 type StatsBySubject = Record<string, TelemetryCallerKeyStat>
-type SubjectWindows = { day?: StatsBySubject; week?: StatsBySubject; issue?: string }
+type WindowResult = { items?: StatsBySubject; issue?: string }
+type SubjectWindows = { day?: WindowResult; week?: WindowResult; issue?: string; note?: string }
 
 export function CallerKeysPanel({
   callerKeys,
+  initialNamespace = '',
+  initialGroup = '',
+  canWrite = true,
+  canDelete = true,
   namespaces,
   entriesByNamespace,
   knownModels,
@@ -41,45 +51,10 @@ export function CallerKeysPanel({
 }: CallerKeysPanelProps) {
   const [query, setQuery] = useState('')
   const [statsTick, setStatsTick] = useState(0)
-  const [result, setResult] = useState<{
-    client: AdminClient
-    callerKeys: CallerKey[]
-    tick: number
-    data: Map<string, SubjectWindows>
-  }>()
-  const stats = result && result.client === client && result.callerKeys === callerKeys && result.tick === statsTick
-    ? result.data : undefined
-
-  useEffect(() => {
-    if (!client || !callerKeys.length) return
-    let cancelled = false
-    void (async () => {
-      const data = new Map<string, SubjectWindows>()
-      let issue
-      try {
-        issue = telemetryIssue(await client.getTelemetryStatus())
-      } catch (error) {
-        issue = queryFailure(error)
-      }
-      for (const namespace of new Set(callerKeys.map((key) => key.meta.namespace))) {
-        if (cancelled) return
-        if (issue) {
-          data.set(namespace, { issue })
-          continue
-        }
-        const [day, week] = await Promise.allSettled(['24h', '7d'].map((window) =>
-          client.getTelemetryCallerKeyStats({ namespace, window })))
-        if (day.status === 'fulfilled' && week.status === 'fulfilled') {
-          data.set(namespace, { day: bySubject(day.value.items), week: bySubject(week.value.items) })
-        } else {
-          const errors = [day, week].flatMap((item) => item.status === 'rejected' ? [queryFailure(item.reason)] : [])
-          data.set(namespace, { issue: errors.includes(denied) ? denied : errors[0] })
-        }
-      }
-      if (!cancelled) setResult({ client, callerKeys, tick: statsTick, data })
-    })()
-    return () => { cancelled = true }
-  }, [client, callerKeys, statsTick])
+  const [group, setGroup] = useState(initialGroup)
+  const [groupDraft, setGroupDraft] = useState(initialGroup)
+  const [namespace, setNamespace] = useState(initialNamespace)
+  const stats = useSubjectStats(client, callerKeys, namespace, group, statsTick)
   const [editing, setEditing] = useState<CallerKey | 'new' | null>(null)
   const [togglingKey, setTogglingKey] = useState<string | null>(null)
   const [toggleError, setToggleError] = useState<string | null>(null)
@@ -89,6 +64,7 @@ export function CallerKeysPanel({
 
   const search = query.trim().toLowerCase()
   const visible = callerKeys.filter((item) => {
+    if (namespace && item.meta.namespace !== namespace) return false
     if (!search) return true
     const haystack = [
       item.meta.namespace,
@@ -101,6 +77,7 @@ export function CallerKeysPanel({
   })
 
   async function toggleEnabled(item: CallerKey) {
+    if (!canWrite) return
     const id = `${item.meta.namespace}/${item.meta.name}`
     setTogglingKey(id)
     setToggleError(null)
@@ -127,7 +104,7 @@ export function CallerKeysPanel({
   }
 
   async function confirmDelete() {
-    if (!deleteTarget || deleting) return
+    if (!canDelete || !deleteTarget || deleting) return
     setDeleting(true)
     setDeleteError(null)
     try {
@@ -164,6 +141,7 @@ export function CallerKeysPanel({
               <button
                 type="button"
                 className="btn btn-primary"
+                disabled={!canWrite}
                 data-testid="new-caller-key"
                 onClick={() => setEditing('new')}
               >
@@ -171,6 +149,19 @@ export function CallerKeysPanel({
               </button>
             </div>
           </div>
+          {client && <div className="flex flex-wrap items-end gap-3 mb-3">
+            <label>Namespace<select value={namespace} className="input" data-testid="stats-namespace"
+              onChange={(event) => { setNamespace(event.target.value); setStatsTick((tick) => tick + 1) }}>
+              <option value="">All visible namespaces</option>
+              {namespaces.map((ns) => <option key={ns}>{ns}</option>)}
+            </select></label>
+            <label>Usage release group<input className="input" data-testid="stats-group" value={groupDraft}
+              placeholder="All groups" onChange={(event) => setGroupDraft(event.target.value)} /></label>
+            <button className="btn" data-testid="stats-apply" onClick={() => {
+              setGroup(groupDraft.trim())
+              setStatsTick((tick) => tick + 1)
+            }}>Apply usage filters</button>
+          </div>}
           <div className="relative">
             <Search size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-500" aria-hidden="true" />
             <input
@@ -187,7 +178,7 @@ export function CallerKeysPanel({
           </p>
           {client ? (
             <p className="muted mt-1 text-xs" data-testid="caller-key-stats-note">
-              Usage columns are read-only telemetry rollups keyed by subject (24h / 7d); they never read or change the authoritative caller-keys configuration. Shared subjects aggregate multiple keys. Window coverage is unknown.
+              Usage columns are read-only telemetry rollups keyed by subject (24h / 7d); they never read or change the authoritative caller-keys configuration. Shared subjects aggregate multiple keys. Applied group: {group || 'all visible groups'}.
             </p>
           ) : null}
         </div>
@@ -213,12 +204,12 @@ export function CallerKeysPanel({
                     key={id}
                     className="cursor-pointer hover:bg-slate-50"
                     data-testid={`caller-key-row-${item.meta.name}`}
-                    onClick={() => setEditing(item)}
+                    onClick={canWrite ? () => setEditing(item) : undefined}
                   >
                     <td>
                       <button
                         type="button"
-                        className="resource-link"
+                        className="resource-link" disabled={!canWrite}
                         onClick={(ev) => { ev.stopPropagation(); setEditing(item) }}
                       >
                         {item.meta.name}
@@ -271,7 +262,7 @@ export function CallerKeysPanel({
                           className="icon-btn hover:bg-amber-50 hover:text-amber-800"
                           aria-label={item.spec.enabled ? `Disable ${id}` : `Enable ${id}`}
                           title={item.spec.enabled ? 'Disable key immediately' : 'Enable key immediately'}
-                          disabled={toggling}
+                          disabled={toggling || !canWrite}
                           data-testid={`toggle-caller-key-${item.meta.name}`}
                           onClick={(ev) => { ev.stopPropagation(); void toggleEnabled(item) }}
                         >
@@ -282,7 +273,7 @@ export function CallerKeysPanel({
                           className="icon-btn hover:bg-indigo-50 hover:text-accent"
                           aria-label={`Edit ${id}`}
                           title={`Edit ${id}`}
-                          data-testid={`edit-caller-key-${item.meta.name}`}
+                          disabled={!canWrite} data-testid={`edit-caller-key-${item.meta.name}`}
                           onClick={(ev) => { ev.stopPropagation(); setEditing(item) }}
                         >
                           <Pencil size={15} aria-hidden="true" />
@@ -292,7 +283,7 @@ export function CallerKeysPanel({
                           className="icon-btn"
                           aria-label={`Delete ${id}`}
                           title={`Delete ${id}`}
-                          data-testid={`delete-caller-key-${item.meta.name}`}
+                          disabled={!canDelete} data-testid={`delete-caller-key-${item.meta.name}`}
                           onClick={(ev) => { ev.stopPropagation(); setDeleteError(null); setDeleteTarget(item) }}
                         >
                           <Trash2 size={15} aria-hidden="true" />
@@ -316,7 +307,7 @@ export function CallerKeysPanel({
             {query ? (
               <button type="button" className="btn mt-2" onClick={() => setQuery('')}>Clear search</button>
             ) : (
-              <button type="button" className="btn btn-primary mt-2" onClick={() => setEditing('new')}>
+              <button type="button" className="btn btn-primary mt-2" disabled={!canWrite} onClick={() => setEditing('new')}>
                 <Plus size={16} aria-hidden="true" /> New API key
               </button>
             )}
@@ -684,9 +675,8 @@ function StatsCells({ stats, subject }: {
 }) {
   if (!stats) return <>Checking access…</>
   if (stats.issue) return <>{stats.issue}</>
-  const day = stats.day?.[subject]
-  const week = stats.week?.[subject]
-  if (!day && !week) return <>No subject records returned.</>
+  const day = stats.day?.items?.[subject]
+  const week = stats.week?.items?.[subject]
   const num = (value?: number) => typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString() : '-'
   const lastSeen = [week?.lastSeenAt, day?.lastSeenAt].find((value) => Boolean(value))
   let formatted = '-'
@@ -696,8 +686,12 @@ function StatsCells({ stats, subject }: {
   }
   return (
     <div className="stack gap-0.5 tabular-nums">
-      <p>24h: <strong>{num(day?.requests)}</strong> req · <strong>{num(day?.totalTokens)}</strong> tokens</p>
-      <p>7d: <strong>{num(week?.requests)}</strong> req · <strong>{num(week?.totalTokens)}</strong> tokens</p>
+      {(['day', 'week'] as const).map((key) => {
+        const item = stats[key]?.items?.[subject]
+        return <p key={key}>{key === 'day' ? '24h' : '7d'}: {!stats[key] ? 'Loading…' :
+          stats[key].issue ?? (item ? <><strong>{num(item.requests)}</strong> req · <strong>{num(item.totalTokens)}</strong> tokens</> : 'No subject records returned.')}</p>
+      })}
+      {stats.note && <p className="muted">{stats.note}</p>}
       <p className="muted">Last active: {formatted}</p>
     </div>
   )
@@ -711,4 +705,87 @@ function isExpired(expiresAt?: string): boolean {
   if (!expiresAt) return false
   const ms = Date.parse(expiresAt)
   return Number.isFinite(ms) && ms <= Date.now()
+}
+
+
+function useSubjectStats(client: AdminClient | undefined, callerKeys: CallerKey[] | undefined,
+  namespace: string, group: string, statsTick: number) {
+  const [result, setResult] = useState<{
+    client: AdminClient
+    callerKeys?: CallerKey[]
+    tick: number
+    data: Map<string, SubjectWindows>
+  }>()
+  const stats = result && result.client === client && result.callerKeys === callerKeys && result.tick === statsTick
+    ? result.data : undefined
+
+  useEffect(() => {
+    if (!client || callerKeys?.length === 0) return
+    let cancelled = false
+    const data = new Map<string, SubjectWindows>()
+    function update(ns: string, value: SubjectWindows) {
+      if (cancelled || !client || data.get(ns)?.issue === denied) return
+      data.set(ns, value)
+      setResult({ client, callerKeys, tick: statsTick, data: new Map(data) })
+    }
+    void (async () => {
+      const scopes = new Set(callerKeys ? callerKeys.map((key) => key.meta.namespace).filter((ns) => !namespace || namespace === ns) : [namespace])
+      try {
+        const access = await client.getCapabilities()
+        for (const ns of scopes) {
+          if (cancelled) return
+          const scope = { namespace: ns, ...(group ? { releaseGroup: group } : {}) }
+          const { issue, note } = telemetryState(access, 'telemetry.callerKeyStats', scope, ['window'])
+          if (issue) {
+            update(ns, { issue })
+            continue
+          }
+          await Promise.all((['day', 'week'] as const).map(async (key) => {
+            const window = key === 'day' ? '24h' : '7d'
+            try {
+              const response = await client.getTelemetryCallerKeyStats({ ...scope, window })
+              if (!current(access)) { update(ns, { issue: expired }); return }
+              update(ns, { ...data.get(ns), note, [key]: { items: bySubject(response.items) } })
+            } catch (error) {
+              const message = queryFailure(error)
+              update(ns, message === denied ? { issue: denied } : { ...data.get(ns), [key]: { issue: message } })
+            }
+          }))
+        }
+      } catch (error) {
+        for (const ns of scopes) update(ns, { issue: queryFailure(error) })
+      }
+    })()
+    return () => { cancelled = true }
+  }, [client, callerKeys, statsTick, namespace, group])
+  return stats
+}
+
+// A stats-only grant must work without listing credentials or fetching a snapshot.
+export function SubjectUsage({ client, namespace, releaseGroup }: {
+  client: AdminClient; namespace: string; releaseGroup: string
+}) {
+  const [scope, setScope] = useState({ namespace, releaseGroup, tick: 0 })
+  const stats = useSubjectStats(client, undefined, scope.namespace, scope.releaseGroup, scope.tick)?.get(scope.namespace)
+  const subjects = new Set([...Object.keys(stats?.day?.items ?? {}), ...Object.keys(stats?.week?.items ?? {})])
+  return (
+    <section className="panel panel-body stack gap-4">
+      <h2>Caller subject usage</h2>
+      <p className="muted">Shared subjects are aggregated across keys. These are not individual key counts.</p>
+      <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+        event.preventDefault()
+        const fields = new FormData(event.currentTarget)
+        setScope({ namespace: String(fields.get('namespace')).trim(),
+          releaseGroup: String(fields.get('group')).trim(), tick: scope.tick + 1 })
+      }}>
+        <label>Namespace<input name="namespace" className="input" defaultValue={namespace} /></label>
+        <label>Release group<input name="group" className="input" defaultValue={releaseGroup} /></label>
+        <button className="btn">Apply usage filters</button>
+      </form>
+      <p className="muted">{scope.namespace || 'All namespaces'} · {scope.releaseGroup || 'All groups'}</p>
+      {subjects.size ? Array.from(subjects, (subject) => (
+        <div key={subject}><strong>{subject}</strong><StatsCells stats={stats} subject={subject} /></div>
+      )) : <StatsCells stats={stats} subject="" />}
+    </section>
+  )
 }
