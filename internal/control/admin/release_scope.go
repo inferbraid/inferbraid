@@ -13,6 +13,7 @@ import (
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/control/release"
+	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
@@ -252,6 +253,13 @@ func GuardCandidate(ctx context.Context, tx store.Txn, req adminv1.ReleaseReques
 }
 
 func writeReleaseError(w http.ResponseWriter, err error) {
+	if errors.Is(err, revocations.ErrPlanVersionRevoked) {
+		writeAPIError(w, &adminv1.APIError{
+			Code: adminv1.ErrorDependencyUnsatisfied, Status: http.StatusUnprocessableEntity, Message: "release dependency revoked",
+			Issues: []adminv1.Issue{{Code: "dependency_revoked", Message: "release dependency revoked"}},
+		})
+		return
+	}
 	api, ok := errors.AsType[*adminv1.APIError](err)
 	if !ok {
 		api = unavailableError("release unavailable")

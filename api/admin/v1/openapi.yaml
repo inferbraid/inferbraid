@@ -1051,7 +1051,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       summary: Create an idempotent release
-      description: Requires read access to all involved resources and whole-group replacement authority. Historical targets also require release.rollback and an exact committed selection set.
+      description: Requires read access to all involved resources and whole-group replacement authority. Historical targets also require release.rollback and an exact committed selection set. Revoked dependencies return HTTP 422 with issue code dependency_revoked and omit version identifiers.
       security: *adminWriteSecurity
       x-inferbraid-permission: releases.create
       requestBody:

@@ -233,7 +233,7 @@ func postAndCheckRevocationHTTP(t *testing.T, client *http.Client, target string
 	defer res.Body.Close()
 	if status == http.StatusUnprocessableEntity {
 		body, err := io.ReadAll(res.Body)
-		if err != nil || res.StatusCode != status || strings.Contains(string(body), contains) || !strings.Contains(string(body), "dependency_unsatisfied") {
+		if err != nil || res.StatusCode != status || strings.Contains(string(body), contains) || !strings.Contains(string(body), "dependency_unsatisfied") || !strings.Contains(string(body), "dependency_revoked") {
 			t.Fatalf("unsafe rejection %d: %s", res.StatusCode, body)
 		}
 		return

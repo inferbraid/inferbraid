@@ -57,7 +57,7 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, err := revocations.NewAuthority(s.Store).CheckPlan(r.Context(), request.ReleaseGroup, plan); err != nil {
-			writeReleaseError(w, releaseDependencyError(err))
+			writeReleaseError(w, err)
 			return
 		}
 	}
@@ -152,7 +152,7 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	submitted, err := s.ReleaseSubmitter.Submit(r.Context(), request, plan)
 	if err != nil {
-		writeReleaseError(w, releaseDependencyError(err))
+		writeReleaseError(w, err)
 		return
 	}
 	if s.Store != nil {
@@ -182,15 +182,6 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusAccepted, releaseView(submitted, grant))
-}
-
-func releaseDependencyError(err error) error {
-	if !errors.Is(err, revocations.ErrPlanVersionRevoked) {
-		return err
-	}
-	return &adminv1.APIError{
-		Code: adminv1.ErrorDependencyUnsatisfied, Message: "dependency unavailable", Status: http.StatusUnprocessableEntity,
-	}
 }
 
 func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {

@@ -215,7 +215,8 @@ func runCandidateRoutes(
 	// A missing ModelRoute also returns 422. Verify which dependency failed.
 	var rejection adminv1.APIError
 	if rollback.StatusCode != http.StatusUnprocessableEntity || json.Unmarshal(rollbackBody, &rejection) != nil ||
-		rejection.Code != "dependency_unsatisfied" || !strings.Contains(rejection.Message, versionID) {
+		rejection.Code != "dependency_unsatisfied" || len(rejection.Issues) != 1 ||
+		rejection.Issues[0].Code != "dependency_revoked" || strings.Contains(string(rollbackBody), versionID) {
 		t.Fatalf("revoked rollback status=%d body=%s", rollback.StatusCode, rollbackBody)
 	}
 	waitAdmitted(t, client, process.admin, switched.CandidateRevision)
