@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 interface NameSelectProps {
   label: string
   name?: string
@@ -17,10 +18,11 @@ interface NameSelectProps {
 export function NameSelect({
   label, name, values, value, defaultValue, required, allowEmpty, emptyLabel, placeholder, disabled, hint, testId, onChange,
 }: NameSelectProps) {
+  const { copy } = useFormCopy()
   const blocked = Boolean(required && values.length === 0)
   const blank = blocked
-    ? (emptyLabel ?? 'Nothing to select yet')
-    : (allowEmpty ? (emptyLabel ?? 'None') : (placeholder ?? 'Select…'))
+    ? (emptyLabel ?? copy("Nothing to select yet"))
+    : (allowEmpty ? (emptyLabel ?? copy("None")) : (placeholder ?? copy("Select…")))
   return (
     <label>
       {label}

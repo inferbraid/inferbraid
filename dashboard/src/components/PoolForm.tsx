@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 import { useState, type FormEvent } from 'react'
 import type {
   BackendPool, BackendPoolSpec, BuiltinPluginInfo, Endpoint, ProbeUpstreamResponse, StagePipeline,
@@ -25,6 +26,7 @@ export interface PoolFormProps {
 const CONTROL_PLANE_UNREACHABLE = 'control_plane_network_unreachable'
 
 export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onProbeUpstream, disabled }: PoolFormProps) {
+  const { copy } = useFormCopy()
   const [draft, setDraft] = useState<BackendPoolSpec>({ ...pool.spec })
   const [revision, setRevision] = useState(pool.meta.revision)
   const [conflict, setConflict] = useState<ConflictState<BackendPoolSpec> | null>(null)
@@ -74,11 +76,11 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
       .filter((endpoint) => endpoint.address)
       .slice(0, selfHosted ? undefined : 1)
     if (staticEndpoints.length === 0) {
-      setFormError('At least one endpoint URL is required')
+      setFormError(copy("At least one endpoint URL is required"))
       return
     }
     if (selfHosted && !draft.upstreamModel?.trim()) {
-      setFormError('upstreamModel is required for self-hosted pools')
+      setFormError(copy("upstreamModel is required for self-hosted pools"))
       return
     }
     const next: BackendPoolSpec = {
@@ -105,7 +107,7 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
         setConflict(kept)
         setFormError(kept.message)
       } else {
-        setFormError(err instanceof Error ? err.message : 'save failed')
+        setFormError(err instanceof Error ? err.message : copy("save failed"))
       }
     } finally {
       setBusy(false)
@@ -120,17 +122,16 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
           <SourceBadge source={pool.meta.source} />
         </div>
         <p className="muted mt-1 text-xs">
-          Backend pool · {pool.meta.namespace} · <code data-testid="pool-revision">{revision}</code>
+          {copy("Backend pool ·")} {pool.meta.namespace} · <code data-testid="pool-revision">{revision}</code>
         </p>
       </div>
       {readOnlySource ? (
         <p className="warn" role="status" data-testid="crd-readonly-warning">
-          This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.
-          Admin edits may be overwritten on reconcile.
+          {copy("This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits. Admin edits may be overwritten on reconcile.")}
         </p>
       ) : null}
       <label>
-        Pool type
+        {copy("Pool type")}
         <select
           value={draft.kind}
           disabled={locked || customL2 || Boolean(draft.metricsCollectors?.length)}
@@ -151,7 +152,7 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
         >
           {withCurrent(['self_hosted', 'external'], [draft.kind]).map((kind) => (
             <option value={kind} key={kind}>
-              {kind === 'self_hosted' ? 'Self-hosted' : kind === 'external' ? 'External API' : kind}
+              {kind === 'self_hosted' ? copy("Self-hosted") : kind === 'external' ? copy("External API") : kind}
             </option>
           ))}
         </select>
@@ -159,13 +160,11 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
 
       {selfHosted ? (
         <p className="muted text-xs rounded-lg border border-slate-200 bg-slate-50 p-3" data-testid="self-hosted-hint">
-          Self-hosted: one <code>upstreamModel</code> sent upstream, multiple replica endpoints, Metrics collectors and publishable L2 stages.
-          Sync Models is not available: replica addresses are not public model names.
+          {copy("Self-hosted: one")} <code>upstreamModel</code> {copy("sent upstream, multiple replica endpoints, Metrics collectors and publishable L2 stages. Sync Models is not available: replica addresses are not public model names.")}
         </p>
       ) : (
-        <p className="muted text-xs rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900" data-testid="external-hint">
-          External API: one HTTPS base URL plus an upstream credential reference. L2 is skipped entirely.
-          After a successful control-plane probe, use the pool row <strong>Sync</strong> action to create route drafts.
+        <p className="warn text-xs" data-testid="external-hint">
+          {copy("External API: one HTTPS base URL plus an upstream credential reference. L2 is skipped entirely. After a successful control-plane probe, use the pool row")} <strong>{copy("Sync")}</strong> {copy("action to create route drafts.")}
         </p>
       )}
 
@@ -178,24 +177,24 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
             onChange={(l2Pipeline) => patch({ l2Pipeline })}
           />
           <PluginMountSelector
-            label="Metrics collectors (catalog-driven)"
+            label={copy("Metrics collectors (catalog-driven)")}
             catalog={builtinPlugins}
             category="metrics"
             stages={[METRICS_STAGE]}
             mounts={draft.metricsCollectors ?? []}
             onChange={(mounts) => patch({ metricsCollectors: mounts })}
             disabled={locked}
-            description="Publishable metrics_collector / CollectSignals plugins write KV and load signals into the data-plane runtime view."
+            description={copy("Publishable metrics_collector / CollectSignals plugins write KV and load signals into the data-plane runtime view.")}
             testId="pool-metrics-collectors"
           />
         </>
       ) : null}
 
       <p className="muted text-xs">
-        Protocol <code>{draft.protocol?.active || 'openai-chat@builtin'}</code> (fixed in this console; change via Admin API if needed).
+        {copy("Protocol")} <code>{draft.protocol?.active || 'openai-chat@builtin'}</code> {copy("(fixed in this console; change via Admin API if needed).")}
       </p>
       <label>
-        Upstream model
+        {copy("Upstream model")}
         <input
           value={draft.upstreamModel ?? ''}
           disabled={locked}
@@ -205,35 +204,35 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
       </label>
       <p className="hint" data-testid="pool-upstream-model-hint">
         {selfHosted
-          ? 'Required for self-hosted pools: this is the model name sent to every replica; public names live in ModelRoute.'
-          : 'Optional rewrite for external upstreams. Public model names are declared in ModelRoute.'}
+          ? copy("Required for self-hosted pools: this is the model name sent to every replica; public names live in ModelRoute.")
+          : copy("Optional rewrite for external upstreams. Public model names are declared in ModelRoute.")}
       </p>
       <NameSelect
-        label="Credential name"
+        label={copy("Credential name")}
         values={credentialOptions}
         value={draft.credentialRef ?? ''}
         allowEmpty
-        emptyLabel="No upstream authentication"
+        emptyLabel={copy("No upstream authentication")}
         disabled={locked}
         testId="field-pool-credential"
-        hint={credentials.length === 0 ? 'No credentials in this namespace. Create one before selecting it.' : 'Same namespace only.'}
+        hint={credentials.length === 0 ? copy("No credentials in this namespace. Create one before selecting it.") : copy("Same namespace only.")}
         onChange={(credentialRef) => patch({
           credentialRef: credentialRef || undefined,
           upstreamAuth: credentialRef ? 'credential' : 'none',
         })}
       />
       <div className="stack">
-        <p className="font-medium">{selfHosted ? 'Replica endpoints' : 'Upstream base URL'}</p>
+        <p className="font-medium">{selfHosted ? copy("Replica endpoints") : copy("Upstream base URL")}</p>
         <p className="muted text-xs">
           {selfHosted
-            ? 'Every selectable endpoint is a candidate for in-pool L2 scheduling; IDs are stable identities.'
-            : 'External pools use exactly one HTTPS upstream base.'}
+            ? copy("Every selectable endpoint is a candidate for in-pool L2 scheduling; IDs are stable identities.")
+            : copy("External pools use exactly one HTTPS upstream base.")}
         </p>
         {(endpoints.length ? (selfHosted ? endpoints : endpoints.slice(0, 1)) : [{ id: 'primary', generation: '1', address: '', selectable: true }]).map((endpoint, index) => (
           <div className="stack gap-2 rounded-lg border border-slate-200 p-3" key={`${endpoint.id}-${index}`} data-testid={`pool-endpoint-row-${index}`}>
             <div className="flex items-end gap-2">
               <label className="min-w-0 flex-1">
-                {index === 0 ? 'Endpoint URL' : `Endpoint ${index + 1}`}
+                {index === 0 ? copy("Endpoint URL") : copy("Endpoint {0}", index + 1)}
                 <input
                   value={endpoint.address}
                   disabled={locked}
@@ -244,14 +243,14 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
               </label>
               {selfHosted && endpoints.length > 1 ? (
                 <button type="button" className="btn" disabled={locked} onClick={() => removeEndpoint(index)} data-testid={`remove-pool-endpoint-${index}`}>
-                  Remove
+                  {copy("Remove")}
                 </button>
               ) : null}
             </div>
             {selfHosted ? (
               <div className="grid gap-2 sm:grid-cols-2">
                 <label>
-                  Endpoint ID
+                  {copy("Endpoint ID")}
                   <input
                     value={endpoint.id}
                     disabled={locked}
@@ -267,7 +266,7 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
                     data-testid={`field-pool-endpoint-selectable-${index}`}
                     onChange={(ev) => updateEndpoint(index, { selectable: ev.target.checked })}
                   />
-                  <span>Selectable for in-pool routing</span>
+                  <span>{copy("Selectable for in-pool routing")}</span>
                 </label>
               </div>
             ) : null}
@@ -275,13 +274,13 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
         ))}
         {selfHosted ? (
           <button type="button" className="btn" disabled={locked} onClick={addEndpoint} data-testid="add-pool-endpoint">
-            Add endpoint
+            {copy("Add endpoint")}
           </button>
         ) : null}
         {onProbeUpstream ? (
           <div className="stack gap-2 border-t border-slate-200 pt-3">
-            <p className="font-medium text-sm">Probe upstream</p>
-            <p className="muted text-xs">Runs from the control-plane network using the saved pool declaration when possible.</p>
+            <p className="font-medium text-sm">{copy("Probe upstream")}</p>
+            <p className="muted text-xs">{copy("Runs from the control-plane network using the saved pool declaration when possible.")}</p>
             <button
               type="button"
               className="btn btn-secondary w-fit"
@@ -293,11 +292,11 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
                 setProbeError(null)
                 void onProbeUpstream(pool.meta.name)
                   .then((response) => setProbeResult(response))
-                  .catch((err) => setProbeError(err instanceof Error ? err.message : 'Probe failed'))
+                  .catch((err) => setProbeError(err instanceof Error ? err.message : copy("Probe failed")))
                   .finally(() => setProbing(false))
               }}
             >
-              {probing ? 'Probing…' : 'Probe from control plane'}
+              {probing ? copy("Probing…") : copy("Probe from control plane")}
             </button>
             {probeResult ? (
               <div className="stack gap-1 text-sm" data-testid="pool-probe-result" role="status">
@@ -305,17 +304,17 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
                   <span className="badge badge-neutral" data-testid="pool-probe-origin">
                     probeOrigin: {probeResult.probeOrigin || 'control-plane'}
                   </span>{' '}
-                  {probeResult.ok ? 'OK' : 'Failed'} · {probeResult.statusCode ?? '—'} ·{' '}
-                  {probeResult.latencyMs ?? '—'} ms · {probeResult.modelCount ?? probeResult.models?.length ?? 0} models
+                  {probeResult.ok ? 'OK' : copy("Failed")} · {probeResult.statusCode ?? '—'} ·{' '}
+                  {probeResult.latencyMs ?? '—'} {copy("ms ·")} {probeResult.modelCount ?? probeResult.models?.length ?? 0} {copy("models")}
                 </p>
                 {!probeResult.ok ? (
                   <p className={probeResult.errorCode === CONTROL_PLANE_UNREACHABLE ? 'warn' : 'error'} data-testid="pool-probe-failure">
                     {probeResult.errorCode === CONTROL_PLANE_UNREACHABLE
-                      ? 'Control-plane network unreachable: the control plane cannot reach this address. This is not an upstream channel failure; forwarding happens on the data plane.'
-                      : `Failed: ${probeResult.errorCode ?? 'unknown'}`}
+                      ? copy("Control-plane network unreachable: the control plane cannot reach this address. This is not an upstream channel failure; forwarding happens on the data plane.")
+                      : copy("Failed: {0}", probeResult.errorCode ?? copy("unknown"))}
                   </p>
                 ) : (
-                  <p className="hint">A successful probe does not prove that the data plane can forward after publishing.</p>
+                  <p className="hint">{copy("A successful probe does not prove that the data plane can forward after publishing.")}</p>
                 )}
               </div>
             ) : null}
@@ -325,15 +324,14 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
       </div>
       {conflict ? (
         <p className="warn" role="alert" data-testid="conflict-banner">
-          Version conflict ({conflict.code}). Your input was kept; refresh intentionally if you want the
-          server copy. Server revision hint: {conflict.serverRevision ?? 'unknown'}.
+          {copy("Version conflict (")}{conflict.code}{copy("). Your input was kept; refresh intentionally if you want the server copy. Server revision hint:")} {conflict.serverRevision ?? copy("unknown")}.
         </p>
       ) : null}
       {formError && !conflict ? <p className="error" role="alert">{formError}</p> : null}
-      {saved ? <p className="ok" role="status">Draft saved. Publish a release to apply the change.</p> : null}
+      {saved ? <p className="ok" role="status">{copy("Draft saved. Publish a release to apply the change.")}</p> : null}
       <div className="border-t border-slate-200 pt-3">
         <button type="submit" className="btn btn-primary" disabled={locked}>
-          {busy ? 'Saving…' : 'Save draft'}
+          {busy ? copy("Saving…") : copy("Save draft")}
         </button>
       </div>
     </form>

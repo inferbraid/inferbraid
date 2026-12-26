@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 import { useEffect, useRef, type FormEventHandler, type ReactNode } from 'react'
 import { ArrowLeft, X } from 'lucide-react'
 
@@ -45,7 +46,7 @@ export function EditorDialog({
   onSubmit,
   primaryLabel,
   primaryDisabled,
-  secondaryLabel = 'Cancel',
+  secondaryLabel: secondary,
   onSecondary,
   danger,
   testId,
@@ -53,11 +54,14 @@ export function EditorDialog({
   titleId = 'editor-dialog-title',
   step,
   onBack,
-  backLabel = 'Back',
+  backLabel: back,
   footerNote,
   footerExtra,
   children,
 }: EditorDialogProps) {
+  const { copy } = useFormCopy()
+  const secondaryLabel = secondary ?? copy("Cancel")
+  const backLabel = back ?? copy("Back")
   const dialog = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
@@ -101,7 +105,7 @@ export function EditorDialog({
         <button
           type="button"
           className="icon-btn shrink-0 hover:bg-slate-100 hover:text-slate-900"
-          aria-label="Close"
+          aria-label={copy("Close")}
           data-testid={closeTestId}
           onClick={onClose}
           disabled={busy}
@@ -128,7 +132,7 @@ export function EditorDialog({
               className={danger ? 'btn btn-danger' : 'btn btn-primary'}
               disabled={busy || primaryDisabled}
             >
-              {busy ? 'Working…' : primaryLabel}
+              {busy ? copy("Working…") : primaryLabel}
             </button>
           ) : null}
         </footer>

@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 import { ReleaseLink } from './releases/ReleaseLink'
 import { useLayoutEffect, useState, type ReactNode } from 'react'
 import { ArrowUpRight, ClipboardCheck, RefreshCw, Send, TerminalSquare } from 'lucide-react'
@@ -49,6 +50,7 @@ export function PublishPanel({
   activeTab,
   onTabChange,
 }: PublishPanelProps) {
+  const { copy, known, zh } = useFormCopy()
   const [internalTab, setInternalTab] = useState<PublishTab>('publish')
   const tab = activeTab ?? internalTab
   function selectTab(next: PublishTab) {
@@ -83,16 +85,22 @@ export function PublishPanel({
     !error && !pending && !busy && !lock && release?.releaseGroup === releaseGroup ? release : undefined
   const readiness = describePublishReadiness(current, status ?? undefined)
   const hasBase = typeof group?.desiredRevision === 'string'
+  const rolloutReason = !zh ? readiness.reason
+    : !current ? '尚未选择发布记录。'
+    : readiness.ready ? `发布 ${current.id} 已收敛。`
+    : group?.converged == null ? '应用情况未知，请核对原发布记录。'
+    : !group.converged ? `发布组“${current.releaseGroup}”未收敛（state=${current.state}），发布尚未完成。`
+    : `发布 ${current.id} 状态为 ${current.state}，等待成员应用。`
   const canPublish = !!lock && hasBase && !restricted && !problem
   const preview = lock ? { issues: null, diff: { candidateRevision: lock.candidateRevision, selected: lock.input.selections } } : null
   const blocked = !!busy || !!pending || error === denied
   const canCheck = pending && pending.releaseGroup === releaseGroup
-  if (error === denied && tab === 'publish') return <p role="alert" className="error">{denied}</p>
+  if (error === denied && tab === 'publish') return <p role="alert" className="error">{known(denied)}</p>
 
   return (
     <ReleaseIntentContext.Provider value={intent}>
     <div className="stack gap-5" data-testid="publish-panel">
-      <div className="flex flex-wrap gap-5 border-b border-slate-200" role="tablist" aria-label="Releases">
+      <div className="flex flex-wrap gap-5 border-b border-slate-200" role="tablist" aria-label={copy("Releases")}>
         <button
           type="button"
           disabled={busy || !!pending}
@@ -104,7 +112,7 @@ export function PublishPanel({
             tab === 'publish' ? 'border-accent text-accent' : 'border-transparent text-slate-500 hover:text-slate-950'
           }`}
         >
-          Drafts &amp; Publish
+          {copy("Drafts & Publish")}
         </button>
         <button
           type="button"
@@ -117,67 +125,68 @@ export function PublishPanel({
             tab === 'history' ? 'border-accent text-accent' : 'border-transparent text-slate-500 hover:text-slate-950'
           }`}
         >
-          History &amp; Rollback
+          {copy("History & Rollback")}
         </button>
       </div>
       {tab === 'history' ? (
-        <div role="tabpanel" aria-label="History & Rollback">
+        <div role="tabpanel" aria-label={copy("History & Rollback")}>
           {historyTab ?? (client && status
             ? <ReleaseHistoryTab client={client} status={status} currentSelections={buildSelections} />
-            : <p className="muted text-sm">Release history requires an Admin client.</p>)}
+            : <p className="muted text-sm">{copy("Release history requires an Admin client.")}</p>)}
         </div>
       ) : (
-      <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(320px,1fr)]" role="tabpanel" aria-label="Drafts & Publish">
+      <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(320px,1fr)]" role="tabpanel" aria-label={copy("Drafts & Publish")}>
       <div className="min-w-0 space-y-5">
         <section className="panel panel-body" aria-labelledby="prepare-title" aria-busy={busy}>
           <div>
-            <h2 id="prepare-title">Publish drafts</h2>
+            <h2 id="prepare-title">{copy("Publish drafts")}</h2>
             <p className="muted mt-1">
-              Review the draft versions before publishing. Check convergence after submission.
+              {copy("Review the draft versions before publishing. Check convergence after submission.")}
             </p>
           </div>
           <div className={unpublishedEdits ? 'warn' : group?.desiredRevision ? 'ok' : 'banner'} data-testid="publish-state">
             {group?.desiredRevision ? (
               <p>
-                Desired revision for <strong>{group.releaseGroup}</strong> is{' '}
+                {copy("Desired revision for")} <strong>{group.releaseGroup}</strong> {copy("is")}{' '}
                 <code title={group.desiredRevision}>{shortRevision(group.desiredRevision)}</code>
-                {' · '}{group.converged == null ? 'application unknown' : group.converged ? 'converged' : 'not converged'}.
+                {' · '}{group.converged == null ? copy("application unknown") : group.converged ? copy("converged") : copy("not converged")}.
               </p>
             ) : (
-              <p>{group ? 'No desired revision reported.' : 'Select an authorized release group.'}</p>
+              <p>{group ? copy("No desired revision reported.") : copy("Select an authorized release group.")}</p>
             )}
             {unpublishedEdits && !pending ? (
-              <p className="mt-1">You changed drafts after the last publish. They are not live until you publish again.</p>
+              <p className="mt-1">{copy("You changed drafts after the last publish. They are not live until you publish again.")}</p>
             ) : null}
             {current ? (
               <p className="mt-1">
-                <ReleaseLink {...current} /> Last publish this session: <strong>{current.state}</strong>, plan{' '}
+                <ReleaseLink {...current} /> {copy("Last publish this session:")} <strong>{current.state}</strong>{copy(", plan")}{' '}
                 <code title={current.candidateRevision}>{shortRevision(current.candidateRevision)}</code>.
               </p>
             ) : null}
           </div>
           <label>
-            Release group
+            {copy("Release group")}
             <select
+              className="min-w-0 max-w-full"
               value={releaseGroup}
               disabled={busy || !!canCheck || groups.length === 0}
               onChange={(e) => {
                 setSelectedGroup(e.target.value || undefined)
               }}
             >
-              <option value="">Select a release group</option>
+              <option value="">{copy("Select a release group")}</option>
               {groups.map((g) => <option value={g.releaseGroup} key={g.releaseGroup}>{g.releaseGroup}</option>)}
             </select>
           </label>
           <details className="rounded-lg border border-slate-200 px-3 py-2">
-            <summary>Advanced identifiers</summary>
-            <label>Base revision<input readOnly value={baseRevision} /></label>
-            <label>Request ID<input readOnly value={lock?.input.requestId ?? (canCheck ? pending.requestId : current?.requestId) ?? ''} /></label>
+            <summary>{copy("Advanced identifiers")}</summary>
+            <label>{copy("Base revision")}<input readOnly value={baseRevision} /></label>
+            <label>{copy("Request ID")}<input readOnly value={lock?.input.requestId ?? (canCheck ? pending.requestId : current?.requestId) ?? ''} /></label>
           </details>
-          {problem && !pending ? <p className="warn" role="status" data-testid="publish-message">{problem}</p> : null}
+          {problem && !pending ? <p className="warn" role="status" data-testid="publish-message">{known(problem)}</p> : null}
           <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-4">
             <button type="button" className="btn" disabled={blocked || !hasBase || !!problem} onClick={() => intent.preview(releaseGroup, baseRevision, selections, onPreview, restricted)}>
-              <ClipboardCheck size={16} aria-hidden="true" /> Preview
+              <ClipboardCheck size={16} aria-hidden="true" /> {copy("Preview")}
             </button>
             <button
               type="button"
@@ -186,54 +195,54 @@ export function PublishPanel({
               onClick={() => intent.publish(onPublish)}
               data-testid="publish-button"
             >
-              <Send size={15} aria-hidden="true" /> Publish
+              <Send size={15} aria-hidden="true" /> {copy("Publish")}
             </button>
           </div>
           {(message || error) && (!problem || pending) ? (
             <p className={error ? 'error' : 'banner'} role={error ? 'alert' : 'status'} data-testid="publish-message">
-              {pending && !canCheck ? 'Select the original group to check the pending result.' : error || message}
+              {pending && !canCheck ? copy("Select the original group to check the pending result.") : known(error || message)}
             </p>
           ) : null}
-          {canCheck ? <button className="btn" disabled={busy} onClick={() => intent.lookup()}>Check original request</button> : null}
+          {canCheck ? <button className="btn" disabled={busy} onClick={() => intent.lookup()}>{copy("Check original request")}</button> : null}
         </section>
         {preview ? <div className="panel panel-body"><DiffView preview={preview} /></div> : null}
       </div>
       <div className="min-w-0 space-y-5">
         <section className="panel panel-body" aria-labelledby="rollout-title" aria-busy={busy}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 id="rollout-title">Rollout status</h2>
+            <h2 id="rollout-title">{copy("Rollout status")}</h2>
             <button type="button" className="btn" disabled={busy || !current || !client} onClick={() => intent.lookup(current)}>
-              <RefreshCw size={15} aria-hidden="true" /> Refresh release
+              <RefreshCw size={15} aria-hidden="true" /> {copy("Refresh release")}
             </button>
           </div>
           <p data-testid="convergence-banner" className={readiness.ready ? 'ok' : current ? 'warn' : 'muted'} aria-live="polite">
-            {pending ? 'Waiting for the original release result.' : readiness.reason}
+            {pending ? copy("Waiting for the original release result.") : rolloutReason}
           </p>
           {readiness.ready && onOpenView ? (
             <div className="stack gap-2" data-testid="post-publish-actions">
-              <p className="muted text-xs">Verify the new plan end to end:</p>
+              <p className="muted text-xs">{copy("Verify the new plan end to end:")}</p>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className="btn" data-testid="go-models-hub" onClick={() => onOpenView('models')}>
-                  <ArrowUpRight size={14} aria-hidden="true" /> Go to Models Hub to copy connect code
+                  <ArrowUpRight size={14} aria-hidden="true" /> {copy("Go to Models Hub to copy connect code")}
                 </button>
                 <button type="button" className="btn" data-testid="go-playground" onClick={() => onOpenView('explain')}>
-                  <TerminalSquare size={14} aria-hidden="true" /> Go to Playground and send a test request
+                  <TerminalSquare size={14} aria-hidden="true" /> {copy("Go to Playground and send a test request")}
                 </button>
               </div>
             </div>
           ) : null}
         </section>
         <section className="panel panel-body" aria-labelledby="groups-title">
-          <h2 id="groups-title">Release groups</h2>
-          {groups.length === 0 ? <p className="muted">No release groups reported by Admin.</p> : (
+          <h2 id="groups-title">{copy("Release groups")}</h2>
+          {groups.length === 0 ? <p className="muted">{copy("No release groups reported by Admin.")}</p> : (
             <ul className="divide-y divide-slate-200">
               {groups.map((g) => (
                 <li key={g.releaseGroup} className="py-2.5 first:pt-0 last:pb-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="font-medium wrap-anywhere">{g.releaseGroup}</p>
-                    <span className={`badge ${g.converged ? 'badge-ready' : 'badge-pending'}`}>{g.converged ? 'Converged' : 'Not converged'}</span>
+                    <span className={`badge ${g.converged ? 'badge-ready' : 'badge-pending'}`}>{g.converged ? copy("Converged") : copy("Not converged")}</span>
                   </div>
-                  <p className="muted mt-1 text-xs">Desired revision: {g.desiredRevision ? <code>{g.desiredRevision}</code> : 'None yet'}</p>
+                  <p className="muted mt-1 text-xs">{copy("Desired revision:")} {g.desiredRevision ? <code>{g.desiredRevision}</code> : copy("None yet")}</p>
                 </li>
               ))}
             </ul>

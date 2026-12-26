@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 import { useState, type FormEvent } from 'react'
 import type { BuiltinPluginInfo, ModelRoute, ModelRouteSpec, RouteTarget, StagePipeline } from '../api/types'
 import {
@@ -28,6 +29,7 @@ export interface RouteFormProps {
 export function RouteForm({
   route, pools = [], entries, builtinPlugins, onEntryChange, onSave, disabled,
 }: RouteFormProps) {
+  const { copy, known } = useFormCopy()
   const [draft, setDraft] = useState<ModelRouteSpec>({
     ...route.spec,
     targets: route.spec.targets?.length ? route.spec.targets.map((target) => ({ ...target })) : [{ pool: '', weight: 100 }],
@@ -62,22 +64,22 @@ export function RouteForm({
     if (locked || conflict) return
     if (l1Preset === 'weights-failover' &&
         (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > maxEditableL1FailoverAttempts)) {
-      setFormError(`Failover attempts must be an integer from 1 to ${maxEditableL1FailoverAttempts}.`)
+      setFormError(copy("Failover attempts must be an integer from 1 to {0}.", maxEditableL1FailoverAttempts))
       return
     }
     if (!draft.operationId?.trim()) {
-      setFormError('operationId is required')
+      setFormError(copy("operationId is required"))
       return
     }
     const nextTargets = targets
       .map((target) => ({ pool: target.pool.trim(), weight: Number(target.weight) || 0 }))
       .filter((target) => target.pool)
     if (!nextTargets.length) {
-      setFormError('Select at least one backend pool')
+      setFormError(copy("Select at least one backend pool"))
       return
     }
     if (!draft.model?.trim() && !draft.routeKey?.trim()) {
-      setFormError('Enter a model name or route key')
+      setFormError(copy("Enter a model name or route key"))
       return
     }
     setBusy(true)
@@ -106,7 +108,7 @@ export function RouteForm({
         setConflict(kept)
         setFormError(kept.message)
       } else {
-        setFormError(err instanceof Error ? err.message : 'save failed')
+        setFormError(err instanceof Error ? err.message : copy("save failed"))
       }
     } finally {
       setBusy(false)
@@ -121,17 +123,17 @@ export function RouteForm({
           <SourceBadge source={route.meta.source} />
         </div>
         <p className="muted mt-1 text-xs">
-          Model route · {route.meta.namespace} · entry <code>{route.entryId}</code> ·{' '}
+          {copy("Model route ·")} {route.meta.namespace} {copy("· entry")} <code>{route.entryId}</code> ·{' '}
           <code data-testid="route-revision">{revision}</code>
         </p>
       </div>
       {readOnlySource ? (
         <p className="warn" role="status" data-testid="crd-readonly-warning">
-          This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.
+          {copy("This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.")}
         </p>
       ) : null}
       <label>
-        Owning entry
+        {copy("Owning entry")}
         <select
           value={route.entryId}
           disabled={locked || !onEntryChange}
@@ -140,10 +142,10 @@ export function RouteForm({
         >
           {entryOptions.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
         </select>
-        <span className="muted text-xs">Routes live under /entries/{'{id}'}/routes/{'{key}'}; the parent is always an existing entry.</span>
+        <span className="muted text-xs">{copy("Routes live under /entries/")}{'{id}'}/routes/{'{key}'}{copy("; the parent is always an existing entry.")}</span>
       </label>
       <label>
-        Model name
+        {copy("Model name")}
         <input
           value={draft.model ?? ''}
           disabled={locked}
@@ -155,7 +157,7 @@ export function RouteForm({
         />
       </label>
       <label>
-        Route key
+        {copy("Route key")}
         <input
           value={draft.routeKey ?? ''}
           disabled={locked}
@@ -166,7 +168,7 @@ export function RouteForm({
         />
       </label>
       <label>
-        Operation ID
+        {copy("Operation ID")}
         <input
           value={draft.operationId}
           disabled={locked}
@@ -178,26 +180,26 @@ export function RouteForm({
         />
       </label>
       <div className="stack">
-        <p className="font-medium">Backend pools</p>
+        <p className="font-medium">{copy("Backend pools")}</p>
         <p className="muted text-xs" data-testid="route-weight-hint">
-          Structured pool weights choose the pool (L1). Weight 0 stays out of normal traffic and is only a failover backup.
+          {copy("Structured pool weights choose the pool (L1). Weight 0 stays out of normal traffic and is only a failover backup.")}
         </p>
         {targets.map((target, index) => (
           <div className="grid grid-cols-[minmax(0,1fr)_6rem_auto] items-end gap-2" key={`${target.pool}-${index}`}>
             <label>
-              {index === 0 ? 'Backend pool' : `Pool ${index + 1}`}
+              {index === 0 ? copy("Backend pool") : copy("Pool {0}", index + 1)}
               <select
                 value={target.pool}
                 disabled={locked || poolOptions.length === 0}
                 data-testid={index === 0 ? 'field-route-pool' : `field-route-pool-${index}`}
                 onChange={(ev) => updateTarget(index, { pool: ev.target.value })}
               >
-                <option value="">{poolOptions.length ? 'Select a pool' : 'Create a pool first'}</option>
+                <option value="">{poolOptions.length ? copy("Select a pool") : copy("Create a pool first")}</option>
                 {poolOptions.map((pool) => <option key={pool} value={pool}>{pool}</option>)}
               </select>
             </label>
             <label>
-              Weight
+              {copy("Weight")}
               <input
                 type="number"
                 min={0}
@@ -208,7 +210,7 @@ export function RouteForm({
               />
             </label>
             {targets.length > 1 ? (
-              <button type="button" className="btn" disabled={locked} onClick={() => removeTarget(index)}>Remove</button>
+              <button type="button" className="btn" disabled={locked} onClick={() => removeTarget(index)}>{copy("Remove")}</button>
             ) : <span />}
           </div>
         ))}
@@ -218,11 +220,11 @@ export function RouteForm({
           disabled={locked || poolOptions.length === 0}
           onClick={() => updateTargets([...targets, { pool: '', weight: 0 }])}
         >
-          Add pool target
+          {copy("Add pool target")}
         </button>
       </div>
       <label>
-        L1 scheduling
+        {copy("L1 scheduling")}
         <select
           value={l1Preset}
           disabled={locked || l1Preset === 'custom'}
@@ -236,20 +238,20 @@ export function RouteForm({
             const preset = l1PresetById(id)
             return (
               <option value={id} key={id}>
-                {preset?.label ?? 'Custom L1 pipeline (preserved)'}
+                {known(preset?.label) ?? copy("Custom L1 pipeline (preserved)")}
               </option>
             )
           })}
         </select>
       </label>
       <p className="muted text-xs">
-        {l1PresetById(l1Preset)?.description
-          ?? 'Custom stage order and configuration are preserved. Preset replacement is disabled.'}
+        {known(l1PresetById(l1Preset)?.description)
+          ?? copy("Custom stage order and configuration are preserved. Preset replacement is disabled.")}
       </p>
-      {invalidSelect ? <p role="alert">Read-only. Expected at most one explicit L1 Select mount.</p>
-        : select.length ? <p>L1 Select · {select[0].active} (preserved)</p> : null}
+      {invalidSelect ? <p role="alert">{copy("Read-only. Expected at most one explicit L1 Select mount.")}</p>
+        : select.length ? <p>{copy("L1 Select ·")} {select[0].active} {copy("(preserved)")}</p> : null}
       <PluginMountSelector
-        label="Request admission"
+        label={copy("Request admission")}
         catalog={builtinPlugins}
         category="l1"
         stages={['RequestAdmit']}
@@ -259,25 +261,25 @@ export function RouteForm({
         testId="request-admission"
       />
       <PluginMountSelector
-        label="L1 Filter plugins (catalog-driven)"
+        label={copy("L1 Filter plugins (catalog-driven)")}
         catalog={builtinPlugins}
         category="l1"
         stages={['Filter']}
         mounts={draft.l1Pipeline?.filter ?? []}
         onChange={(mounts) => patchL1({ filter: mounts })}
         disabled={locked}
-        description="Only publishable L1 plugins declaring the Filter stage appear here; configuration uses the same Schema editor as the plugin center."
+        description={copy("Only publishable L1 plugins declaring the Filter stage appear here; configuration uses the same Schema editor as the plugin center.")}
         testId="route-l1-mounts"
       />
       {l1Preset === 'weights-failover' ? (
         <div className="stack gap-2">
           {targets.filter((target) => target.pool.trim()).length < 2 ? (
             <p className="warn text-xs" role="status" data-testid="failover-pool-hint">
-              Failover needs at least 2 backend pools (for example primary weight 100 and fallback weight 0). Add another pool target above.
+              {copy("Failover needs at least 2 backend pools (for example primary weight 100 and fallback weight 0). Add another pool target above.")}
             </p>
           ) : null}
           <label>
-            Failover max attempts
+            {copy("Failover max attempts")}
             <input
               type="number"
               min={1}
@@ -295,12 +297,11 @@ export function RouteForm({
       ) : null}
       {conflict ? (
         <p className="warn" role="alert" data-testid="conflict-banner">
-          Version conflict ({conflict.code}). Your input was kept; refresh intentionally if you want the
-          server copy. Server revision hint: {conflict.serverRevision ?? 'unknown'}.
+          {copy("Version conflict (")}{conflict.code}{copy("). Your input was kept; refresh intentionally if you want the server copy. Server revision hint:")} {conflict.serverRevision ?? copy("unknown")}.
         </p>
       ) : null}
       {formError && !conflict ? <p className="error" role="alert">{formError}</p> : null}
-      {saved ? <p className="ok" role="status">Draft saved. Publish a release to apply the change.</p> : null}
+      {saved ? <p className="ok" role="status">{copy("Draft saved. Publish a release to apply the change.")}</p> : null}
       <div className="border-t border-slate-200 pt-3">
         <button type="button" className="btn" disabled={locked || Boolean(conflict)} onClick={() => {
           setDraft(baseline)
@@ -309,10 +310,10 @@ export function RouteForm({
           setMaxAttempts(failoverMaxAttempts(baseline.l1Pipeline))
           setFormError(null)
           setSaved(false)
-        }}>Discard edits</button>
-        {conflict && <button className="btn" type="button" onClick={() => window.location.reload()}>Reload and review</button>}
+        }}>{copy("Discard edits")}</button>
+        {conflict && <button className="btn" type="button" onClick={() => window.location.reload()}>{copy("Reload and review")}</button>}
         <button type="submit" className="btn btn-primary" disabled={locked || Boolean(conflict)}>
-          {busy ? 'Saving…' : 'Save draft'}
+          {busy ? copy("Saving…") : copy("Save draft")}
         </button>
       </div>
     </form>
