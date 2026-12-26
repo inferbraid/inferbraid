@@ -5,17 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
 type governor struct {
-	workers chan struct{}
-	slots   chan struct{}
-	timeout time.Duration
-	breaker *circuitBreaker
+	observer bool
+	workers  chan struct{}
+	slots    chan struct{}
+	timeout  time.Duration
+	breaker  *circuitBreaker
 }
 
 func newGovernor(raw Limits) *governor {
@@ -96,40 +96,47 @@ func (g *governor) call(
 		return nil, canceled()
 	}
 
-	resultCh := make(chan callResult, 1)
-	var abandoned atomic.Bool
-	go func() {
-		result := invokeSafely(ctx, fn)
+	var result callResult
+	if g.observer {
+		// Delivery already runs off the request path. Do not detach a timed-out
+		// callback from its server-wide quota or runtime pin across revisions.
+		result = invokeSafely(ctx, fn)
 		<-g.workers
 		<-g.slots
-		if !abandoned.Load() {
-			resultCh <- result
-		}
-	}()
-
-	select {
-	case result := <-resultCh:
-		if parent.Err() != nil {
+		if ctx.Err() != nil {
 			return nil, canceled()
 		}
-		if hostErr, ok := errors.AsType[hostCallError](result.err); ok {
-			if breaker != nil {
-				breaker.cancelProbe(probe)
-			}
-			return nil, hostErr.error
+	} else {
+		resultCh := make(chan callResult, 1)
+		go func() {
+			r := invokeSafely(ctx, fn)
+			<-g.workers
+			<-g.slots
+			resultCh <- r
+		}()
+		select {
+		case result = <-resultCh:
+		case <-ctx.Done():
+			return nil, canceled()
 		}
-		if breaker != nil {
-			if isBreakerFailure(result.err) {
-				breaker.failure(probe, time.Now())
-			} else {
-				breaker.success(probe)
-			}
-		}
-		return result.value, result.err
-	case <-ctx.Done():
-		abandoned.Store(true)
+	}
+	if parent.Err() != nil {
 		return nil, canceled()
 	}
+	if hostErr, ok := errors.AsType[hostCallError](result.err); ok {
+		if breaker != nil {
+			breaker.cancelProbe(probe)
+		}
+		return nil, hostErr.error
+	}
+	if breaker != nil {
+		if isBreakerFailure(result.err) {
+			breaker.failure(probe, time.Now())
+		} else {
+			breaker.success(probe)
+		}
+	}
+	return result.value, result.err
 }
 
 func callContext(parent context.Context, call plugin.CallContext, timeout time.Duration) (context.Context, context.CancelFunc) {

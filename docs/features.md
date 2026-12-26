@@ -35,6 +35,14 @@ means some pieces exist but aren't supported in the Core release path.
 
 Engine collection supports up to 512 static endpoints per pool in one page, with eight workers, a 1 s endpoint timeout and a 4 s I/O budget. A successful scrape withdraws missing or duplicate normalized series (including aliases) immediately. Scrape failures retain samples only until their original expiry.
 
+### Observer delivery limits
+
+Each HTTP server reserves 12 simultaneous plugin mount IDs and four independent host observer positions. Each active target has four workers and 28 FIFO waiting slots. The server therefore admits at most 64 running and 448 waiting deliveries. A slot reserves 8 KiB for bounded input text, including correlation IDs and failure history (256 KiB per target, 4 MiB total). This excludes runtime snapshots, encoded output, plugin memory and transport buffers.
+
+A full queue, an excess target or an oversized event causes a local drop without waiting for capacity. Revisions of the same mount share its quota. Each job pins its original runtime through callback return. Idle targets are removed immediately. The two-second delivery deadline starts on dequeue. Cancellation cannot free a running slot until the local callback returns. A remote process may continue after RPC cancellation. Stop ingress and finish handlers before waiting for drain. A canceled wait does not prove drain.
+
+After drain, count each event/target pair once as locally dropped, accepted, plugin-dropped, invalid acknowledgement, timeout or other error. Late outcomes are counted as timeouts on return. Unknown outcomes are never replayed.
+
 ### Upgrading external plugins on v1
 
 The wire numbers and plan format are unchanged. Before rolling out a new DP, inventory every dependency on previously copied maps and terminal events. Update plugins first, test old and new hosts with the same synthetic requests, then drain old hosts. During mixed operation an old host may still disclose extra fields. Keep sensitive data out of configuration, IDs and capability labels. An unsupported required input must block rollout. Never substitute an anonymous or default quota bucket.
