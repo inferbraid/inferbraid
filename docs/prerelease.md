@@ -8,6 +8,23 @@ Only the owner may issue a new final tag. Do not rerun historical workflows
 from before this guard. Run `python3 -B scripts/tests/test_release_channel.py`
 offline to check routing and replay.
 
+## Read-only GHCR preflight
+
+Before tagging, the release owner can run **Core GHCR preflight** from
+Actions on main with a final version such as `v1.0.0`. Only a fresh manual
+dispatch is accepted. The job uses read-only permissions and checks the
+fixed `ghcr.io/inferbraid/inferbraid/core` package with the Actions token
+and independently without credentials. Inspect both results. A skipped job
+provides no evidence.
+
+Both paths require a readable tag listing and an explicit
+`MANIFEST_UNKNOWN` for the requested version. A conflict or inconclusive
+result stops the check. A 401, 403 or generic 404 cannot establish that the
+package is missing. Have the owner check package existence, public visibility
+and Actions access before considering separate provisioning. Success proves
+neither push access nor independent signing and does not reserve the tag.
+Run `python3 -B scripts/tests/test_ghcr_preflight.py` offline.
+
 ## Final tag permissions and race limits
 
 The owner must independently confirm all of the following before issuing a

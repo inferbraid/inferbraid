@@ -1,0 +1,35 @@
+name: Core GHCR preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Final Core version to check (e.g. v1.0.0)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  inspect:
+    if: >-
+      github.repository == 'inferbraid/inferbraid' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      vars.RELEASE_OWNER_ID != '' && github.actor_id == vars.RELEASE_OWNER_ID &&
+      github.triggering_actor == github.actor
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check authenticated and anonymous registry reads
+        env:
+          VERSION: ${{ inputs.version }}
+          RELEASE_OWNER_ID: ${{ vars.RELEASE_OWNER_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ghcr-preflight.py
