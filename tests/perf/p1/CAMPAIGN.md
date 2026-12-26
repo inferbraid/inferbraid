@@ -51,7 +51,7 @@ Use a JSON object with these fields.
   capacity × load / 100. `cap` is a signed multiple of 10 from 20 to 300
   percent including the A/A load. All levels use the same signed SLOs,
   including absolute minimum good RPS. Choose a minimum compatible with the
-  lowest level or leave the campaign pending.
+  lowest level and A/A. A larger minimum blocks pilot startup.
 - `errorLimit` is the absolute per-arm error ceiling, at most 0.001.
   `bounds` is the full family count including all other claims. The minimum
   here reserves P1 A/A tails plus four bounds per population metric,
@@ -94,9 +94,12 @@ elapsed time.
    Join Job and Arrivals with system="linux", cgroup=2, cpuLimit=4,
    memoryLimit=8589934592, exclusive=true, isolated=true, throttled=false,
    headroom=true, unique capture ID in capture and verdict.digest(Arrivals)
-   in rawHash. Never reuse arrival arrays. Record queue depth each second.
+   in rawHash. Never reuse arrival arrays. Report queue as one nonnegative
+   integer depth per second for every arm, including A/A.
    Pilots additionally need aligned inflight, latency and errors series,
-   each exactly 1218 seconds. Reject pilot request errors. Other arms
+   each exactly 1218 seconds. Reconcile the integer error counts against
+   P1 outcomes by planned second, including missed and late requests.
+   Any mismatch or pilot request error prevents locking. Other arms
    require P1 resources per block with positive cpu/rss/bytes/allocs.
 3. `*-drain` runs even after a warmup or measurement error. Verify no
    outstanding requests, queues, leases or old streams. Return drained=true
@@ -104,14 +107,27 @@ elapsed time.
 4. `*-collection` after five pairs returns complete=true only after checking
    acquisition, without looking at effect size. `*-audit` after ten pairs
    returns ten matched booleans in pair order, probes=[] and three P1
-   lifecycle cycles. Both receive the campaign lock digest as lock.
+   lifecycle cycles. Hard lifecycle failures take precedence over missing
+   match data. Both events receive the campaign lock digest as lock.
+5. After local confirmation, `boundary-audit` reads previously collected
+   independent evidence only. Never generate additional traffic. Echo
+   lock, stable and failed from the request. Return complete=true and
+   observations, a list of objects with integer level (10% steps through
+   300%), state (pass/fail) and source (archived record identifier).
+   Use an empty list only after checking for contradictory evidence.
+   Missing, uncertain or nonmonotone evidence blocks confirmation.
+   Retain and externally sign the request and reply with the archive.
+   Replay checks the same lock and adjacent levels. Old locks and archives
+   without this audit cannot establish a boundary.
 
 ## Estimation and stopping
 
 The pilot retains the slower autocorrelation decay per series across arms.
 P1 derives the block size and randomized orders. All levels use the largest
 powered duration, at least six blocks and 2000 planned requests per round.
-A/A must pass P1 first. Search advances by 10% until the first confirmed
+A/A must pass the P1 noise check first. It checks absolute P95 and minimum
+good RPS on B and the error difference in both directions. This alone does
+not certify both arms healthy. The capacity gate checks both arms. Search advances by 10% until the first confirmed
 failure. Run both adjacent levels again with different cell keys, seeds,
 capture IDs and raw hashes. No extrapolation beyond the first failure.
 Independent evidence of nonmonotonicity invalidates the campaign.
@@ -126,3 +142,17 @@ Both arms must agree on stable or failed. Stability requires upper slope
 drain and complete metrics. Missing data, disagreement or a crossing
 interval cannot establish stability. Large family counts can make the
 offline bootstrap expensive. Never trim draws or lower evidence thresholds.
+
+
+## Cost envelope
+
+The lock and CLI expose costs.firstBoundary and costs.lastBoundary for the
+earliest and latest possible successful search. These count the two pilots,
+A/A, every searched level, two independent confirmations and minimum warmup.
+They exclude drain, setup, longer stabilization, auditing and compute time.
+For capacity 20 RPS, minimum good RPS 2, cap 60%, m=200, B=30 s, a 90 s
+warmup and 1020 s measurement, the earliest boundary costs 113616 scheduled
+seconds (31.56 hours) and 2 million bootstrap draws. The latest costs
+202416 seconds and 3.6 million draws. The bootstrap retains per-metric draws
+in memory. Budget CPU and memory separately before starting. All additional
+checks run on the laboratory controller, outside the gateway request path.

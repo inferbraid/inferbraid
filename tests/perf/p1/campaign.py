@@ -18,6 +18,11 @@ def series(values, n):
     return values
 
 
+def counts(values, n, name):
+    require(isinstance(values, list) and len(values) == n
+            and all(type(x) is int and x >= 0 for x in values), "invalid "+name)
+
+
 def warm(samples, longest):
     require(len(samples) >= 90, "short warmup")
     series(samples, len(samples))
@@ -51,6 +56,9 @@ def register(spec, observations):
     require(stats.exact(c["rate"])*100 == stats.exact(spec["capacity"])*stats.exact(c["load"])
             and 0 < c["load"] <= cap,
             "A/A rate or safety cap")
+    lowest = min(stats.exact(c["rate"]), stats.exact(spec["capacity"])/10)
+    require(stats.exact(c["slo"]["minimum"]) <= lowest,
+            "minimum good RPS exceeds offered load")
     c = dict(c, pilot=pilot(observations))
     levels = list(range(10, cap+1, 10))
     cells = {"aa": c}
@@ -74,7 +82,17 @@ def register(spec, observations):
         seconds = max(seconds, powered)
     for k, plan in plans.items():
         plan.update(seconds=seconds, slots=math.ceil(seconds*cells[k]["rate"]))
-    return dict(lock, plans=plans, specHash=v.digest(spec), pilotHash=v.digest(observations),
+    # Include both pilots. Each measured cell uses ten pairs, including
+    # a fresh pair series at each of the two selected confirmation levels.
+    warmup = max(90, math.ceil(2*c["longest"]))
+    draws = max(10000, 2000*lock["m"])
+
+    def budget(n):
+        return dict(cells=n, arms=2+20*n, scheduledSeconds=2*(1218+warmup)+20*n*(seconds+warmup),
+                    bootstrapDraws=n*draws)
+
+    costs = dict(firstBoundary=budget(5), lastBoundary=budget(len(levels)+3))
+    return dict(lock, plans=plans, costs=costs, specHash=v.digest(spec), pilotHash=v.digest(observations),
                 levels=levels, errorLimit=spec["errorLimit"])
 
 
@@ -151,6 +169,22 @@ def ladder(levels, evaluate):
     return stats.boundary(search, confirm)
 
 
+def check_boundary(archive, identity, stable, failed):
+    """Independent records may veto a local boundary, never extend it."""
+    audit = archive.event("boundary-audit", lock=identity, stable=stable, failed=failed)
+    require(audit["lock"] == identity and audit["stable"] == stable
+            and audit["failed"] == failed, "boundary audit mismatch")
+    rows = audit["observations"]
+    require(audit["complete"] is True and isinstance(rows, list), "incomplete boundary audit")
+    for row in rows:
+        level, state = row["level"], row["state"]
+        require(type(level) is int and 10 <= level <= 300 and level % 10 == 0
+                and isinstance(row["source"], str) and row["source"].strip(),
+                "invalid independent observation")
+        require((state == "pass" and level <= stable) or (state == "fail" and level >= failed),
+                "contradictory or uncertain capacity evidence")
+
+
 class Unsafe(Exception):
     pass
 
@@ -207,6 +241,7 @@ class Archive:
         require(trace["system"] == "linux" and trace["cgroup"] == 2
                 and trace["cpuLimit"] == 4 and trace["memoryLimit"] == 8 << 30
                 and trace["exclusive"] is True, "insufficient DUT reservation")
+        counts(trace.get("queue"), job["Seconds"], "queue")
         # The external sampler supplies a unique capture ID and raw hash.
         for field in ("capture", "rawHash"):
             token = trace[field]
@@ -230,11 +265,15 @@ def collect(spec, archive):
     for side in "AB":
         job = dict(v.job(template, "aa", 0, side), Cell="pre", Lock=v.digest(spec))
         trace = archive.arm(job, c["longest"])
+        errors = [0]*job["Seconds"]
         for i, x in enumerate(trace["Arrivals"]):
             require(x["PlannedOffset"] == int(i/c["rate"]*1e9), "pilot offset")
             b = v.block()
             v.arrival(x, c, b)
-            require(not b["errors"], "pilot request failed")
+            errors[x["PlannedOffset"]//10**9] += b["errors"]
+        counts(trace.get("errors"), job["Seconds"], "pilot errors")
+        require(errors == trace["errors"], "pilot error buckets disagree with arrivals")
+        require(not any(errors), "pilot request failed")
         rows.append({k: trace[k] for k in (*SERIES, "drained", "capture", "rawHash")})
     return register(spec, rows)
 
@@ -254,19 +293,21 @@ def execute(lock, archive, report):
                 require(archive.event(key+"-collection", lock=v.digest(lock))["complete"] is True,
                         "collection incomplete")
         audit = archive.event(key+"-audit", lock=v.digest(lock))
-        for pair, matched in zip(runs, audit["matched"], strict=True):
-            pair["matched"] = matched
         failures, missing = v.safety(c, audit)
         if failures:
             raise Unsafe(str(failures))
         require(not missing, str(missing))
+        for pair, matched in zip(runs, audit["matched"], strict=True):
+            pair["matched"] = matched
         result = (v.cell_result(lock, key, dict(audit, pairs=runs)) if key == "aa"
                   else capacity(lock, key, runs))
         report[key] = result
         return result["state"]
 
     require(evaluate("aa") == "pass", "A/A unresolved")
-    return ladder(lock["levels"], evaluate)
+    stable, failed = ladder(lock["levels"], evaluate)
+    check_boundary(archive, v.digest(lock), stable, failed)
+    return stable, failed
 
 
 def main():
@@ -294,6 +335,7 @@ def main():
         lock = collect(spec, archive)
         identity = v.digest(lock)
         report["lock"] = identity
+        report["costs"] = lock["costs"]
         if initial:
             with (args.root/"lock").open("x") as out:
                 json.dump(lock, out, allow_nan=False)

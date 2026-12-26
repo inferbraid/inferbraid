@@ -14,12 +14,13 @@ def spec():
     reg = fixture()
     c = reg["cells"]["pilot"]
     del c["pilot"]
+    c["slo"]["minimum"] = 2
     reg["cells"] = {"aa": c}
     return dict(registration=reg, bounds=200, errorLimit=.001, capacity=20, cap=60)
 
 
 def rows():
-    return [dict(drained=True, **{k: [1]*1218 for k in cp.SERIES}) for _ in "AB"]
+    return [dict(drained=True, **{k: [int(k != "errors")]*1218 for k in cp.SERIES}) for _ in "AB"]
 
 
 class Campaign(unittest.TestCase):
@@ -36,6 +37,17 @@ class Campaign(unittest.TestCase):
         bad[1]["queue"].pop()
         with self.assertRaises(ValueError):
             cp.register(spec(), bad)
+
+    def test_costs(self):
+        cfg = spec()
+        lock = cp.register(cfg, rows())
+        self.assertEqual(lock["costs"]["firstBoundary"],
+                         dict(cells=5, arms=102, scheduledSeconds=113616, bootstrapDraws=2000000))
+        self.assertEqual(lock["costs"]["lastBoundary"],
+                         dict(cells=9, arms=182, scheduledSeconds=202416, bootstrapDraws=3600000))
+        cfg["registration"]["cells"]["aa"]["slo"]["minimum"] = 2.001
+        with self.assertRaisesRegex(ValueError, "offered load"):
+            cp.register(cfg, rows())
 
     def test_slope(self):
         for data in ([1]*180, list(range(210)), [100]*90+[0]*90, list(range(180))[::-1]):
@@ -62,7 +74,7 @@ class Campaign(unittest.TestCase):
         job = dict(Cell="search-10", Pair=0, Arm="A", Seconds=1, Rate=1, Deadline=4)
         trace = dict(Job=job, isolated=True, headroom=True, throttled=False,
                      system="linux", cgroup=2, cpuLimit=4, memoryLimit=8 << 30, exclusive=True,
-                     capture="first", Arrivals=[sample(0)], rawHash=v.digest([sample(0)]))
+                     capture="first", queue=[0], Arrivals=[sample(0)], rawHash=v.digest([sample(0)]))
         ready = dict(inflight=[1]*90, isolated=True)
         end = dict(drained=True, outstanding=0)
         with patch.object(archive, "event", side_effect=[ready, trace, end]):
@@ -112,6 +124,9 @@ class Campaign(unittest.TestCase):
         seen = []
 
         def respond(name, **request):
+            if name == "boundary-audit":
+                self.assertEqual(request, dict(lock=v.digest(lock), stable=10, failed=20))
+                return dict(request, complete=True, observations=[])
             if name.endswith("collection"):
                 return dict(complete=True)
             if name.endswith("audit"):
@@ -181,7 +196,57 @@ class Campaign(unittest.TestCase):
             self.assertEqual(lock, cp.collect(cfg, cp.Archive(root, None)))
             path = root/"pre-0-B-measure.reply"
             raw = v.load(path)
+            for bad in ([1]*1218, [False]*1218, [0]*1217):
+                path.write_text(json.dumps(raw | dict(errors=bad)))
+                with self.assertRaisesRegex(ValueError, "pilot error"):
+                    cp.collect(cfg, cp.Archive(root, None))
             raw["headroom"] = False
             path.write_text(json.dumps(raw))
             with self.assertRaisesRegex(ValueError, "isolation"):
                 cp.collect(cfg, cp.Archive(root, None))
+
+    def test_aa_requires_queue(self):
+        lock = cp.register(spec(), rows())
+        job = v.job(lock, "aa", 0, "A")
+        n = job["Seconds"]
+        arrivals = [sample(i) for i in range(n*12)]
+        trace = dict(Job=job, isolated=True, headroom=True, throttled=False,
+                     system="linux", cgroup=2, cpuLimit=4, memoryLimit=8 << 30, exclusive=True,
+                     capture="aa", Arrivals=arrivals, rawHash=v.digest(arrivals))
+        archive = cp.Archive(None, None)
+        for bad in (None, [1]*(n-1), [-1]*n, [False]*n, [0.0]*n):
+            data = trace if bad is None else trace | dict(queue=bad)
+            with patch.object(archive, "event", side_effect=[
+                    dict(inflight=[1]*90, isolated=True), data, dict(drained=True, outstanding=0)]):
+                with self.assertRaisesRegex(ValueError, "invalid queue"):
+                    archive.arm(job, 4, 30)
+
+    def test_audit_failure_precedes_missing_match(self):
+        lock = cp.register(spec(), rows())
+        archive = cp.Archive(None, None)
+        cycle = dict(fd=[1, 1], goroutines=[1, 1], rss=[10, 12], growing=False)
+        audit = dict(violations=[], probes=[], cycles=[cycle]*3)
+        with patch.object(archive, "event", side_effect=[dict(complete=True), audit]), \
+                patch.object(archive, "arm", return_value={}), patch.object(v, "arm"):
+            with self.assertRaisesRegex(cp.Unsafe, "rss"):
+                cp.execute(lock, archive, {})
+
+    def test_independent_counterevidence(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            archive = cp.Archive(root, None)
+            lock = cp.register(spec(), rows())
+            request = dict(event="boundary-audit", lock=v.digest(lock), stable=10, failed=20)
+            (root/"boundary-audit.json").write_text(json.dumps(request))
+            for level, state in ((30, "pass"), (10, "fail"), (20, "pending")):
+                reply = dict(request, complete=True, violations=[],
+                             observations=[dict(level=level, state=state, source="lab-record")])
+                (root/"boundary-audit.reply").write_text(json.dumps(reply))
+                with self.assertRaisesRegex(ValueError, "contradictory"):
+                    cp.check_boundary(archive, request["lock"], 10, 20)
+            with self.assertRaisesRegex(ValueError, "changed event"):
+                cp.check_boundary(archive, "wrong", 10, 20)
+            reply.update(lock="another-run", observations=[])
+            (root/"boundary-audit.reply").write_text(json.dumps(reply))
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                cp.check_boundary(archive, request["lock"], 10, 20)
