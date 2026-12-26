@@ -7,6 +7,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"regexp"
+	"slices"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
@@ -89,10 +91,13 @@ type publicationLedger struct {
 	CommitRecords                                                      []release.CommitRecord
 }
 
-func (l publicationLedger) committed(c release.CommitRecord) (planv1.Plan, error) {
+func (l publicationLedger) committed(ctx context.Context, tx store.Txn, c release.CommitRecord) (planv1.Plan, error) {
 	r, ok := l.Releases[c.ReleaseID]
 	p, err := planv1.DecodeJSON(r.Plan)
-	if !ok || err != nil || r.ReleaseID != c.ReleaseID || r.ReleaseGroup != l.ReleaseGroup || r.CandidateRevision != c.DesiredRevision || r.PlanDigest != c.PlanDigest || p.ReleaseGroup != l.ReleaseGroup || p.Revision != c.DesiredRevision || p.Digest != c.PlanDigest || len(planVersions(p)) == 0 {
+	if !ok || err != nil || r.ReleaseID != c.ReleaseID || r.ReleaseGroup != l.ReleaseGroup ||
+		r.CandidateRevision != c.DesiredRevision || r.PlanDigest != c.PlanDigest ||
+		p.ReleaseGroup != l.ReleaseGroup || p.Revision != c.DesiredRevision || p.Digest != c.PlanDigest ||
+		len(planVersions(p)) == 0 || release.VerifyStoredPlan(ctx, tx, r) != nil {
 		return planv1.Plan{}, errScope
 	}
 	digest, err := p.ComputeDigest()
@@ -127,8 +132,19 @@ func guardReplacement(ctx context.Context, tx store.Txn, state *registryState, g
 		}
 		historical = historical || obj.Revision != sel.Revision
 	}
-	if candidate != nil && (candidate.ReleaseGroup != group || !planAllowed(*candidate, check)) {
-		return errScope
+	if candidate != nil {
+		if candidate.ReleaseGroup != group || !planAllowed(*candidate, check) {
+			return errScope
+		}
+		compiled := planVersions(*candidate)
+		if compiled == nil || action == adminv1.PermissionReleaseCreate && len(compiled) == 0 {
+			return errScope
+		}
+		for k, rev := range compiled {
+			if selected[k] != rev {
+				return errScope
+			}
+		}
 	}
 	var l publicationLedger
 	obj, err := tx.Get(ctx, store.Key{Namespace: "_system", Kind: "release_group_state", Name: group})
@@ -144,7 +160,7 @@ func guardReplacement(ctx context.Context, tx store.Txn, state *registryState, g
 		if head.ReleaseID != l.DesiredReleaseID || head.DesiredRevision != l.DesiredRevision || head.PlanDigest != l.DesiredPlanDigest {
 			return errScope
 		}
-		base, err := l.committed(head)
+		base, err := l.committed(ctx, tx, head)
 		if err != nil || !planAllowed(base, check) {
 			return errScope
 		}
@@ -163,14 +179,52 @@ func guardReplacement(ctx context.Context, tx store.Txn, state *registryState, g
 	} else if l.DesiredReleaseID != "" || l.DesiredRevision != "" || l.DesiredPlanDigest != "" {
 		return errScope
 	}
+	// Replaying an old key must not bypass the original baseline or
+	// dependency scope after the desired pointer has moved.
+	if record, ok := l.Releases[req.RequestID]; ok && req.RequestID != "" {
+		original, err := planv1.DecodeJSON(record.Plan)
+		if err != nil || record.ReleaseGroup != group || record.ReleaseID != req.RequestID ||
+			record.WriterGeneration != PublicationGeneration(ctx) || !planAllowed(original, check) ||
+			release.VerifyStoredPlan(ctx, tx, record) != nil {
+			return errScope
+		}
+		if record.BaseRevision != "" && record.BaseRevision != l.DesiredRevision {
+			found := false
+			for _, commit := range l.CommitRecords {
+				if commit.DesiredRevision != record.BaseRevision {
+					continue
+				}
+				base, err := l.committed(ctx, tx, commit)
+				if err != nil || !planAllowed(base, check) {
+					return errScope
+				}
+				found = true
+				break
+			}
+			if !found {
+				return errScope
+			}
+		}
+	} else if action == adminv1.PermissionReleasePreview && req.BaseRevision != l.DesiredRevision {
+		return &adminv1.APIError{Code: adminv1.ErrorConflict, Status: http.StatusConflict}
+	}
 	if !historical {
 		return nil
 	}
 	if !g.Allows(PermissionRollback, "", group) {
 		return errScope
 	}
-	for i := len(l.CommitRecords) - 1; i >= 0; i-- {
-		target, err := l.committed(l.CommitRecords[i])
+	for _, commit := range slices.Backward(l.CommitRecords) {
+		// Discard non-matching selections before reading the immutable copy.
+		raw, ok := l.Releases[commit.ReleaseID]
+		if !ok {
+			continue
+		}
+		var index struct{ SelectedDeclarations []planv1.ResourceVersion }
+		if json.Unmarshal(raw.Plan, &index) != nil || !maps.Equal(selected, planVersions(planv1.Plan{SelectedDeclarations: index.SelectedDeclarations})) {
+			continue
+		}
+		target, err := l.committed(ctx, tx, commit)
 		if err != nil {
 			return err
 		}
@@ -219,18 +273,19 @@ func (s *Server) previewScope(ctx context.Context, r adminv1.PreviewRequest, p p
 
 func releaseView(r adminv1.Release, g TokenGrant) adminv1.Release {
 	v := adminv1.Release{ID: r.ID, RequestID: r.RequestID, ReleaseGroup: r.ReleaseGroup, BaseRevision: r.BaseRevision, CandidateRevision: r.CandidateRevision, PlanDigest: r.PlanDigest, State: r.State}
-	if g.Allows(adminv1.PermissionStatusRead, "", r.ReleaseGroup) {
+	if !g.AllowCRDSource && len(g.Namespaces) == 0 && g.Allows(adminv1.PermissionStatusRead, "", r.ReleaseGroup) {
 		v.Members = r.Members
 	}
 	return v
 }
 
+var issueField = regexp.MustCompile(`^spec\.(staticEndpoints(\[[0-9]+\]\.id)?|credentialRef|protocol|primaryAuth|releaseGroup)$`)
+
 func safeIssues(issues []adminv1.Issue) []adminv1.Issue {
 	out := make([]adminv1.Issue, len(issues))
 	for i, v := range issues {
 		out[i] = adminv1.Issue{Code: v.Code, Message: "declaration validation failed"}
-		switch v.FieldPath {
-		case "spec.staticEndpoints", "spec.credentialRef", "spec.protocol":
+		if issueField.MatchString(v.FieldPath) {
 			out[i].FieldPath = v.FieldPath
 		}
 	}
@@ -253,6 +308,9 @@ func decodeReleaseJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 func previewView(p planv1.Plan) planv1.Plan {
 	view := planv1.Plan{SchemaVersion: p.SchemaVersion, PluginContractVersion: p.PluginContractVersion, ReleaseGroup: p.ReleaseGroup, Revision: p.Revision,
 		SelectedDeclarations: p.SelectedDeclarations, PluginVersions: p.PluginVersions, CredentialVersions: p.CredentialVersions, RequiredCapabilities: p.RequiredCapabilities}.Normalized()
+	for _, route := range p.AuthorizedRoutes {
+		view.AuthorizedRoutes = append(view.AuthorizedRoutes, planv1.AuthorizedRoute{Namespace: route.Namespace, EntryID: route.EntryID, RouteKey: route.RouteKey, OperationID: route.OperationID, PoolTargets: []planv1.PoolTarget{}, RequiredCapabilities: []string{}})
+	}
 	view.Digest = p.Digest
 	return view
 }

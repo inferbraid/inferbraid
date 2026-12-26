@@ -35,6 +35,12 @@ means some pieces exist but aren't supported in the Core release path.
 
 Engine collection supports up to 512 static endpoints per pool in one page, with eight workers, a 1 s endpoint timeout and a 4 s I/O budget. A successful scrape withdraws missing or duplicate normalized series (including aliases) immediately. Scrape failures retain samples only until their original expiry.
 
+### Admin release visibility
+
+`GET /admin/v1/capabilities` returns a short-lived, non-cacheable view of the caller's grants. The feature keys are action names except for `telemetry.overview`, `telemetry.logs`, `telemetry.callerKeyStats` and `observer.export`. A missing key grants nothing. Check the explicit all-scope flags before interpreting empty lists. Query availability describes the built-in reader. Application, time coverage, watermark and drops remain unknown (null) without evidence. The source version identifies the reader contract. Export is unsupported. Recheck access on every operation.
+
+Release-group status keeps the legacy collections empty. History and detail expose only permitted selection references. Preview keeps the v1 plan shape with execution data removed. Its digest identifies the internal candidate. Neither a projection nor a history page proves completeness. The server checks the durable baseline, the new compilation and any historical target, including implicit dependencies. A rollback requires both `releases.create` and `release.rollback` and must reproduce a committed plan under a new revision. A missing immutable copy blocks replacement. Machine credentials cannot use the capability view, preview, history list or rollback.
+
 ## Roadmap
 
 The [iteration plan](iterations.md) lists dependencies and acceptance cases. The table above defines current support.

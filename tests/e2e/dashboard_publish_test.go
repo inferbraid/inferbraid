@@ -55,7 +55,7 @@ func TestDashboardPublishContract(t *testing.T) {
 	var rejected adminv1.APIError
 	jsonDashboardAdmin(t, client, process.adminURL+"/admin/v1/releases/preview", wrongRoute,
 		http.StatusUnprocessableEntity, &rejected)
-	if rejected.Code != adminv1.ErrorDependencyUnsatisfied || !strings.Contains(rejected.Message, "chat/mock-gpt") {
+	if rejected.Code != adminv1.ErrorDependencyUnsatisfied || strings.Contains(rejected.Message, "chat/mock-gpt") {
 		t.Fatalf("wrong route store key error = %+v", rejected)
 	}
 
@@ -69,6 +69,34 @@ func TestDashboardPublishContract(t *testing.T) {
 	}
 	if mock.ChatRequests.Load() != 0 {
 		t.Fatal("Admin preview reached an upstream")
+	}
+
+	request := adminv1.ReleaseRequest{
+		RequestID: "dashboard-request", ReleaseGroup: got.ReleaseGroup,
+		BaseRevision: got.DesiredRevision, Selections: selected,
+	}
+	var published adminv1.Release
+	jsonDashboardAdmin(t, client, process.adminURL+"/admin/v1/releases", request, http.StatusAccepted, &published)
+	if published.ID != request.RequestID || published.CandidateRevision != plan.Plan.Revision {
+		t.Fatalf("publish did not preserve the request ID and preview revision: %+v", published)
+	}
+	waitAdmitted(t, client, process.adminURL, published.CandidateRevision)
+	if got := readDashboardGroup(t, client, process.adminURL); got.DesiredRevision != published.CandidateRevision || !got.Converged {
+		t.Fatalf("applied group status = %+v, want converged revision %q", got, published.CandidateRevision)
+	}
+	fetched := adminRequest(t, client, http.MethodGet, process.adminURL+"/admin/v1/releases/"+request.RequestID, "", nil)
+	defer fetched.Body.Close()
+	var current adminv1.Release
+	if err := json.NewDecoder(fetched.Body).Decode(&current); err != nil {
+		t.Fatal(err)
+	}
+	if fetched.StatusCode != http.StatusOK || current.ID != published.ID || current.CandidateRevision != published.CandidateRevision {
+		t.Fatalf("lookup by request ID status=%d release=%+v", fetched.StatusCode, current)
+	}
+	request.RequestID = "dashboard-stale-base"
+	jsonDashboardAdmin(t, client, process.adminURL+"/admin/v1/releases", request, http.StatusConflict, &rejected)
+	if rejected.Code != adminv1.ErrorConflict {
+		t.Fatalf("stale base error = %+v", rejected)
 	}
 
 	// Dashboard-facing negative cases share the same Admin preview validation.
@@ -111,33 +139,10 @@ func TestDashboardPublishContract(t *testing.T) {
 		}},
 	}, "spec.primaryAuth", "unpublishable_capability")
 
-	request := adminv1.ReleaseRequest{
-		RequestID: "dashboard-request", ReleaseGroup: got.ReleaseGroup,
-		BaseRevision: got.DesiredRevision, Selections: selected,
-	}
-	var published adminv1.Release
-	jsonDashboardAdmin(t, client, process.adminURL+"/admin/v1/releases", request, http.StatusAccepted, &published)
-	if published.ID != request.RequestID || published.CandidateRevision != plan.Plan.Revision {
-		t.Fatalf("publish did not preserve the request ID and preview revision: %+v", published)
-	}
-	waitAdmitted(t, client, process.adminURL, published.CandidateRevision)
-	if got := readDashboardGroup(t, client, process.adminURL); got.DesiredRevision != published.CandidateRevision || !got.Converged {
-		t.Fatalf("applied group status = %+v, want converged revision %q", got, published.CandidateRevision)
-	}
-	fetched := adminRequest(t, client, http.MethodGet, process.adminURL+"/admin/v1/releases/"+request.RequestID, "", nil)
-	defer fetched.Body.Close()
-	var current adminv1.Release
-	if err := json.NewDecoder(fetched.Body).Decode(&current); err != nil {
-		t.Fatal(err)
-	}
-	if fetched.StatusCode != http.StatusOK || current.ID != published.ID || current.CandidateRevision != published.CandidateRevision {
-		t.Fatalf("lookup by request ID status=%d release=%+v", fetched.StatusCode, current)
-	}
-	request.RequestID = "dashboard-stale-base"
-	jsonDashboardAdmin(t, client, process.adminURL+"/admin/v1/releases", request, http.StatusConflict, &rejected)
-	if rejected.Code != adminv1.ErrorConflict {
-		t.Fatalf("stale base error = %+v", rejected)
-	}
+	request.RequestID = "uncommitted-history"
+	request.BaseRevision = published.CandidateRevision
+	request.Selections = replaceSelectionRevision(preview.Selections, "pool-b", "never-published")
+	jsonDashboardAdmin(t, client, process.adminURL+"/admin/v1/releases", request, http.StatusForbidden, &rejected)
 
 	response := chat(t.Context(), t, client, process.dataURL, "wrong-key", false)
 	_ = response.Body.Close()

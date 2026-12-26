@@ -12,7 +12,6 @@ import (
 	"github.com/inferbraid/inferbraid/internal/control/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
 	"github.com/inferbraid/inferbraid/internal/control/discovery"
-	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/control/telemetry"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
@@ -77,6 +76,7 @@ func New(st store.Store, reg *registry.Registry) *Server {
 func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.Mux.HandleFunc("GET /readyz", s.handleReadyz)
+	s.Mux.HandleFunc("GET /admin/v1/capabilities", s.handleCapabilities)
 	s.Mux.HandleFunc("GET /admin/v1/version", s.handleVersion)
 	s.Mux.HandleFunc("GET /admin/v1/plugins", s.handlePlugins)
 	s.Mux.HandleFunc("GET /admin/v1/status", s.handleStatus)
@@ -286,11 +286,12 @@ func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, unavailableError("release status unavailable"))
 		return
 	}
-	members := map[string]release.MemberRecord{}
-	for id, m := range snap.Members {
-		members[id] = release.MemberRecord{InstanceID: m.InstanceID, SessionGeneration: m.SessionGeneration, AppliedRevision: m.AppliedRevision, AppliedPlanDigest: m.AppliedPlanDigest, AwaitingApply: m.AwaitingApply, AdmissionGeneration: m.AdmissionGeneration, AdmissionRevision: m.AdmissionRevision, State: m.State, SelectedSyncVersion: m.SelectedSyncVersion}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"releaseGroup": group, "committedRevision": snap.CommittedRevision, "committedPlanDigest": snap.CommittedPlanDigest, "revocationWatermark": snap.RevocationWatermark, "members": members, "releases": map[string]any{}, "commitRecords": []any{}, "planReferences": map[string]any{}})
+	// Preserve the legacy containers without exposing ledger or session records.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"releaseGroup": group, "committedRevision": snap.CommittedRevision,
+		"committedPlanDigest": snap.CommittedPlanDigest, "revocationWatermark": snap.RevocationWatermark,
+		"members": map[string]any{}, "releases": map[string]any{}, "commitRecords": []any{}, "planReferences": map[string]any{},
+	})
 }
 
 func allPermissions() map[string]bool {

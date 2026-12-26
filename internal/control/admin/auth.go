@@ -16,28 +16,16 @@ func (s *Server) authorize(
 	r *http.Request,
 	permission, namespace, releaseGroup string,
 ) (TokenGrant, bool) {
-	w.Header().Set("Cache-Control", "no-store")
-	const prefix = "Bearer "
-	header := r.Header.Get("Authorization")
-	if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(header, prefix) || strings.TrimSpace(strings.TrimPrefix(header, prefix)) == "" {
-		writeAPIError(w, &adminv1.APIError{
-			Code: adminv1.ErrorUnauthorized, Message: "bearer token is required",
-			Status: http.StatusUnauthorized,
-		})
-		return TokenGrant{}, false
-	}
-	token := strings.TrimSpace(strings.TrimPrefix(header, prefix))
-	grant, ok := s.Tokens[token]
+	token, grant, ok := s.authenticate(w, r)
 	if !ok {
-		writeAPIError(w, &adminv1.APIError{
-			Code: adminv1.ErrorUnauthorized, Message: "bearer token is invalid",
-			Status: http.StatusUnauthorized,
-		})
 		return TokenGrant{}, false
 	}
 	if releaseGroup == "" && (namespace != "" || permission == adminv1.PermissionSnapshotRead) && !strings.Contains(r.Pattern, "/discovery/") && !strings.Contains(r.Pattern, "/telemetry/") {
 		releaseGroup = s.localGroup()
 	}
+	grant.Permissions = maps.Clone(grant.Permissions)
+	grant.Namespaces = maps.Clone(grant.Namespaces)
+	grant.ReleaseGroups = maps.Clone(grant.ReleaseGroups)
 	grant.action, grant.group = permission, s.localGroup()
 	if !grant.Allows(permission, namespace, releaseGroup) {
 		writeAPIError(w, &adminv1.APIError{
@@ -131,4 +119,27 @@ func (g TokenGrant) visible(kind string, payload []byte) bool {
 	}
 	var entry adminv1.Entry
 	return json.Unmarshal(payload, &entry) == nil && g.allowsEntry(entry.Spec.ReleaseGroup)
+}
+
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (string, TokenGrant, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	const prefix = "Bearer "
+	header := r.Header.Get("Authorization")
+	if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(header, prefix) || strings.TrimSpace(strings.TrimPrefix(header, prefix)) == "" {
+		writeAPIError(w, &adminv1.APIError{
+			Code: adminv1.ErrorUnauthorized, Message: "bearer token is required",
+			Status: http.StatusUnauthorized,
+		})
+		return "", TokenGrant{}, false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(header, prefix))
+	grant, ok := s.Tokens[token]
+	if !ok {
+		writeAPIError(w, &adminv1.APIError{
+			Code: adminv1.ErrorUnauthorized, Message: "bearer token is invalid",
+			Status: http.StatusUnauthorized,
+		})
+		return "", TokenGrant{}, false
+	}
+	return token, grant, true
 }

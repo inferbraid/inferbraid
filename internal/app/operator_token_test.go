@@ -278,6 +278,7 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 				{http.MethodPost, "/admin/v1/revocations", "{}"},
 				{http.MethodPost, "/admin/v1/withdrawals", "{}"},
 				// Dashboard backend endpoints must not widen the Operator grant.
+				{http.MethodGet, "/admin/v1/capabilities", ""},
 				{http.MethodPost, "/admin/v1/namespaces/default/diagnostics/probe-upstream", `{"kind":"self_hosted","endpoint":"http://127.0.0.1:1"}`},
 				{http.MethodGet, "/admin/v1/telemetry/status", ""},
 				{http.MethodGet, "/admin/v1/telemetry/overview", ""},

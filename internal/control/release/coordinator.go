@@ -1383,3 +1383,20 @@ func negotiateSyncVersion(cpVersions, dpVersions []string) string {
 	}
 	return ""
 }
+
+// VerifyStoredPlan checks the independent immutable copy before a historical
+// plan is used as authority for a replacement. It never repairs missing data.
+func VerifyStoredPlan(ctx context.Context, tx store.Txn, r ReleaseRecord) error {
+	obj, err := tx.Get(ctx, immutablePlanKey(r.ReleaseGroup, r.CandidateRevision))
+	if err != nil {
+		return fmt.Errorf("read immutable release plan: %w", err)
+	}
+	var plan struct {
+		ReleaseGroup, Revision, Digest string
+		Payload                        []byte
+	}
+	if json.Unmarshal(obj.Payload, &plan) != nil || plan.ReleaseGroup != r.ReleaseGroup || plan.Revision != r.CandidateRevision || plan.Digest != r.PlanDigest || !bytes.Equal(plan.Payload, r.Plan) {
+		return store.ErrConflict
+	}
+	return nil
+}

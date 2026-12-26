@@ -204,7 +204,7 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 		writeReleaseError(w, err)
 		return
 	}
-	if len(grant.ReleaseGroups) != 0 && !grant.ReleaseGroups[currentRelease.ReleaseGroup] {
+	if currentRelease.ID != r.PathValue("id") || currentRelease.ReleaseGroup == "" || !grant.Allows(adminv1.PermissionReleaseRead, "", currentRelease.ReleaseGroup) {
 		writeAPIError(w, &adminv1.APIError{
 			Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden,
 		})
@@ -226,7 +226,9 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 			denied(w)
 			return
 		}
-		projectReleaseDetail(&currentRelease, id, snap, grant)
+		if !grant.AllowCRDSource {
+			projectReleaseDetail(&currentRelease, id, snap, grant)
+		}
 	} else if len(grant.Namespaces) > 0 {
 		denied(w)
 		return

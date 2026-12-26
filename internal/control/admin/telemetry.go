@@ -14,7 +14,12 @@ import (
 var errTelemetryWindow = errors.New("from must be before to and span at most 30 days")
 
 func (s *Server) handleTelemetryStatus(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", ""); !ok {
+	g, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", "")
+	if !ok {
+		return
+	}
+	if !g.Allows(adminv1.PermissionTelemetryRead, "", "") {
+		denied(w)
 		return
 	}
 	if s.TelemetryStore == nil {
