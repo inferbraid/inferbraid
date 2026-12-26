@@ -109,6 +109,15 @@ Run the plugin on an absolute, version-specific socket in a directory controlled
     "implementationId": "example/l2-score-grpc/1",
     "category": "l2",
     "stages": ["Score"],
+    "configSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"preferredId": {"type": "string", "enum": ["preferred"]}}
+    },
+    "sensitivePolicy": "deny",
+    "configScopes": [
+      {"namespace": "default", "releaseGroup": "plugin-demo", "resource": "pool/mock-pool", "mountId": "mock-pool-score", "stage": "Score"}
+    ],
     "socket": "/run/inferbraid/plugins/demo-score/v1/score.sock"
   }
 ]
@@ -116,7 +125,11 @@ Run the plugin on an absolute, version-specific socket in a directory controlled
 
 Pass `--development-plugins --plugin-catalog-file /path/to/plugins.json` to Core. For separate CP and DP processes, configure a catalog on the CP and on every DP in the release group. Each DP must be able to connect to the socket in its own catalog. In Docker, mount the catalog and socket directory into the container and use the container's absolute socket path in the catalog. Restrict write access to the catalog and socket directory.
 
-Create the `PluginVersion` draft with `PUT /admin/v1/namespaces/{ns}/plugins/demo-score/versions/v1` using the [Admin REST API](../api/admin/v1/openapi.yaml):
+This example uses the release group `plugin-demo` and namespace `default`. The first scorer on the self-hosted pool `mock-pool` uses its default mount ID and prefers endpoint `preferred`. If you change those values, update the host approval scope as well. See [external configuration validation](admin-evidence.md).
+
+In the Dashboard **Plugin center**, select the external version `demo-score@v1` and check the namespace, release group, implementation ID and stages. Load an existing declaration to review its impact. For a new version, users with read and write access can confirm creation of a draft containing only catalog metadata. This step does not upload software, edit configuration or publish changes. If the generic configuration editor is read-only, an authorized administrator must review the host policy and submit the pool configuration below through the Admin API. After publication, check application in the target group and verify request evidence.
+
+Alternatively, create the `PluginVersion` draft with `PUT /admin/v1/namespaces/{ns}/plugins/demo-score/versions/v1` using the [Admin REST API](../api/admin/v1/openapi.yaml):
 
 ```json
 {
