@@ -1,6 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+require_pass() {
+    awk '
+        {print}
+        /^=== RUN   TestGatewayComparisonContainer$/ {runs++}
+        /^--- PASS: TestGatewayComparisonContainer [(][0-9.]+s[)]$/ {passes++}
+        /^--- (SKIP|FAIL):/ {bad=1}
+        END {exit !(runs == 1 && passes == 1 && !bad)}
+    '
+}
+
+if [[ ${1:-} == --self-test ]]; then
+    run='=== RUN   TestGatewayComparisonContainer'
+    pass='--- PASS: TestGatewayComparisonContainer (0.01s)'
+    printf '%s\n' "$run" "$pass" PASS | require_pass >/dev/null
+    for result in PASS "${pass/Container/Renamed}" "${pass/PASS/SKIP}" "${pass/PASS/FAIL}"; do
+        if printf '%s\n' "$run" "$result" PASS | require_pass >/dev/null; then
+            echo "Unexpected success for $result" >&2
+            exit 1
+        fi
+    done
+    exit 0
+fi
+
 endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
 if [[ "$endpoint" != unix://* || "${DOCKER_HOST:-$endpoint}" != unix://* ]]; then
     echo "A local Docker socket is required" >&2
@@ -34,7 +57,7 @@ run_phase() {
         -v "$tmp:/comparison:ro" "${args[@]}")
     docker exec -w /comparison -e INFERBRAID_COMPARISON_PHASE="$phase" \
         -e INFERBRAID_COMPARISON_KEY="$key" -e INFERBRAID_PERF_REPORT_DIR=/tmp/report "$cid" \
-        /comparison/probe -test.v -test.timeout=100s -test.run='^TestGatewayComparisonContainer$'
+        /comparison/probe -test.v -test.timeout=100s -test.run='^TestGatewayComparisonContainer$' | require_pass
     docker rm -f "$cid" >/dev/null
     cid=
 }

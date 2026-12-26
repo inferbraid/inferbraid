@@ -130,7 +130,8 @@ loopback ports 19080–19082, one CPU, 1536 MiB and 256 PIDs. These are limits
 for a functional test. CPU time, memory consumption and capacity are unknown.
 
 ```sh
-go test -count=1 -v ./tests/perf -run '^TestGatewayComparisonCore$'
+tests/perf/compare.sh --self-test
+go test -count=1 -v ./tests/perf -run '^Test(ComparisonAnswer|GatewayComparisonCore)$'
 tests/perf/compare.sh
 ```
 
@@ -150,8 +151,15 @@ Shared layers, download sizes and production dependencies can differ.
 | [Apache APISIX 3.21.0](https://github.com/apache/apisix/releases/tag/3.21.0) [Apache-2.0](https://github.com/apache/apisix/blob/3.21.0/LICENSE) | Standalone YAML data plane, one worker, ai-proxy-multi endpoint override, no etcd | `apache/apisix:3.21.0-debian` 494581184 |
 
 All paths reuse the synthetic `mock-gpt` request, mock servers and Chat reader.
-Each call must reach exactly the selected mock once and return text. SSE must
-also reach a terminal [DONE] and EOF without an error event. The fixture emits
+Every phase must exit successfully and log exactly one run and explicit pass
+for TestGatewayComparisonContainer. The shell self-test rejects missing,
+renamed, skipped and failed results even with a package-level PASS.
+Each call must reach exactly the selected mock once. JSON must return the
+full mock reply including the upstream model and prompt. SSE must concatenate
+to exactly `perf` across the fixture's single-line data events. Both require
+one choice ending with `finish_reason=stop`. SSE also requires [DONE] and EOF
+without an error event. TestComparisonAnswer exercises truncation, abnormal
+finish reasons, missing terminators and content after stop. The fixture emits
 a stop chunk before usage because LiteLLM rejected the original stream without
 a finish reason even though it terminated. A wrong-key Core request must return
 401 with zero hits. To check the routing assertion, temporarily change the A
