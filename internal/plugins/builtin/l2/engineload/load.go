@@ -7,7 +7,7 @@ import (
 	"math"
 
 	"github.com/inferbraid/inferbraid/internal/backendpool"
-
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	"github.com/inferbraid/inferbraid/internal/dataplane/signals"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/metrics/common"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -47,7 +47,19 @@ func (i *instance) Score(ctx context.Context, in plugin.L2DecisionInput) (plugin
 	if len(in.Candidates) > backendpool.MaxEngineEndpoints {
 		return plugin.ScoreResult{}, nil
 	}
-	values, err := store.EngineValues(ctx, in.Candidates, i.metric)
+	values, evidence, err := store.EngineValues(ctx, in.Candidates, i.metric)
+	if trace, r := attribution.Invocation(ctx); trace != nil && err == nil {
+		call, _ := plugin.CallFrom(ctx)
+		r.MountID, r.Stage, r.PoolID = call.MountID, plugin.StageScore, in.PoolID
+		r.Phase, r.Result = "engine_lookup", evidence.Result
+		r.EndpointID, r.EndpointGeneration = evidence.EndpointID, evidence.Generation
+		r.SignalName, r.SignalSource = i.metric, evidence.Source
+		r.SignalAgeKnown = evidence.AgeKnown
+		if evidence.AgeKnown {
+			r.SignalAgeMillis = evidence.Age.Milliseconds()
+		}
+		trace.Publish(r)
+	}
 	if err != nil || values == nil {
 		return plugin.ScoreResult{}, err
 	}

@@ -25,7 +25,7 @@
 | 外置准入与观察插件 | 已实现 | 通过本地 gRPC 挂载第三方 RequestAdmit（按调用方做 RPM / 并发限制，计数器放在插件自有的 Redis 等存储，Core 不依赖 Redis）与 Observer（异步、有界、尽力而为地投递版本化用量事件）。拒绝返回 429 且零上游调用，必需插件缺失时失败关闭返回 503。 |
 | 配置管理与运维 | 已实现 | 通过内置 Dashboard 管理配置和查看状态，使用 Dashboard、CLI 或 Admin REST 确认发布和回滚。合并模式支持路由解释（Explain）。 |
 | 可用性与生命周期 | 已实现 | 发布版本化计划，在可安全重试时跨池切换，并对待替换实例摘流。能否无损摘流取决于入口配置。 |
-| 引擎信号 | 模拟验证 | 静态自托管池的 `metricsCollectors` 仅挂载一个默认配置的 `vllm@builtin` 或 `sglang@builtin`。每 5 秒采集端点同源 `/metrics`，禁止重定向，最多 4 MiB。可选 L2 Score `engine-load@builtin` 支持 `{"metric":"queue"}`、`kv_usage` 或 `prefix_ratio`。任一候选缺失、过期（15 秒）或换代即跳过该评分。GPU 缓存占用、聚合前缀命中率不能证明 GPU 利用率或单请求缓存命中。[模拟网关测试](../tests/e2e/full/engine_load_test.go)。 |
+| 引擎信号 | 模拟验证 | 静态自托管池的 `metricsCollectors` 仅挂载一个默认配置的 `vllm@builtin` 或 `sglang@builtin`。每 5 秒采集端点同源 `/metrics`，禁止重定向，最多 4 MiB。可选 L2 Score `engine-load@builtin` 支持 `{"metric":"queue"}`、`kv_usage` 或 `prefix_ratio`。任一候选缺失、过期（15 秒）或换代即跳过该评分。GPU 缓存占用、聚合前缀命中率不能证明 GPU 利用率或单请求缓存命中。[模拟网关测试](../tests/e2e/full/engine_load_test.go) · [队列对照](engine-comparison.zh-CN.md)。 |
 | GPU 和会话偏好 | 模拟验证 | `engine-load@builtin` 的 `gpu_percent` 使用同源单条 `DCGM_FI_DEV_GPU_UTIL`（0–100），多设备序列立即撤销对应端点代次的旧 GPU 值，直到所有候选恢复新鲜单序列才重新评分。可选 L2 Score `session-sticky@builtin` 仅允许 `{"sessionHeader":"X-InferBraid-Session"}`。评分插件只收到按命名空间、主体和路由隔离的摘要。忽略缺失、重复、凭证、不可打印或超过 128 字节的提示。会话亲和不授予状态所有权。 Admin Explain 没有在线会话摘要，会标记 `affinity_hint_absent`，选中端点可能与在线请求不同。 |
 | 可观测性与用量 | 已实现 | 查看指标和脱敏事件，收集上游报告的 Token 用量。Core 不做计费。 |
 | Dashboard 运维控制台 | 已实现 | 使用内嵌控制台的观测 / 接入 / 配置 / 运维四个分区、Schema 驱动的插件表单、厂商预设、上游测活与模型同步、发布历史与回滚、撤销管理；提供中英文界面和浅色 / 深色 / 跟随系统主题。 |
