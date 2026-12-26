@@ -11,14 +11,14 @@ repository="${IMAGE_REPOSITORY:-ghcr.io/inferbraid/inferbraid/core}"
 image="${repository}:${version}"
 artifact="inferbraid-${version}-${goos}-${goarch}"
 
-if [[ ! "$version" =~ ^[A-Za-z0-9._-]+$ ]]; then
-  echo "ERROR: VERSION must be a valid OCI tag [A-Za-z0-9._-]+" >&2
+if [[ ! "$version" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ || "$version" == latest || "$version" == stable ]]; then
+  echo "ERROR: VERSION must be a valid OCI tag other than latest or stable" >&2
   exit 1
 fi
 
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
   echo "DRY RUN (not build evidence): require dist/$artifact and dist/$artifact.sha256"
-  echo "DRY RUN (not build evidence): docker build --file deploy/core/Dockerfile --build-arg VERSION=$version --build-arg BINARY=dist/$artifact --tag $image ."
+  echo "DRY RUN (not build evidence): docker build --load --platform $goos/$goarch --file deploy/core/Dockerfile --build-arg VERSION=$version --build-arg BINARY=dist/$artifact --tag $image ."
   exit 0
 fi
 
@@ -35,6 +35,8 @@ fi
 
 build_args=(
   build
+  --load
+  --platform "$goos/$goarch"
   --file deploy/core/Dockerfile
   --build-arg "VERSION=$version"
   --build-arg "BINARY=dist/$artifact"

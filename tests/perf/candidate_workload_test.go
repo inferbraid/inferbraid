@@ -83,6 +83,12 @@ func (w candidateWorkload) measure(ctx context.Context, timeout time.Duration, r
 	if err != nil {
 		return candidateMeasurement{}, err
 	}
+	return w.measureSlots(ctx, count, timeout, run)
+}
+
+// measureSlots also supports a homogeneous JSON replay after separate validation.
+func (w candidateWorkload) measureSlots(ctx context.Context, count int, timeout time.Duration, run func(context.Context, bool, int, int) candidateSample) (candidateMeasurement, error) {
+	var err error
 	if timeout <= 0 {
 		return candidateMeasurement{}, errors.New("missing arrival timeout")
 	}
