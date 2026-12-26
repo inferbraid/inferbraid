@@ -16,7 +16,7 @@ function plugin(overrides: Partial<BuiltinPluginInfo> & { name: string }): Built
 
 const catalog: BuiltinPluginInfo[] = [
   plugin({ name: 'healthy', stages: ['Filter'] }),
-  plugin({ name: 'least-request', stages: ['Filter', 'Score'], configSchema: { type: 'object', properties: { mode: { type: 'string' } } } }),
+  plugin({ name: 'least-request', stages: ['Filter', 'Score'], schemaStatus: 'approved', sensitivePolicy: 'deny', configSchema: { type: 'object', properties: { mode: { type: 'string' } } } }),
   plugin({ name: 'pick', stages: ['Pick'] }),
   plugin({ name: 'session-sticky', stages: ['Score'], publishable: false, state: 'registered', note: 'not wired' }),
   plugin({ name: 'telemetry', category: 'observer', stages: ['ConsumeEvents'], publishable: false, state: 'host-managed', key: 'telemetry@builtin' }),
@@ -40,6 +40,12 @@ describe('dynamic plugin catalog', () => {
     expect(authPlugins(catalog).map((item) => item.key)).toEqual(['api-key@builtin'])
     expect(observerPlugins(catalog).map((item) => item.key)).toEqual(['access-log@builtin'])
     expect(schemaForPlugin(catalog, 'least-request@builtin')).toEqual({ type: 'object', properties: { mode: { type: 'string' } } })
+  })
+
+  it.each(['schemaStatus', 'sensitivePolicy'] as const)('withholds the editable schema without %s', (marker) => {
+    const entry = { ...catalog[1] }
+    delete entry[marker]
+    expect(schemaForPlugin([entry], 'least-request@builtin')).toBeUndefined()
   })
 
   it('builds standard BackendPoolSpec drafts from provider presets', () => {
