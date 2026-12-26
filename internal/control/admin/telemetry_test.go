@@ -193,7 +193,7 @@ func TestFeatureVisibilityAndUnknownEvidence(t *testing.T) {
 			t.Fatal(res.Body)
 		}
 		if action == admin.PermissionExport {
-			if f["supported"] != false || f["enabled"] != nil {
+			if f["supported"] != true || f["queryable"] != false || f["enabled"] != nil {
 				t.Fatal(f)
 			}
 		} else if f["enabled"] != true || f["queryable"] != true {

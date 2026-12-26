@@ -74,7 +74,18 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if action == PermissionExport {
-			f["supported"], f["reason"] = false, "unsupported"
+			f["queryable"] = false
+			if g.Allows(action, "", s.localGroup()) {
+				grant, allowed := s.authorize(w, r, action, "", s.localGroup())
+				if !allowed {
+					return
+				}
+				s.exportEvidence(r.Context(), grant, f)
+				if !grant.live() {
+					denied(w)
+					return
+				}
+			}
 		}
 		features[key] = f
 		if action == PermissionLogs {

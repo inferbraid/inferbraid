@@ -57,7 +57,7 @@
 
 ### Admin 发布可见范围
 
-`GET /admin/v1/capabilities` 返回短时有效、不可缓存的当前授权视图。除 `telemetry.overview`、`telemetry.logs`、`telemetry.executions`、`telemetry.callerKeyStats`、`observer.export` 外，功能键使用动作名。缺少功能键不授予权限，空范围列表需配合全域标志判断。查询能力指内置读取接口，来源版本标识该接口的契约版本。缺少证据时，实际应用、时间覆盖、水位和丢弃数返回 null。暂不支持导出。每次请求均重新鉴权。
+`GET /admin/v1/capabilities` 返回短时有效、不可缓存的当前授权视图。除 `telemetry.overview`、`telemetry.logs`、`telemetry.executions`、`telemetry.callerKeyStats`、`observer.export` 外，功能键使用动作名。缺少功能键不授予权限，空范围列表需配合全域标志判断。查询能力指内置读取接口，来源版本标识该接口的契约版本。缺少证据时，实际应用、时间覆盖、水位和丢弃数返回 null。持有 `telemetry.export` 的调用者只能看到 `observer.export` 在本组授权域中的状态。经核验的已提交计划中，入口匹配且版本固定的外置 ConsumeEvents 挂载证明已启用，当前匹配的有效准入证明已应用。两者均不证明投递、落库或本地可查。每次请求均重新鉴权。
 
 持有组级 `status.read` 时可查询 `GET /admin/v1/release-groups/{group}/status`。组内至少有一个成员，且所有当前会话均已应用相同的提交版本与计划摘要、准入有效时，顶层 `converged` 才为 true。明确未收敛时返回 false。字段缺失表示未知，包括会话过期或本 CP 无法验证会话。全局状态仍需全局权限。
 
