@@ -26,6 +26,7 @@ import (
 
 type Manager struct {
 	namespace, group string
+	grants           kubeclient.SecretGrants
 	kube             *kubeclient.Client
 	admin            *adminclient.Client
 	rec              *controller.Reconciler
@@ -43,9 +44,9 @@ type Manager struct {
 	dynamicPools []controller.DeclarationSnapshot
 }
 
-func New(namespace, group string, kube *kubeclient.Client, admin *adminclient.Client, resync time.Duration) *Manager {
+func New(namespace, group string, kube *kubeclient.Client, admin *adminclient.Client, resync time.Duration, grants kubeclient.SecretGrants) *Manager {
 	rec := controller.NewReconciler(admin, controller.Config{ReleaseGroup: group})
-	rec.Secrets = kubeclient.SecretReader{Client: kube, Namespace: namespace}
+	rec.Secrets = kubeclient.NewSecretReader(kube, namespace, grants)
 	if admin != nil {
 		rec.Discovery = discovery.NewCoordinator(admin.Discovery(), "inferbraid-operator")
 	}
@@ -53,7 +54,7 @@ func New(namespace, group string, kube *kubeclient.Client, admin *adminclient.Cl
 		rec.Observer = kubeclient.PodObserver{Client: kube, Namespace: namespace}
 	}
 	return &Manager{
-		namespace: namespace, group: group, kube: kube, admin: admin, rec: rec, resync: resync,
+		grants: maps.Clone(grants), namespace: namespace, group: group, kube: kube, admin: admin, rec: rec, resync: resync,
 		kinds: kubeclient.DeclarationKinds(), dirty: make(chan struct{}, 1),
 		discoveryDirty: make(chan struct{}, 1), podsWake: make(chan struct{}, 1),
 	}
@@ -289,23 +290,23 @@ func (m *Manager) repair(ctx context.Context, before uint64) error {
 	var reconcileErr error
 	var dynamicPools []controller.DeclarationSnapshot
 	view, adminErr := m.admin.GetReleaseGroup(ctx, m.group)
+	reason := status.ReasonAdminUnavailable
+	if adminErr == nil && len(snapshots) > 0 {
+		adminErr = m.authorizeSnapshot(ctx, snapshots, view.CommittedRevision)
+		switch {
+		case errors.Is(adminErr, errSecretGrant):
+			reason = status.ReasonSecretScopeDenied
+		case errors.Is(adminErr, errDiscoveryScope):
+			reason = status.ReasonDiscoveryNotReady
+		case errors.Is(adminErr, errDeclarationScope):
+			reason = status.ReasonSyncFailed
+		}
+	}
 	for i, snapshot := range snapshots {
 		refs[i] = snapshot.Ref
 		if adminErr != nil {
-			evaluations[i] = degraded(snapshot.Ref.Generation, "", status.ReasonAdminUnavailable, adminErr.Error())
+			evaluations[i] = degraded(snapshot.Ref.Generation, "", reason, adminErr.Error())
 			continue
-		}
-		if snapshot.Entry != nil {
-			group := snapshot.Entry.Spec.ReleaseGroup
-			if group == "" {
-				group = adminv1.DefaultReleaseGroup
-			}
-			if group != m.group {
-				err := fmt.Errorf("entry declares release group %q, outside the Operator group %q", group, m.group)
-				reconcileErr = errors.Join(reconcileErr, err)
-				evaluations[i] = degraded(snapshot.Ref.Generation, "", status.ReasonSyncFailed, err.Error())
-				continue
-			}
 		}
 		evaluation, err := m.rec.ReconcileDeclaration(ctx, snapshot)
 		evaluations[i] = evaluation
@@ -382,4 +383,62 @@ func releaseFacts(generation int64, revision string, release adminv1.Release, vi
 		facts.AppliedMembers = view.Admission.AppliedMembers
 	}
 	return facts
+}
+
+var (
+	errSecretGrant      = errors.New("Credential binding outside Operator grant")
+	errDiscoveryScope   = errors.New("unsupported discovery source: only same-namespace Pod selectors are available for dynamic pools")
+	errDeclarationScope = errors.New("declaration outside Operator namespace or release group")
+)
+
+// Check the entire snapshot before reading material or writing any draft.
+// Core still checks ownership transactionally on every mutation.
+func (m *Manager) authorizeSnapshot(ctx context.Context, snapshots []controller.DeclarationSnapshot, base string) error {
+	for _, s := range snapshots {
+		if m.namespace == "" || m.group == "" || s.Ref.Namespace != m.namespace {
+			return errDeclarationScope
+		}
+		if s.Entry != nil {
+			group := s.Entry.Spec.ReleaseGroup
+			if group == "" {
+				group = adminv1.DefaultReleaseGroup
+			}
+			if group != m.group {
+				return errDeclarationScope
+			}
+		}
+		if c := s.Credential; c != nil {
+			ref, ok := m.grants[c.Name]
+			if !ok || ref != c.Spec.SecretRef {
+				return errSecretGrant
+			}
+		}
+		if p := s.BackendPool; p != nil {
+			if ns := p.Annotations[discovery.AnnotationNamespace]; ns != "" && ns != m.namespace {
+				return errDiscoveryScope
+			}
+			if p.Annotations[discovery.AnnotationService] != "" || (p.Spec.Discovery != nil && p.Spec.Discovery.ServiceName != "") {
+				return errDiscoveryScope
+			}
+			if controller.UsesDynamicDiscovery(p) {
+				source, err := discovery.ParsePoolSource(m.namespace, p.Spec, p.Annotations)
+				if err != nil || source.Kind != discovery.SourceKindSelector || source.Namespace != m.namespace {
+					return errDiscoveryScope
+				}
+			}
+		}
+	}
+	inventory, err := m.admin.GetReleaseInventory(ctx, m.group)
+	if err != nil {
+		return err
+	}
+	if inventory.BaseRevision != base {
+		return errors.New("release inventory base changed")
+	}
+	for _, o := range inventory.Objects {
+		if o.Namespace != m.namespace {
+			return errors.New("inventory outside Operator namespace")
+		}
+	}
+	return nil
 }

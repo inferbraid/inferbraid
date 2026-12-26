@@ -5,11 +5,13 @@ import (
 	"encoding/base64"
 	"fmt"
 	"sort"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/watch"
 
 	v1alpha1 "github.com/inferbraid/inferbraid/operator/api/v1alpha1"
@@ -117,11 +119,36 @@ func (w DeclarationStatusWriter) UpdateStatus(ctx context.Context, _ string, obj
 	return w.Client.UpdateStatus(ctx, value)
 }
 
+// SecretGrants binds each trusted Credential to one exact Secret key.
+type SecretGrants map[string]v1alpha1.SecretKeyReference
+
+func (g SecretGrants) Add(binding string) error {
+	credential, ref, _ := strings.Cut(binding, "=")
+	name, key, _ := strings.Cut(ref, ":")
+	if len(validation.IsDNS1123Subdomain(credential)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 || len(validation.IsConfigMapKey(key)) != 0 || name == "inferbraid-operator-control-plane-identity" {
+		return fmt.Errorf("expected Credential=Secret:key with a dedicated material Secret")
+	}
+	if _, ok := g[credential]; ok {
+		return fmt.Errorf("duplicate Credential binding")
+	}
+	g[credential] = v1alpha1.SecretKeyReference{Name: name, Key: key}
+	return nil
+}
+
 // SecretReader reads the one key named by a Credential without watching or
 // listing plaintext Secrets. Its scope is the same single namespace as the CRDs.
 type SecretReader struct {
+	allowed   map[v1alpha1.SecretKeyReference]bool
 	Client    *Client
 	Namespace string
+}
+
+func NewSecretReader(client *Client, namespace string, grants SecretGrants) SecretReader {
+	reader := SecretReader{Client: client, Namespace: namespace, allowed: make(map[v1alpha1.SecretKeyReference]bool, len(grants))}
+	for _, ref := range grants {
+		reader.allowed[ref] = true
+	}
+	return reader
 }
 
 func (s SecretReader) Authorized(namespace string) bool {
@@ -132,10 +159,16 @@ func (s SecretReader) Read(ctx context.Context, namespace, name, key string) ([]
 	if !s.Authorized(namespace) {
 		return nil, fmt.Errorf("cannot read Secret outside the Operator namespace")
 	}
+	if !s.allowed[v1alpha1.SecretKeyReference{Name: name, Key: key}] {
+		return nil, fmt.Errorf("Secret key is outside the Operator grant")
+	}
 	secrets := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
 	secret, err := s.Client.dynamic.Resource(secrets).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
+	}
+	if secret.GetNamespace() != namespace || secret.GetName() != name {
+		return nil, fmt.Errorf("unexpected Secret identity")
 	}
 	encoded, exists, err := unstructured.NestedString(secret.Object, "data", key)
 	if err != nil || !exists {
