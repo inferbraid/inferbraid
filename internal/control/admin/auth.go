@@ -122,7 +122,7 @@ func requestGrant(ctx context.Context) TokenGrant {
 var errScope = &adminv1.APIError{Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden}
 
 func (g TokenGrant) allowsEntry(group string) bool {
-	return len(g.ReleaseGroups) == 0 || group == "" || g.ReleaseGroups[group]
+	return len(g.ReleaseGroups) == 0 || g.ReleaseGroups[defaultReleaseGroup(group)]
 }
 
 func (g TokenGrant) visible(kind string, payload []byte) bool {
