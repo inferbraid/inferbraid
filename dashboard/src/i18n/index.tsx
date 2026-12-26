@@ -98,6 +98,13 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     root.style.colorScheme = resolvedTheme
   }, [resolvedTheme])
 
+  useEffect(() => {
+    const root = document.documentElement
+    const previous = root.lang
+    root.lang = locale
+    return () => { root.lang = previous }
+  }, [locale])
+
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next)
     writePreference(LOCALE_STORAGE_KEY, next)

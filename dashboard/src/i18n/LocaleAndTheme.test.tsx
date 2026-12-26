@@ -42,6 +42,7 @@ describe('dashboard locale and theme preferences', () => {
     expect(screen.getByText('Operate')).toBeInTheDocument()
 
     await user.click(screen.getByTestId('locale-zh-CN'))
+    expect(document.documentElement.lang).toBe('zh-CN')
     expect(await screen.findByText('观测')).toBeInTheDocument()
     expect(screen.getByText('接入与路由')).toBeInTheDocument()
     expect(screen.getByText('声明式配置')).toBeInTheDocument()
@@ -50,6 +51,7 @@ describe('dashboard locale and theme preferences', () => {
     expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('zh-CN')
 
     await user.click(screen.getByTestId('locale-en'))
+    expect(document.documentElement.lang).toBe('en')
     expect(await screen.findByText('Observe')).toBeInTheDocument()
     expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('en')
   })
