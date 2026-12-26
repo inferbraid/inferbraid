@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
@@ -35,6 +34,7 @@ type Server struct {
 	CredentialVersions CredentialVersionOpener
 	// ProbeHTTP is the host-controlled outbound client used by probe-upstream.
 	ProbeHTTP        *transport.HTTPClient
+	Executions       ExecutionReader
 	TelemetryStore   telemetry.Store
 	ReleaseSubmitter ReleaseSubmitter
 	// AppliedPlan and Explainer are optional I-03 diagnostics hooks.
@@ -92,6 +92,7 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /admin/v1/namespaces/{ns}/pools/{name}", s.handleGetPool)
 	s.Mux.HandleFunc("DELETE /admin/v1/namespaces/{ns}/pools/{name}", s.handleDeletePool)
 	s.Mux.HandleFunc("PUT /admin/v1/namespaces/{ns}/plugins/{name}/versions/{ver}", s.handlePutPlugin)
+	s.Mux.HandleFunc("GET /admin/v1/namespaces/{ns}/plugins/{name}/versions/{ver}/impact", s.handleImpact)
 	s.Mux.HandleFunc("GET /admin/v1/namespaces/{ns}/plugins/{name}/versions/{ver}", s.handleGetPlugin)
 	s.Mux.HandleFunc("DELETE /admin/v1/namespaces/{ns}/plugins/{name}/versions/{ver}", s.handleDeletePlugin)
 	s.Mux.HandleFunc("PUT /admin/v1/namespaces/{ns}/credentials/{name}", s.handlePutCredential)
@@ -130,6 +131,7 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("PUT /admin/v1/withdrawals/{id}/termination-confirmation", s.handleConfirmTermination)
 	s.Mux.HandleFunc("POST /admin/v1/diagnostics/explain", s.handleExplain)
 	s.Mux.HandleFunc("POST /admin/v1/namespaces/{ns}/diagnostics/probe-upstream", s.handleProbeUpstream)
+	s.Mux.HandleFunc("GET /admin/v1/telemetry/executions", s.handleExecutions)
 	s.Mux.HandleFunc("GET /admin/v1/telemetry/status", s.handleTelemetryStatus)
 	s.Mux.HandleFunc("GET /admin/v1/telemetry/overview", s.handleTelemetryOverview)
 	s.Mux.HandleFunc("GET /admin/v1/telemetry/logs", s.handleTelemetryLogs)
@@ -183,6 +185,8 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 		DisplayName      string          `json:"displayName,omitempty"`
 		Description      string          `json:"description,omitempty"`
 		Note             string          `json:"note,omitempty"`
+		SchemaStatus     string          `json:"schemaStatus"`
+		SensitivePolicy  string          `json:"sensitivePolicy"`
 		ConfigSchema     json.RawMessage `json:"configSchema,omitempty"`
 		ImplementationID string          `json:"implementationId,omitempty"`
 		CarrierProtocol  string          `json:"carrierProtocol,omitempty"`
@@ -220,16 +224,14 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 				description = m.Labels["description"]
 			}
 			var configSchema json.RawMessage
-			if raw := strings.TrimSpace(m.ConfigSchema); raw != "" {
-				var parsed any
-				if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-					slog.Warn("admin: invalid plugin config schema, omitting field",
-						"pluginKey", m.Key(), "reason", err)
-				} else {
-					configSchema = json.RawMessage(raw)
-				}
+			status, policy := schemaPolicy(m.Key(), m.ConfigSchema)
+			if status == "invalid" {
+				slog.Warn("admin: invalid plugin config schema, omitting field", "pluginKey", m.Key(), "reason", "invalid schema")
 			}
-			out = append(out, item{
+			if status == "approved" {
+				configSchema = json.RawMessage(m.ConfigSchema)
+			}
+			out = append(out, item{SchemaStatus: status, SensitivePolicy: policy,
 				Name:             m.Name,
 				Version:          m.Version,
 				Category:         string(m.Category),

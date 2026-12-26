@@ -178,8 +178,15 @@ func TestFeatureVisibilityAndUnknownEvidence(t *testing.T) {
 			Features        map[string]map[string]any
 			AsOf, ExpiresAt time.Time
 		}
-		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &view) != nil || len(view.Features) != 1 || !view.ExpiresAt.After(view.AsOf) {
+		want := 1
+		if action == admin.PermissionLogs {
+			want = 2
+		}
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &view) != nil || len(view.Features) != want || !view.ExpiresAt.After(view.AsOf) {
 			t.Fatal(res.Body)
+		}
+		if action == admin.PermissionLogs && view.Features["telemetry.executions"]["queryable"] != false {
+			t.Fatal(view.Features)
 		}
 		f := view.Features[key]
 		if f == nil || f["applied"] != nil || f["dropped"] != nil || f["coverage"] != nil || f["watermark"] != nil || strings.Contains(res.Body.String(), "hidden") || strings.Contains(res.Body.String(), "operationId") != (action == admin.PermissionLogs) {

@@ -91,8 +91,15 @@ func designSection42Operations() ([]string, []backendOperation) {
 			query:     []string{"from", "to", "namespace", "releaseGroup"},
 		},
 		{
+			group: groups[4], method: http.MethodGet, path: "/admin/v1/telemetry/executions",
+			permission:    adminv1.PermissionTelemetryLogsRead,
+			successStatus: http.StatusOK, successSchema: "ExecutionPage",
+			responses: telemetryResponses,
+			query:     []string{"namespace", "releaseGroup", "requestId", "attemptId"},
+		},
+		{
 			group: groups[4], method: http.MethodGet, path: "/admin/v1/telemetry/logs",
-			permission:    adminv1.PermissionTelemetryRead,
+			permission:    adminv1.PermissionTelemetryLogsRead,
 			successStatus: http.StatusOK, successSchema: "TelemetryLogPage",
 			responses: telemetryResponses,
 			query: []string{"from", "to", "namespace", "releaseGroup", "routeKey", "poolId", "subject",
@@ -155,7 +162,7 @@ func TestDesignSection42EndpointGroupsAreImplementedAndDocumented(t *testing.T) 
 	doc := loadAdminOpenAPI(t)
 	routes := adminRouteInventory(t)
 	groups, operations := designSection42Operations()
-	if len(groups) != 5 || len(operations) != 8 {
+	if len(groups) != 5 || len(operations) != 9 {
 		t.Fatalf("design section 4.2 enumeration changed: %d groups, %d operations", len(groups), len(operations))
 	}
 	seenGroups := map[string]bool{}
@@ -236,7 +243,7 @@ func TestDesignSection42EndpointGroupsAreImplementedAndDocumented(t *testing.T) 
 		}
 	}
 	// No extra documented or live telemetry operations may appear outside the
-	// four explicitly enumerated read-only queries.
+	// five explicitly enumerated read-only queries.
 	var documented, live []string
 	for path, item := range doc.Paths.Map() {
 		if strings.HasPrefix(path, "/admin/v1/telemetry/") {

@@ -73,6 +73,7 @@ func runServe(args []string) error {
 	tlsCA := fs.String("tls-ca", "", "PEM trusted CA bundle (required for cp/dp)")
 	wrappingKey := fs.String("wrapping-key-file", "", "credential wrapping key file (required by cp)")
 	adminToken := fs.String("admin-token", "", "Admin bearer token (development default: test-token)")
+	adminGrantsFile := fs.String("admin-grants-file", "", "restricted Admin grants JSON file")
 	adminTokenFile := fs.String("admin-token-file", "", "file containing the Admin bearer token; whitespace is trimmed")
 	operatorTokenFile := fs.String("operator-token-file", "", "file containing the dedicated CRD sync bearer token (merged/cp only)")
 	developmentPlugins := fs.Bool("development-plugins", false, "allow unsigned plugins in isolated development only")
@@ -120,6 +121,7 @@ func runServe(args []string) error {
 		WrappingKeyFile:        *wrappingKey,
 		AdminToken:             *adminToken,
 		Production:             *production,
+		AdminGrantsFile:        *adminGrantsFile,
 		AdminTokenFile:         *adminTokenFile,
 		OperatorTokenFile:      *operatorTokenFile,
 		DevelopmentPlugins:     *developmentPlugins,
@@ -166,6 +168,7 @@ Flags for serve:
   --tls-ca string          PEM trusted CA bundle (required for cp/dp)
   --wrapping-key-file      credential wrapping key file (required by cp)
   --admin-token string     Admin bearer token (development default: test-token)
+  --admin-grants-file      restricted Admin grants JSON file
   --admin-token-file       file containing the Admin bearer token; whitespace is trimmed
   --operator-token-file    file containing the dedicated CRD sync bearer token (merged/cp only)
   --development-plugins    allow unsigned plugins in isolated development only

@@ -140,6 +140,10 @@ func (s *Server) handlePutEntry(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, invalidArgumentError(err.Error()))
 		return
 	}
+	if m := input.PrimaryAuth; m != nil && m.Active == "jwt@builtin" {
+		writeAPIError(w, invalidArgumentError(errConfig.Error()))
+		return
+	}
 	current := s.currentEntryAuthConfig(r.Context(), namespace, name)
 	spec := input.EntrySpec
 	normalized, err := normalizeEntryAuthConfig(spec.PrimaryAuth, current)
@@ -944,6 +948,9 @@ func (s *Server) saveDeclaration(
 		if err != nil {
 			return err
 		}
+		if safeDeclaration(key.Kind, data) != nil {
+			return errConfig
+		}
 		expected := ""
 		if current.Revision != "" {
 			expected = current.Revision
@@ -966,6 +973,10 @@ func (s *Server) readDeclaration(w http.ResponseWriter, r *http.Request, key sto
 		return false
 	}
 	if !requestGrant(r.Context()).visible(key.Kind, object.Payload) {
+		denied(w)
+		return false
+	}
+	if safeDeclaration(key.Kind, object.Payload) != nil {
 		denied(w)
 		return false
 	}
@@ -1012,6 +1023,16 @@ func (s *Server) deleteAuthorizedDeclaration(w http.ResponseWriter, r *http.Requ
 		if err := GuardDeclaration(r.Context(), tx, key, current, adminv1.Source{}, "", nil); err != nil {
 			return err
 		}
+		if key.Kind == "PluginVersion" {
+			refs, err := draftRefs(r.Context(), tx, key, requestGrant(r.Context()), s.localGroup())
+			if err != nil {
+				return err
+			}
+			delete(refs, "permissions")
+			if len(refs) > 0 {
+				return errInUse
+			}
+		}
 		return tx.Delete(r.Context(), key, ifMatch)
 	})
 	if err != nil {
@@ -1023,6 +1044,10 @@ func (s *Server) deleteAuthorizedDeclaration(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errConfig):
+		writeAPIError(w, invalidArgumentError(errConfig.Error()))
+	case errors.Is(err, errInUse):
+		writeAPIError(w, &adminv1.APIError{Status: 409, Code: adminv1.ErrorConflict, Message: "plugin version in use"})
 	case errors.Is(err, errScope):
 		denied(w)
 	case errors.Is(err, errPreconditionMismatch), errors.Is(err, store.ErrConflict):

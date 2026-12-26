@@ -451,6 +451,9 @@ func decodeSelection(key store.Key, raw []byte, output any) error {
 			return invalidArgumentError(err.Error())
 		}
 	}
+	if safeDeclaration(key.Kind, raw) != nil {
+		return invalidArgumentError(errConfig.Error())
+	}
 	if err := json.Unmarshal(raw, output); err != nil {
 		return fmt.Errorf("decode selected %s %q: %w", key.Kind, key.Name, err)
 	}

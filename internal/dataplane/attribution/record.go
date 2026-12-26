@@ -5,6 +5,7 @@ import (
 	"context"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 )
@@ -12,6 +13,8 @@ import (
 // Record contains no request data, credentials, plugin output or raw errors.
 // Empty fields mean unavailable. Receiver identity is separate from execution.
 type Record struct {
+	FailureKind                                                              string
+	Observed                                                                 time.Time
 	ImplementationID, ReceiverImplementationID                               string
 	Namespace, ReleaseGroup, InstanceID, SessionGeneration, Revision, Digest string
 	RequestID, AttemptID, EventID, EventType                                 string
@@ -48,13 +51,14 @@ func (t *Trace) Publish(r Record) {
 		r.ImplementationID, r.ReceiverImplementationID, r.Namespace, r.ReleaseGroup, r.InstanceID, r.SessionGeneration, r.Revision, r.Digest,
 		r.RequestID, r.AttemptID, r.EventID, r.EventType, r.MountID, r.Stage, r.Implementation, r.Version, r.Carrier,
 		r.ReceiverMount, r.ReceiverStage, r.Receiver, r.ReceiverVersion, r.ReceiverCarrier,
-		r.Phase, r.Result, r.PoolID, r.EndpointID,
+		r.FailureKind, r.Phase, r.Result, r.PoolID, r.EndpointID,
 	} {
 		if len(v) > 256 {
 			t.Buffer.dropped.Add(1)
 			return
 		}
 	}
+	r.Observed = time.Now()
 	select {
 	case t.Buffer.records <- r:
 	default:

@@ -28,6 +28,8 @@ type ExecutionFact struct {
 	ImplementationID         string `json:"implementationId,omitempty"`
 	Version                  string `json:"version,omitempty"`
 	Carrier                  string `json:"carrier,omitempty"`
+	FailureKind              string `json:"failureKind,omitempty"`
+	EventType                string `json:"eventType,omitempty"`
 	Phase                    string `json:"phase,omitempty"`
 	Result                   string `json:"result,omitempty"`
 	PoolID                   string `json:"poolId,omitempty"`

@@ -425,10 +425,59 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /admin/v1/telemetry/executions:
+    get:
+      summary: Read bounded host execution facts in one explicit scope
+      x-inferbraid-permission: telemetry.logs.read
+      parameters:
+        - {in: query, name: namespace, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {in: query, name: requestId, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {in: query, name: attemptId, required: false, schema: {type: string, minLength: 1, maxLength: 256}}
+        - {in: query, name: releaseGroup, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      responses:
+        "200":
+          description: Authorized evidence
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecutionPage"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /admin/v1/namespaces/{ns}/plugins/{name}/versions/{ver}/impact:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Name"
+      - $ref: "#/components/parameters/Version"
+    get:
+      summary: Compare draft mounts with the committed group baseline, requiring releases.read and dependency reads
+      x-inferbraid-permission: plugins.read
+      parameters:
+        - {in: query, name: releaseGroup, required: true, schema: {type: string, minLength: 1, maxLength: 256}}
+      responses:
+        "200":
+          description: Authorized evidence
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PluginImpact"
+        "400":
+          $ref: "#/components/responses/InvalidArgument"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /admin/v1/telemetry/logs:
     get:
-      summary: List redacted telemetry request logs
-      x-inferbraid-permission: telemetry.read
+      summary: List redacted telemetry request logs (requestId requires namespace and releaseGroup)
+      x-inferbraid-permission: telemetry.logs.read
       parameters:
         - in: query
           name: from
@@ -617,6 +666,10 @@ paths:
       responses:
         "204":
           description: Deleted
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "412":
           $ref: "#/components/responses/PreconditionFailed"
   /admin/v1/namespaces/{ns}/pools/{name}:
@@ -2050,6 +2103,62 @@ components:
           $ref: "#/components/schemas/PluginMounts"
         postSchedule:
           $ref: "#/components/schemas/PluginMounts"
+    ExecutionPage:
+      type: object
+      required: [items, sourceVersion, asOfUnixMs, retentionMs, watermarkUnixMs, dropped, truncated]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/ExecutionFact"}}
+        sourceVersion: {type: string}
+        asOfUnixMs: {type: integer, format: int64}
+        retentionMs: {type: integer, format: int64}
+        watermarkUnixMs: {type: integer, format: int64, nullable: true}
+        dropped: {type: integer, format: int64, nullable: true}
+        truncated: {type: boolean}
+        reason: {type: string}
+    ExecutionFact:
+      type: object
+      required: [observedUnixMs, durationUs]
+      properties:
+        namespace: {type: string}
+        releaseGroup: {type: string}
+        requestId: {type: string}
+        attemptId: {type: string}
+        instanceId: {type: string}
+        sessionGeneration: {type: string}
+        revision: {type: string}
+        digest: {type: string}
+        mountId: {type: string}
+        stage: {type: string}
+        implementation: {type: string}
+        implementationId: {type: string}
+        version: {type: string}
+        carrier: {type: string}
+        failureKind: {type: string}
+        eventType: {type: string}
+        phase: {type: string}
+        result: {type: string}
+        poolId: {type: string}
+        endpointId: {type: string}
+        receiver: {type: string}
+        receiverImplementationId: {type: string}
+        observedUnixMs: {type: integer, format: int64}
+        durationUs: {type: integer, format: int64, nullable: true}
+    PluginImpact:
+      type: object
+      required: [inUse, items]
+      properties:
+        baseline: {type: string}
+        inUse: {type: boolean}
+        items: {type: array, items: {$ref: "#/components/schemas/MountImpact"}}
+    MountImpact:
+      type: object
+      required: [kind, name, version, path, change]
+      properties:
+        kind: {type: string}
+        name: {type: string}
+        version: {type: string}
+        path: {type: string}
+        change: {type: string}
     PluginMounts:
       type: array
       items:
@@ -2463,6 +2572,8 @@ components:
         displayName: { type: string }
         description: { type: string }
         note: { type: string }
+        schemaStatus: {type: string, enum: [approved, missing, invalid, unapproved]}
+        sensitivePolicy: {type: string, enum: [deny, unknown]}
         configSchema:
           type: object
           description: Parsed JSON Schema for publishable plugin configuration.

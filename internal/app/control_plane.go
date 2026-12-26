@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/inferbraid/inferbraid/internal/control/telemetry"
 	"net"
 	"net/http"
 	"sort"
@@ -81,6 +82,7 @@ type remoteSession struct {
 }
 
 type controlPlaneRuntime struct {
+	evidence      *telemetry.ExecutionStore
 	store         storeapi.Store
 	group         string
 	serviceID     string
@@ -188,6 +190,9 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 		RequestTimeout: opt.RequestTimeout,
 		AllowLoopback:  opt.AllowLoopback,
 	})
+	if err := bindRestricted(adminServer, opt); err != nil {
+		return err
+	}
 	telRuntime, err := startTelemetryRuntime(ctx, opt, nil)
 	if err != nil {
 		return err
@@ -199,6 +204,8 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	}()
 	if telRuntime != nil {
 		adminServer.TelemetryStore = telRuntime.store
+		runtime.evidence = &telemetry.ExecutionStore{}
+		adminServer.Executions = runtime.evidence
 	}
 	adminServer.ReleaseSubmitter = submitter
 	adminServer.Withdrawals = withdrawalSvc
