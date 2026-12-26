@@ -28,7 +28,7 @@ func (f *suiteAdmin) PutEntryWithAuthMode(_ context.Context, namespace, name, _ 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	entry := adminv1.Entry{
-		Meta:     adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-1"},
+		Meta:     adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-1", Source: adminv1.Source{Kind: "crd", ExternalID: "uid-entry", Generation: "1"}},
 		Spec:     spec,
 		AuthMode: authMode,
 	}

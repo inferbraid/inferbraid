@@ -35,7 +35,9 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 	var failLists atomic.Bool
 	kube := testKube(t, declaration(t, &v1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "team", UID: "entry-1", Generation: 1},
-		Spec:       v1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{Host: "example.com"}},
+		Spec: v1alpha1.EntrySpec{AuthMode: "public", EntrySpec: adminv1.EntrySpec{
+			MatchMode: "by_model", PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin"}, Host: "example.com",
+		}},
 	}, "Entry"))
 	failLists.Store(true)
 	kube.PrependReactor("list", "backendpools", func(ktesting.Action) (bool, runtime.Object, error) {
@@ -70,8 +72,8 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 	waitFor(t, func() bool { return control.Ready() && api.releaseCount() == 1 })
 
 	mirrored, err := api.client.GetEntry(ctx, "team", "chat")
-	if err != nil || mirrored.AuthMode != "" {
-		t.Fatalf("omitted authMode must stay unset in Admin: mode=%q, err=%v", mirrored.AuthMode, err)
+	if err != nil || mirrored.AuthMode != "public" {
+		t.Fatalf("public authMode must survive in Admin: mode=%q, err=%v", mirrored.AuthMode, err)
 	}
 	resource := kube.Resource(v1alpha1.GroupVersion.WithResource("entries")).Namespace("team")
 	current, err := resource.Get(ctx, "chat", metav1.GetOptions{})
@@ -122,7 +124,9 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 	}
 	if _, err := resource.Create(ctx, declaration(t, &v1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "team", UID: "entry-2", Generation: 1},
-		Spec:       v1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{Host: "new.example.com"}},
+		Spec: v1alpha1.EntrySpec{AuthMode: "public", EntrySpec: adminv1.EntrySpec{
+			MatchMode: "by_model", PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin"}, Host: "new.example.com",
+		}},
 	}, "Entry"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -148,12 +152,18 @@ func TestControllerUsesExplicitCoreSelectionsAndRotatesOnlyReferencedSecret(t *t
 		return metav1.ObjectMeta{Name: name, Namespace: "team", UID: types.UID(name), Generation: 1}
 	}
 	kube := testKube(t,
-		declaration(t, &v1alpha1.Entry{ObjectMeta: m("chat")}, "Entry"),
-		declaration(t, &v1alpha1.ModelRoute{ObjectMeta: m("model"), Spec: v1alpha1.ModelRouteSpec{EntryRef: "chat"}}, "ModelRoute"),
-		declaration(t, &v1alpha1.BackendPool{ObjectMeta: m("mock"), Spec: adminv1.BackendPoolSpec{
+		declaration(t, &v1alpha1.Entry{ObjectMeta: m("chat"), Spec: v1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{MatchMode: "by_model"}}}, "Entry"),
+		declaration(t, &v1alpha1.ModelRoute{ObjectMeta: m("model"), Spec: v1alpha1.ModelRouteSpec{
+			EntryRef: "chat", ModelRouteSpec: adminv1.ModelRouteSpec{
+				OperationID: "chat", Targets: []adminv1.RouteTarget{{Pool: "mock", Weight: 1}},
+			},
+		}}, "ModelRoute"),
+		declaration(t, &v1alpha1.BackendPool{ObjectMeta: m("mock"), Spec: adminv1.BackendPoolSpec{Protocol: adminv1.PluginMount{Active: "openai@builtin"}, Kind: "self_hosted",
 			StaticEndpoints: []adminv1.Endpoint{{ID: "one", Address: "mock.example.com", Selectable: true}},
 		}}, "BackendPool"),
-		declaration(t, &v1alpha1.PluginVersion{ObjectMeta: m("audit"), Spec: adminv1.PluginVersionSpec{Version: "v1"}}, "PluginVersion"),
+		declaration(t, &v1alpha1.PluginVersion{ObjectMeta: m("audit"), Spec: adminv1.PluginVersionSpec{
+			Version: "v1", Category: "observer", Carrier: "builtin", ImplementationID: "audit", Stages: []string{"Observe"},
+		}}, "PluginVersion"),
 		declaration(t, &v1alpha1.Credential{ObjectMeta: m("key"), Spec: v1alpha1.CredentialSpec{
 			SecretRef: v1alpha1.SecretKeyReference{Name: "token", Key: "value"},
 		}}, "Credential"),
@@ -213,7 +223,7 @@ func TestControllerReportsDynamicDiscoveryUnavailableWithoutSendingInventory(t *
 	defer cancel()
 	kube := testKube(t, declaration(t, &v1alpha1.BackendPool{
 		ObjectMeta: metav1.ObjectMeta{Name: "k8s", Namespace: "team", UID: "pool-1", Generation: 1},
-		Spec:       adminv1.BackendPoolSpec{Discovery: &adminv1.DiscoverySpec{DefinitionRevision: "v1"}},
+		Spec:       adminv1.BackendPoolSpec{Protocol: adminv1.PluginMount{Active: "openai@builtin"}, Discovery: &adminv1.DiscoverySpec{DefinitionRevision: "v1"}},
 	}, "BackendPool"))
 	control := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
 	done := make(chan struct{})
@@ -261,7 +271,7 @@ func TestControllerWatchesPodsAndPushesDynamicDiscoveryWithoutExtraRelease(t *te
 	kube := testKubeWithPods(t,
 		declaration(t, &v1alpha1.BackendPool{
 			ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: "team", UID: "k8s-pool-uid", Generation: 1},
-			Spec: adminv1.BackendPoolSpec{
+			Spec: adminv1.BackendPoolSpec{Protocol: adminv1.PluginMount{Active: "openai@builtin"},
 				Kind: "self_hosted",
 				Discovery: &adminv1.DiscoverySpec{
 					Source:   "selector",

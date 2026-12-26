@@ -56,12 +56,11 @@ func (f *fakeAdmin) PutEntryWithAuthMode(_ context.Context, namespace, name, _ s
 	entry := adminv1.Entry{
 		Meta: adminv1.ResourceMeta{
 			Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-entry-1",
-			Source: adminv1.Source{Kind: "crd", ExternalID: "", Generation: ""},
+			Source: adminv1.Source{Kind: "crd", ExternalID: "entry-uid", Generation: "3"},
 		},
 		Spec:     spec,
 		AuthMode: authMode,
 	}
-	// Source is filled by caller expectations in Get; store placeholder then overlay in tests via direct map.
 	f.entries[f.key(namespace, name)] = entry
 	return entry, nil
 }
@@ -90,8 +89,11 @@ func (f *fakeAdmin) PutPool(_ context.Context, namespace, name, _ string, spec a
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	pool := adminv1.BackendPool{
-		Meta: adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-pool-1"},
+		Meta: adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-pool-1", Source: adminv1.Source{Kind: "crd", ExternalID: "pool-uid", Generation: "1"}},
 		Spec: spec,
+	}
+	if _, exists := f.pools[f.key(namespace, name)]; exists {
+		pool.Meta.Source.Generation = "2"
 	}
 	f.pools[f.key(namespace, name)] = pool
 	return pool, nil
@@ -129,7 +131,7 @@ func (f *fakeAdmin) PutCredential(_ context.Context, namespace, name, _ string, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cred := adminv1.Credential{
-		Meta: adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-cred-1"},
+		Meta: adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-cred-1", Source: adminv1.Source{Kind: "crd", ExternalID: "cred-uid", Generation: "1"}},
 	}
 	f.credentials[f.key(namespace, name)] = cred
 	return cred, nil
@@ -248,11 +250,10 @@ func TestReconcileEntryAcceptedAndBatchPublishPartialNotProgrammed(t *testing.T)
 
 	entry := &operatorv1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "chat", UID: types.UID("entry-uid"), Generation: 3},
-		Spec: operatorv1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{
-			Listener: "public", Host: "api.example.com", PathPrefix: "/v1", MatchMode: "prefix", Protocol: adminv1.PluginMount{Active: "openai@v1"},
+		Spec: operatorv1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{
+			Listener: "public", Host: "api.example.com", PathPrefix: "/v1", MatchMode: "by_model", Protocol: adminv1.PluginMount{Active: "openai@v1"},
 		}},
 	}
-	// Seed source identity on put by wrapping: update after put.
 	eval, err := rec.ReconcileDeclaration(context.Background(), controller.DeclarationSnapshot{
 		Ref:   controller.ObjectRef{Namespace: "ns", Kind: controller.KindEntry, Name: "chat", UID: "entry-uid", Generation: 3},
 		Entry: entry,
@@ -260,12 +261,6 @@ func TestReconcileEntryAcceptedAndBatchPublishPartialNotProgrammed(t *testing.T)
 	if err != nil {
 		t.Fatalf("ReconcileDeclaration: %v", err)
 	}
-	// Patch stored source for ownership tests.
-	admin.mu.Lock()
-	stored := admin.entries["ns/chat"]
-	stored.Meta.Source = adminv1.Source{Kind: "crd", ExternalID: "entry-uid", Generation: "3"}
-	admin.entries["ns/chat"] = stored
-	admin.mu.Unlock()
 
 	if !conditionTrue(eval, status.ConditionAccepted) {
 		t.Fatalf("expected Accepted: %#v", eval)
@@ -431,4 +426,29 @@ func conditionReason(eval status.Evaluation, condType, reason string) bool {
 		}
 	}
 	return false
+}
+
+func TestReceiptCannotAuthorizeForeignOrStaleDraft(t *testing.T) {
+	for _, source := range []adminv1.Source{
+		{Kind: "admin", ExternalID: "other"},
+		{Kind: "crd", ExternalID: "other", Generation: "2"},
+		{Kind: "crd", ExternalID: "entry-uid", Generation: "4"},
+		{Kind: "crd", ExternalID: "entry-uid", Generation: "invalid"},
+	} {
+		admin := newFakeAdmin()
+		prior := adminv1.ResourceMeta{Revision: "old", Source: source}
+		admin.entries["ns/chat"] = adminv1.Entry{Meta: prior}
+		rec := controller.NewReconciler(admin, controller.Config{})
+		snapshot := controller.DeclarationSnapshot{
+			Ref: controller.ObjectRef{Kind: controller.KindEntry, Namespace: "ns", Name: "chat", UID: "entry-uid", Generation: 3},
+			Entry: &operatorv1alpha1.Entry{
+				Spec:   operatorv1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{MatchMode: "by_path"}},
+				Status: operatorv1alpha1.DeclarationStatus{AdminRevision: "old"},
+			},
+		}
+		ev, err := rec.ReconcileDeclaration(t.Context(), snapshot)
+		if err == nil || ev.Programmed || ev.AdminRevision != "" || admin.entries["ns/chat"].Meta != prior {
+			t.Errorf("invalid source accepted or overwritten: %+v", source)
+		}
+	}
 }

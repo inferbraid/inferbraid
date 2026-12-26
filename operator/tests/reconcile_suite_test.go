@@ -32,12 +32,12 @@ func TestReconcileStateMachineWithFakes(t *testing.T) {
 
 	entry := &operatorv1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "demo", Name: "edge", UID: types.UID("uid-entry"), Generation: 1},
-		Spec: operatorv1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{
+		Spec: operatorv1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{
 			ReleaseGroup: "default",
 			Listener:     "public",
 			Host:         "demo.example.com",
 			PathPrefix:   "/v1",
-			MatchMode:    "prefix",
+			MatchMode:    "by_model",
 			Protocol:     adminv1.PluginMount{Active: "openai@v1"},
 		}},
 	}
