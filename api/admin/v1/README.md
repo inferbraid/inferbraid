@@ -93,3 +93,11 @@ values and must remain in removed on later submissions while absent.
 They leave the plan only. Their drafts and ownership remain protected.
 Legacy writers can still submit all receipts without inventory. They cannot
 retire members. An empty group requires a separate authorized exit.
+
+Inventory uses the public kind `Credential`. Both `GET /admin/v1/status`
+and `GET /admin/v1/release-groups/{group}/status` return the exclusive
+writer's group projection. Match releaseGroup, committedRevision and
+committedPlanDigest to the target before reading `admission.admittedMembers`
+and `admission.appliedMembers`. Require both counts to be equal and positive.
+Missing evidence is unknown. Empty legacy collections contain no member data.
+These counts do not prove observed traffic.

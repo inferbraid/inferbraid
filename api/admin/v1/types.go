@@ -535,6 +535,13 @@ type Status struct {
 	ReleaseGroups []ReleaseGroupStatus `json:"releaseGroups"`
 }
 
+// GroupAdmission counts ready, admitted members and the subset with
+// confirmed application of the current committed revision and digest.
+type GroupAdmission struct {
+	AdmittedMembers int `json:"admittedMembers"`
+	AppliedMembers  int `json:"appliedMembers"`
+}
+
 type ReleaseGroupStatus struct {
 	ReleaseGroup    string `json:"releaseGroup"`
 	DesiredRevision string `json:"desiredRevision"`

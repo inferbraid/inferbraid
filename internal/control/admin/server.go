@@ -265,7 +265,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request) {
-	_, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", r.PathValue("group"))
+	grant, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", r.PathValue("group"))
 	if !ok {
 		return
 	}
@@ -274,6 +274,14 @@ func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 	group := r.PathValue("group")
+	if grant.AllowCRDSource {
+		if group != s.localGroup() {
+			denied(w)
+			return
+		}
+		s.ServeWriterStatus(w, r)
+		return
+	}
 	reader, ok := s.Coordinator.(ReleaseCoordinatorSnapshot)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "release_group_not_found"})

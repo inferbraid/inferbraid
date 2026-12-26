@@ -229,7 +229,10 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 			} {
 				check(http.MethodGet, path, "", "", nil, http.StatusUnauthorized)
 				check(http.MethodGet, path, localAdminToken, "", nil, http.StatusUnauthorized)
-				check(http.MethodGet, path, operatorToken, "", nil, http.StatusOK)
+				statusBody, _ := check(http.MethodGet, path, operatorToken, "", nil, http.StatusOK)
+				if strings.HasSuffix(path, "/status") && (!bytes.Contains(statusBody, []byte(`"admission":`)) || bytes.Contains(statusBody, []byte("dataPlanes")) || bytes.Contains(statusBody, []byte("sessionGeneration")) || !bytes.Contains(statusBody, []byte(`"members":{}`))) {
+					t.Fatal("missing aggregate or exposed member data")
+				}
 			}
 			check(http.MethodPost, "/admin/v1/releases", operatorToken,
 				`{"requestId":"fixture-publication","releaseGroup":"unserved-group"}`, nil, http.StatusForbidden)

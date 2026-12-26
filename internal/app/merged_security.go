@@ -177,6 +177,10 @@ func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token 
 					})
 					return
 				}
+				if r.URL.Path == "/admin/v1/status" {
+					server.ServeWriterStatus(w, r)
+					return
+				}
 			} else if grant.Subject == "" && (strict || (token != "" && token != localAdminToken)) && !authorizeAppAdmin(w, r, token) {
 				return
 			}

@@ -99,7 +99,7 @@ func (s *Server) handleInventory(w http.ResponseWriter, r *http.Request) {
 			if !g.Allows(releaseReads[v.Key.Kind], v.Key.Namespace, group) {
 				return errScope
 			}
-			out.Objects = append(out.Objects, adminv1.ResourceSelection{Namespace: v.Key.Namespace, Kind: v.Key.Kind, Name: v.Key.Name, Revision: v.Revision})
+			out.Objects = append(out.Objects, inventorySelection(v))
 		}
 		return nil
 	})
@@ -227,4 +227,54 @@ func (s *Server) acceptedRequest(ctx context.Context, group, id string) (*releas
 		return nil, err
 	}
 	return found, nil
+}
+
+func inventorySelection(v receipt) adminv1.ResourceSelection {
+	kind := v.Key.Kind
+	if kind == "credential" {
+		kind = "Credential"
+	}
+	return adminv1.ResourceSelection{Namespace: v.Key.Namespace, Kind: kind, Name: v.Key.Name, Revision: v.Revision}
+}
+
+// ServeWriterStatus exposes the same bounded group proof on both listeners.
+func (s *Server) ServeWriterStatus(w http.ResponseWriter, r *http.Request) {
+	group := s.localGroup()
+	g, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", group)
+	if !ok {
+		return
+	}
+	if !g.AllowCRDSource || s.Coordinator == nil || s.Store == nil {
+		denied(w)
+		return
+	}
+	c, err := release.OpenCoordinator(r.Context(), group, s.Store, nil)
+	if err != nil {
+		writeAPIError(w, unavailableError("release status unavailable"))
+		return
+	}
+	snap := c.Snapshot()
+	if snap.Error != "" || snap.ReleaseGroup != group || !s.CurrentOperator(r.Context(), g) {
+		denied(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"releaseGroup": group, "committedRevision": snap.CommittedRevision, "committedPlanDigest": snap.CommittedPlanDigest,
+		"revocationWatermark": snap.RevocationWatermark, "admission": groupAdmission(snap),
+		"members": map[string]any{}, "releases": map[string]any{}, "commitRecords": []any{}, "planReferences": map[string]any{},
+	})
+}
+
+func groupAdmission(s release.Snapshot) adminv1.GroupAdmission {
+	var counts adminv1.GroupAdmission
+	for id, m := range s.Members {
+		if m.State != release.MemberReady || m.AdmissionGeneration == "" {
+			continue
+		}
+		counts.AdmittedMembers++
+		if id != "" && m.InstanceID == id && m.SessionGeneration != "" && !m.AwaitingApply && s.CommittedRevision != "" && s.CommittedPlanDigest != "" && m.AdmissionRevision == s.CommittedRevision && m.AppliedRevision == s.CommittedRevision && m.AppliedPlanDigest == s.CommittedPlanDigest {
+			counts.AppliedMembers++
+		}
+	}
+	return counts
 }

@@ -93,6 +93,7 @@ paths:
                 oneOf:
                   - $ref: "#/components/schemas/MergedStatus"
                   - $ref: "#/components/schemas/SplitStatus"
+                  - $ref: "#/components/schemas/ReleaseGroupSnapshot"
         "401":
           $ref: "#/components/responses/ListenerUnauthorized"
         "503":
@@ -2409,6 +2410,7 @@ components:
         prepared: { type: boolean }
         appliedRevision: { type: string }
     ReleaseGroupSnapshot:
+      description: Exclusive writers receive this projection on both status paths. Missing admission means unknown.
       type: object
       required: [releaseGroup, committedRevision, committedPlanDigest, revocationWatermark, members, releases, commitRecords, planReferences]
       properties:
@@ -2416,6 +2418,12 @@ components:
         committedRevision: { type: string }
         committedPlanDigest: { type: string }
         revocationWatermark: { type: integer, minimum: 0 }
+        admission:
+          type: object
+          required: [admittedMembers, appliedMembers]
+          properties:
+            admittedMembers: {type: integer, minimum: 0}
+            appliedMembers: {type: integer, minimum: 0, description: Admitted members confirmed on the committed revision and digest.}
         members: {type: object, maxProperties: 0}
         releases: {type: object, maxProperties: 0}
         commitRecords: {type: array, maxItems: 0, items: {type: object}}
