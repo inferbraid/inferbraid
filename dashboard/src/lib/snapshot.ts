@@ -147,6 +147,9 @@ function addLocalReference(refs: Set<string>, namespace: string, reference?: str
   }
 }
 
+export class ManagedSelectionError extends Error {}
+
 function selection(kind: ResourceKind, meta: ResourceMeta, name = meta.name): ResourceSelection {
+  if (['crd', 'gitops'].includes(meta.source?.kind?.toLowerCase())) throw new ManagedSelectionError()
   return { namespace: meta.namespace, kind, name, revision: meta.revision }
 }

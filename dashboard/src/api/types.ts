@@ -215,13 +215,16 @@ export interface ResourceSelection {
 }
 
 export interface PreviewRequest {
+  requestId: string
   releaseGroup: string
   baseRevision: string
   selections: ResourceSelection[]
 }
 
 export interface PreviewResponse {
-  plan: unknown
+  expiresAt?: string
+  previewRef?: string
+  plan?: unknown
   issues: Issue[] | null
   diff?: ReleaseDiff
 }
@@ -237,6 +240,7 @@ export interface ReleaseDiff {
 }
 
 export interface ReleaseRequest {
+  previewRef: string
   requestId: string
   releaseGroup: string
   baseRevision: string

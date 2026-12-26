@@ -602,9 +602,10 @@ export function createAdminFixtureFetch(state: FixtureState = createDefaultFixtu
     }
     if (path === '/admin/v1/releases/preview' && method === 'POST') {
       const preview: PreviewResponse = {
-        plan: { revision: 'cand-preview' },
+        previewRef: 'fixture-preview',
         issues: [],
         diff: {
+          candidateRevision: 'cand-new',
           added: [],
           changed: ['entry/default/chat'],
           removed: [],
