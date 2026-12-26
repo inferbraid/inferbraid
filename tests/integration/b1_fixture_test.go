@@ -186,6 +186,12 @@ func (r *b1Redis) waitRenew(t *testing.T, prev b1Lease) b1Lease {
 // repeats the release script but must not remove the same member again.
 func (r *b1Redis) checkRemovals(t *testing.T, leases ...b1Lease) {
 	t.Helper()
+	r.checkRemovalCounts(t, "", leases...)
+}
+
+// An orphaned active score expires naturally after Redis loses the owner key.
+func (r *b1Redis) checkRemovalCounts(t *testing.T, natural string, leases ...b1Lease) {
+	t.Helper()
 	r.run(t, "ECHO", "quota-end")
 	scanner := bufio.NewScanner(r.monitor)
 	counts := map[string]int{}
@@ -196,7 +202,12 @@ func (r *b1Redis) checkRemovals(t *testing.T, leases ...b1Lease) {
 				if r.run(t, "ZCARD", lease.key) != "0" {
 					t.Fatal("active lease after finish")
 				}
-				if counts[lease.id] != 1 {
+				want := 1
+				if lease.id == natural {
+					want = 0
+				}
+				t.Logf("lease=%s Redis removals=%d", lease.id, counts[lease.id])
+				if counts[lease.id] != want {
 					t.Fatalf("actual removals for %s: %d", lease.subject, counts[lease.id])
 				}
 			}
