@@ -4,7 +4,7 @@
 
 <h1 align="center">InferBraid</h1>
 
-<p align="center"><strong>用同一个模型名，接入自托管推理服务和外部模型 API。</strong></p>
+<p align="center"><strong>一站式 AI 推理网关，路由、限流与观测按需插拔。</strong></p>
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
