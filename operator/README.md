@@ -52,7 +52,8 @@ Current Core limits:
   `inventory.removed`. The next scan repeats these omissions, including after
   restart. Partial lists, rejected drafts and empty lists cannot clear a plan.
   A recreated name with another UID requires ownership resolution.
-- Dynamic pools can observe Pods by selector or EndpointSlices by Service.
+- Dynamic pools support same-namespace Pod selectors only. Service and
+  EndpointSlice sources block the snapshot before drafts or publication.
   The Operator writes inventory through Admin with a bound writer generation;
   Core never queries Kubernetes. Pools that cannot initialize discovery report
   `DiscoveryNotReady`. Static endpoints are part of the `BackendPool` draft
@@ -64,8 +65,10 @@ Current Core limits:
   so a verified Credential may get a new immutable version.
 - The server assigns release IDs. Look up a lost response by group and
   the original request ID, then use the returned release ID for status.
-  A steady repair uses one group inventory read and one release lookup
+  A nonempty steady repair uses two group inventory reads (before writes and before release) and one release lookup
   in addition to group status and declaration reads.
+
+See [writer isolation and rotation](isolation.md) · [中文](isolation.zh-CN.md).
 
 ## Test
 
