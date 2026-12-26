@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -23,7 +22,6 @@ type Config struct {
 	WriterID          string
 	FullRepairEvery   time.Duration
 	ReleaseGroup      string
-	BaseRevision      string
 	ObservationPrefix string
 }
 
@@ -39,14 +37,16 @@ type Reconciler struct {
 	Clock          Clock
 	Config         Config
 
+	// Keep only the latest lookup identity. Inventory is always re-read.
+	lastRequestID string
+	lastReleaseID string
+
 	mu             sync.Mutex
 	discoveryMu    sync.Mutex
 	receipts       map[string]string                    // Kubernetes UID -> last successful Admin write revision
-	projected      map[string]projectedDeclaration      // Kubernetes UID -> last accepted declaration
 	poolAdminUIDs  map[string]string                    // Kubernetes UID -> Control Plane BackendPool UID
 	pendingBatch   map[string]adminv1.ResourceSelection // key: kind/namespace/name@uid#generation
 	lastFullRepair time.Time
-	releases       *ReleaseTracker
 	observeSeq     atomic.Uint64
 }
 
@@ -70,10 +70,9 @@ func NewReconciler(admin AdminMirror, cfg Config) *Reconciler {
 		Clock:          realClock{},
 		Config:         cfg,
 		receipts:       map[string]string{},
-		projected:      map[string]projectedDeclaration{},
-		poolAdminUIDs:  map[string]string{},
-		pendingBatch:   map[string]adminv1.ResourceSelection{},
-		releases:       newReleaseTracker(),
+
+		poolAdminUIDs: map[string]string{},
+		pendingBatch:  map[string]adminv1.ResourceSelection{},
 	}
 	if inventory, ok := admin.(discovery.AdminDiscovery); ok {
 		r.Discovery = discovery.NewCoordinator(inventory, cfg.WriterID)
@@ -124,10 +123,6 @@ func (r *Reconciler) ReconcileDeclaration(ctx context.Context, snapshot Declarat
 	default:
 		return status.Evaluation{}, fmt.Errorf("unsupported kind %q", snapshot.Ref.Kind)
 	}
-	if mirror.Accepted && snapshot.Ref.UID != "" {
-		r.rememberProjection(snapshot)
-	}
-
 	facts := status.Facts{
 		ObjectGeneration: snapshot.Ref.Generation,
 		Now:              now,
@@ -153,14 +148,6 @@ func (r *Reconciler) ReconcileDeclaration(ctx context.Context, snapshot Declarat
 		r.queueSelection(snapshot, mirror.AdminRevision)
 	}
 
-	if record, ok := r.releases.bySource(snapshot.Ref.UID); ok && record.SourceGeneration == snapshot.Ref.Generation && record.ReleaseID != "" {
-		release, getErr := r.Admin.GetRelease(ctx, record.ReleaseID)
-		if getErr == nil {
-			facts = ReleaseFacts(snapshot.Ref.Generation, mirror.Accepted, mirror.AdminRevision, release)
-			facts.Now = now
-		}
-	}
-
 	eval := status.Evaluate(facts)
 	if writeErr := r.writeStatus(ctx, snapshot, eval); writeErr != nil && err == nil {
 		err = writeErr
@@ -168,63 +155,13 @@ func (r *Reconciler) ReconcileDeclaration(ctx context.Context, snapshot Declarat
 	return eval, err
 }
 
-// ReconcileDelete removes the Admin mirror only when it still belongs to the
-// deleted CRD UID. Control-plane mirror deletion never deletes the CRD.
-func (r *Reconciler) ReconcileDelete(ctx context.Context, ref ObjectRef, entryRef, pluginVersion string) error {
-	if err := r.deleteMirrorIfOwned(ctx, ref, entryRef, pluginVersion); err != nil {
-		return err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.pendingBatch, acceptKey(ref))
-	delete(r.receipts, ref.UID)
-	r.SecretsDeduper.Forget(ref.UID)
-	return nil
-}
-
-// PublishReadyBatch publishes when every provided ref is accepted for its
-// generation. Related declarations must be listed explicitly; event order is
-// ignored.
-func (r *Reconciler) PublishReadyBatch(ctx context.Context, refs []ObjectRef) (adminv1.Release, status.Evaluation, error) {
-	if len(refs) == 0 {
-		return adminv1.Release{}, status.Evaluation{}, fmt.Errorf("release batch requires declarations")
-	}
-	selections, err := r.ReadySelections(refs)
-	if err != nil {
-		return adminv1.Release{}, status.Evaluation{}, err
-	}
-	firstRevision := selections[0].Revision
-
-	batch := ReleaseBatch{
-		ReleaseGroup: r.Config.ReleaseGroup,
-		BaseRevision: r.Config.BaseRevision,
-		RequestID:    BatchRequestID(r.Config.ReleaseGroup, refs),
-		Selections:   selections,
-	}
-	release, err := r.PublishOnce(ctx, batch)
-	if err != nil {
-		facts := status.Facts{
-			ObjectGeneration: refs[0].Generation,
-			Accepted:         true,
-			Degraded:         true,
-			DegradedReason:   status.ReasonReleaseFailed,
-			DegradedMessage:  err.Error(),
-			Now:              r.now(),
-		}
-		return adminv1.Release{}, status.Evaluate(facts), err
-	}
-	for _, ref := range refs {
-		r.BindReleaseToSource(ref.UID, ref.Generation, release)
-	}
-	facts := ReleaseFacts(refs[0].Generation, true, firstRevision, release)
-	facts.Now = r.now()
-	return release, status.Evaluate(facts), nil
-}
-
 // ReadySelections returns only Admin-accepted revisions for the supplied set.
 func (r *Reconciler) ReadySelections(refs []ObjectRef) ([]adminv1.ResourceSelection, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(refs) != len(r.pendingBatch) {
+		return nil, fmt.Errorf("selection count differs from accepted snapshot")
+	}
 	selections := make([]adminv1.ResourceSelection, 0, len(refs))
 	for _, ref := range refs {
 		selection, ok := r.pendingBatch[acceptKey(ref)]
@@ -260,20 +197,6 @@ func (r *Reconciler) KeepLiveDeclarations(refs []ObjectRef) {
 	}
 }
 
-// RefreshReleaseStatus re-queries a known release after a lost Admin response.
-func (r *Reconciler) RefreshReleaseStatus(ctx context.Context, sourceUID string, generation int64) (adminv1.Release, error) {
-	record, ok := r.releases.bySource(sourceUID)
-	if !ok || record.ReleaseID == "" {
-		return adminv1.Release{}, fmt.Errorf("no recorded release for source %s", sourceUID)
-	}
-	release, err := r.Admin.GetRelease(ctx, record.ReleaseID)
-	if err != nil {
-		return adminv1.Release{}, err
-	}
-	r.BindReleaseToSource(sourceUID, generation, release)
-	return release, nil
-}
-
 // FullRepairDue reports whether a periodic full repair should run.
 func (r *Reconciler) FullRepairDue() bool {
 	r.mu.Lock()
@@ -289,59 +212,6 @@ func (r *Reconciler) MarkFullRepair() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lastFullRepair = r.now()
-}
-
-type projectedDeclaration struct {
-	Ref           ObjectRef
-	EntryRef      string
-	PluginVersion string
-}
-
-func (r *Reconciler) rememberProjection(snapshot DeclarationSnapshot) {
-	item := projectedDeclaration{Ref: snapshot.Ref}
-	if snapshot.ModelRoute != nil {
-		item.EntryRef = snapshot.ModelRoute.Spec.EntryRef
-	}
-	if snapshot.PluginVersion != nil {
-		item.PluginVersion = pluginVersion(snapshot)
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.projected == nil {
-		r.projected = map[string]projectedDeclaration{}
-	}
-	r.projected[snapshot.Ref.UID] = item
-}
-
-// DeleteAbsent removes Admin mirrors for CRDs that are missing from a complete
-// list when Core still records that Kubernetes UID as the source.
-func (r *Reconciler) DeleteAbsent(ctx context.Context, live []ObjectRef) error {
-	liveUID := make(map[string]bool, len(live))
-	for _, ref := range live {
-		if ref.UID != "" {
-			liveUID[ref.UID] = true
-		}
-	}
-	r.mu.Lock()
-	gone := make([]projectedDeclaration, 0)
-	for uid, item := range r.projected {
-		if !liveUID[uid] {
-			gone = append(gone, item)
-		}
-	}
-	r.mu.Unlock()
-	sort.Slice(gone, func(i, j int) bool { return gone[i].Ref.UID < gone[j].Ref.UID })
-	var errs error
-	for _, item := range gone {
-		if err := r.ReconcileDelete(ctx, item.Ref, item.EntryRef, item.PluginVersion); err != nil {
-			errs = errors.Join(errs, err)
-			continue
-		}
-		r.mu.Lock()
-		delete(r.projected, item.Ref.UID)
-		r.mu.Unlock()
-	}
-	return errs
 }
 
 func (r *Reconciler) upsertCredential(ctx context.Context, snapshot DeclarationSnapshot) (MirrorResult, error) {

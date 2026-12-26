@@ -3,9 +3,7 @@ package manager
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"log/slog"
@@ -287,14 +285,8 @@ func (m *Manager) repair(ctx context.Context, before uint64) error {
 		return err
 	}
 	refs := make([]controller.ObjectRef, len(snapshots))
-	for i, snapshot := range snapshots {
-		refs[i] = snapshot.Ref
-	}
 	evaluations := make([]status.Evaluation, len(snapshots))
 	var reconcileErr error
-	if err := m.rec.DeleteAbsent(ctx, refs); err != nil {
-		reconcileErr = errors.Join(reconcileErr, fmt.Errorf("delete absent declarations: %w", err))
-	}
 	var dynamicPools []controller.DeclarationSnapshot
 	view, adminErr := m.admin.GetReleaseGroup(ctx, m.group)
 	for i, snapshot := range snapshots {
@@ -323,8 +315,6 @@ func (m *Manager) repair(ctx context.Context, before uint64) error {
 			dynamicPools = append(dynamicPools, snapshot)
 		}
 	}
-	// Absent CRDs are deleted above only when Core recorded their UID.
-	// KeepLiveDeclarations drops local receipts after that attempt.
 	m.rec.KeepLiveDeclarations(refs)
 	m.poolsMu.Lock()
 	m.dynamicPools = dynamicPools
@@ -339,14 +329,13 @@ func (m *Manager) repair(ctx context.Context, before uint64) error {
 
 	var release adminv1.Release
 	releaseErr := adminErr
-	if reconcileErr == nil && adminErr == nil {
-		if before != m.change.Load() || int(m.watches.Load()) != len(m.kinds) {
-			// Still write receipts for successful Admin puts so that the next
-			// complete scan (or a process restart) can verify their continuity.
-			releaseErr = errSnapshotChanged
-		} else {
-			release, releaseErr = m.publish(ctx, before, view, refs)
-		}
+	if reconcileErr == nil && adminErr == nil && len(refs) > 0 {
+		release, releaseErr = m.rec.PublishReadyBatch(ctx, refs, view.CommittedRevision, func() error {
+			if before != m.change.Load() || int(m.watches.Load()) != len(m.kinds) {
+				return errSnapshotChanged
+			}
+			return nil
+		})
 	}
 	writer := kubeclient.DeclarationStatusWriter{Client: m.kube}
 	for i, snapshot := range snapshots {
@@ -374,60 +363,6 @@ func (m *Manager) repair(ctx context.Context, before uint64) error {
 	return errors.Join(reconcileErr, releaseErr)
 }
 
-func (m *Manager) publish(
-	ctx context.Context, before uint64, view adminclient.ReleaseGroupView, refs []controller.ObjectRef,
-) (adminv1.Release, error) {
-	selections, err := m.rec.ReadySelections(refs)
-	if err != nil {
-		return adminv1.Release{}, err
-	}
-	// The actual Core uses requestId as the lookup ID. Including the
-	// accepted revisions handles rotations and mirror repairs without a
-	// Kubernetes generation change and allows lookup after a lost POST.
-	request := controller.BatchRequestID(m.group, refs)
-	payload, err := json.Marshal(selections)
-	if err != nil {
-		return adminv1.Release{}, fmt.Errorf("encode batch selections: %w", err)
-	}
-	sum := sha256.Sum256(append([]byte(request+"\n"), payload...))
-	requestID := "crd-batch-" + hex.EncodeToString(sum[:])
-	release, err := m.admin.GetRelease(ctx, requestID)
-	if err == nil && release.ID != "" && release.RequestID == requestID && release.ReleaseGroup == m.group {
-		switch {
-		case release.State == "Failed" || release.State == "Superseded":
-			return adminv1.Release{}, fmt.Errorf("batch release ended in state %s", release.State)
-		case release.CandidateRevision == view.CommittedRevision || release.BaseRevision == view.CommittedRevision:
-			return release, nil
-		default:
-			return adminv1.Release{}, fmt.Errorf("batch release is no longer based on the active release-group revision")
-		}
-	}
-	if err == nil {
-		return adminv1.Release{}, fmt.Errorf("control plane returned an unrelated release")
-	}
-	if !adminv1.IsCode(err, adminv1.ErrorNotFound) {
-		return adminv1.Release{}, err
-	}
-	if len(refs) == 0 {
-		// In an empty namespace the release lookup still checks access.
-		// Do not interpret an empty list as permission to wipe a group.
-		return adminv1.Release{}, nil
-	}
-	if before != m.change.Load() || int(m.watches.Load()) != len(m.kinds) {
-		return adminv1.Release{}, errSnapshotChanged
-	}
-	release, err = m.rec.PublishOnce(ctx, controller.ReleaseBatch{
-		ReleaseGroup: m.group, BaseRevision: view.CommittedRevision, RequestID: requestID, Selections: selections,
-	})
-	if err != nil {
-		return adminv1.Release{}, err
-	}
-	if release.ID == "" || release.RequestID != requestID || release.ReleaseGroup != m.group {
-		return adminv1.Release{}, fmt.Errorf("control plane did not acknowledge the submitted batch")
-	}
-	return release, nil
-}
-
 func degraded(generation int64, revision, reason, message string) status.Evaluation {
 	return status.Evaluate(status.Facts{
 		ObjectGeneration: generation, Accepted: revision != "", AdminRevision: revision,
@@ -452,6 +387,6 @@ func releaseFacts(generation int64, revision string, release adminv1.Release, vi
 			facts.AppliedMembers++
 		}
 	}
-	facts.EmptyGroupCommit = facts.AdmittedMembers == 0
+	facts.EmptyGroupCommit = len(view.Members) > 0 && facts.AdmittedMembers == 0
 	return facts
 }

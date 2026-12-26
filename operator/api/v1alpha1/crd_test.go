@@ -5,12 +5,73 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
+
+	v1 "github.com/inferbraid/inferbraid/operator/api/v1alpha1"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
+
+// Check both directions so adding a DTO field cannot silently leave it
+// subject to pruning by the Kubernetes API server.
+func checkFields(t *testing.T, path string, typ reflect.Type, schema map[string]any) {
+	t.Helper()
+	if schema["x-kubernetes-preserve-unknown-fields"] == true {
+		return
+	}
+	switch typ.Kind() {
+	case reflect.Pointer:
+		checkFields(t, path, typ.Elem(), schema)
+	case reflect.Slice:
+		items, ok := schema["items"].(map[string]any)
+		if !ok || schema["type"] != "array" {
+			t.Errorf("%s: expected array schema", path)
+			return
+		}
+		checkFields(t, path+"[]", typ.Elem(), items)
+	case reflect.Map:
+		values, ok := schema["additionalProperties"].(map[string]any)
+		if !ok || schema["type"] != "object" || typ.Key().Kind() != reflect.String {
+			t.Errorf("%s: expected string-keyed map", path)
+			return
+		}
+		checkFields(t, path+"{}", typ.Elem(), values)
+	case reflect.Struct:
+		if schema["type"] != "object" {
+			t.Errorf("%s: expected object", path)
+		}
+		props, _ := schema["properties"].(map[string]any)
+		fields := map[string]reflect.Type{}
+		for _, field := range reflect.VisibleFields(typ) {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name != "" && name != "-" {
+				fields[name] = field.Type
+			}
+		}
+		for name, field := range fields {
+			child, ok := props[name].(map[string]any)
+			if !ok {
+				t.Errorf("%s.%s missing in schema", path, name)
+				continue
+			}
+			checkFields(t, path+"."+name, field, child)
+		}
+		for name := range props {
+			if fields[name] == nil {
+				t.Errorf("%s.%s missing in Go", path, name)
+			}
+		}
+	default:
+		want := map[reflect.Kind]string{reflect.String: "string", reflect.Bool: "boolean", reflect.Int32: "integer", reflect.Int64: "integer"}[typ.Kind()]
+		if schema["type"] != want {
+			t.Errorf("%s: schema type %v, Go %s", path, schema["type"], typ)
+		}
+	}
+}
 
 func TestCRDsHaveStructuralSchemaAndStatusSubresource(t *testing.T) {
 	path := filepath.Join("..", "..", "config", "crd", "bases", "inferbraid.com_resources.yaml")
@@ -21,6 +82,13 @@ func TestCRDsHaveStructuralSchemaAndStatusSubresource(t *testing.T) {
 	defer file.Close()
 
 	decoder := yaml.NewYAMLOrJSONDecoder(file, 64<<10)
+	specs := map[string]any{
+		"Entry":         v1.Entry{}.Spec,
+		"ModelRoute":    v1.ModelRoute{}.Spec,
+		"BackendPool":   v1.BackendPool{}.Spec,
+		"PluginVersion": v1.PluginVersion{}.Spec,
+		"Credential":    v1.Credential{}.Spec,
+	}
 	found := map[string]bool{}
 	for {
 		var object unstructured.Unstructured
@@ -44,6 +112,11 @@ func TestCRDsHaveStructuralSchemaAndStatusSubresource(t *testing.T) {
 		if _, ok := version["schema"]; !ok {
 			t.Errorf("%s has no structural schema", kind)
 		}
+		spec, ok, err := unstructured.NestedMap(version, "schema", "openAPIV3Schema", "properties", "spec")
+		if !ok || err != nil || specs[kind] == nil {
+			t.Fatalf("unexpected schema for %s: %v", kind, err)
+		}
+		checkFields(t, kind, reflect.TypeOf(specs[kind]), spec)
 		subresources, ok := version["subresources"].(map[string]any)
 		if !ok {
 			t.Errorf("%s has no subresources", kind)

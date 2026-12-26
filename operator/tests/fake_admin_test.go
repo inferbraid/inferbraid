@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/operator/adminclient"
 )
 
 type suiteAdmin struct {
@@ -28,7 +29,7 @@ func (f *suiteAdmin) PutEntryWithAuthMode(_ context.Context, namespace, name, _ 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	entry := adminv1.Entry{
-		Meta:     adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-1"},
+		Meta:     adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-1", Source: adminv1.Source{Kind: "crd", ExternalID: "uid-entry", Generation: "1"}},
 		Spec:     spec,
 		AuthMode: authMode,
 	}
@@ -82,7 +83,14 @@ func (f *suiteAdmin) GetCredential(context.Context, string, string) (adminv1.Cre
 }
 func (f *suiteAdmin) DeleteCredential(context.Context, string, string, string) error { return nil }
 
-func (f *suiteAdmin) CreateRelease(_ context.Context, in adminv1.ReleaseRequest) (adminv1.Release, error) {
+func (f *suiteAdmin) GetReleaseInventory(context.Context, string) (adminclient.ReleaseInventory, error) {
+	return adminclient.ReleaseInventory{WriterGeneration: 1, Objects: []adminv1.ResourceSelection{{Namespace: "demo", Kind: "Entry", Name: "edge", Revision: "rev-1"}}}, nil
+}
+func (f *suiteAdmin) GetReleaseByRequest(ctx context.Context, group, id string) (adminv1.Release, error) {
+	return f.GetRelease(ctx, "rel-"+id)
+}
+func (f *suiteAdmin) CreateInventoryRelease(_ context.Context, req adminclient.InventoryReleaseRequest) (adminv1.Release, error) {
+	in := req.ReleaseRequest
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if existing, ok := f.releases["rel-"+in.RequestID]; ok {

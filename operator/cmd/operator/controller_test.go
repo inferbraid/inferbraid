@@ -35,7 +35,9 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 	var failLists atomic.Bool
 	kube := testKube(t, declaration(t, &v1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "team", UID: "entry-1", Generation: 1},
-		Spec:       v1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{Host: "example.com"}},
+		Spec: v1alpha1.EntrySpec{AuthMode: "public", EntrySpec: adminv1.EntrySpec{
+			MatchMode: "by_model", PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin"}, Host: "example.com",
+		}},
 	}, "Entry"))
 	failLists.Store(true)
 	kube.PrependReactor("list", "backendpools", func(ktesting.Action) (bool, runtime.Object, error) {
@@ -70,8 +72,8 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 	waitFor(t, func() bool { return control.Ready() && api.releaseCount() == 1 })
 
 	mirrored, err := api.client.GetEntry(ctx, "team", "chat")
-	if err != nil || mirrored.AuthMode != "" {
-		t.Fatalf("omitted authMode must stay unset in Admin: mode=%q, err=%v", mirrored.AuthMode, err)
+	if err != nil || mirrored.AuthMode != "public" {
+		t.Fatalf("public authMode must survive in Admin: mode=%q, err=%v", mirrored.AuthMode, err)
 	}
 	resource := kube.Resource(v1alpha1.GroupVersion.WithResource("entries")).Namespace("team")
 	current, err := resource.Get(ctx, "chat", metav1.GetOptions{})
@@ -122,7 +124,9 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 	}
 	if _, err := resource.Create(ctx, declaration(t, &v1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "team", UID: "entry-2", Generation: 1},
-		Spec:       v1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{Host: "new.example.com"}},
+		Spec: v1alpha1.EntrySpec{AuthMode: "public", EntrySpec: adminv1.EntrySpec{
+			MatchMode: "by_model", PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin"}, Host: "new.example.com",
+		}},
 	}, "Entry"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +139,7 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 		if err != nil || value.Object["status"] == nil {
 			return false
 		}
-		return api.deletes.Load() == 1 && api.writes(entryPath) == 3 &&
-			conditionMatches(t, value, "Programmed", metav1.ConditionTrue, 1)
+		return api.deletes.Load() == 0 && api.writes(entryPath) == 2 && conditionMatches(t, value, "Degraded", metav1.ConditionTrue, 1)
 	})
 }
 
@@ -148,12 +151,18 @@ func TestControllerUsesExplicitCoreSelectionsAndRotatesOnlyReferencedSecret(t *t
 		return metav1.ObjectMeta{Name: name, Namespace: "team", UID: types.UID(name), Generation: 1}
 	}
 	kube := testKube(t,
-		declaration(t, &v1alpha1.Entry{ObjectMeta: m("chat")}, "Entry"),
-		declaration(t, &v1alpha1.ModelRoute{ObjectMeta: m("model"), Spec: v1alpha1.ModelRouteSpec{EntryRef: "chat"}}, "ModelRoute"),
-		declaration(t, &v1alpha1.BackendPool{ObjectMeta: m("mock"), Spec: adminv1.BackendPoolSpec{
+		declaration(t, &v1alpha1.Entry{ObjectMeta: m("chat"), Spec: v1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{MatchMode: "by_model"}}}, "Entry"),
+		declaration(t, &v1alpha1.ModelRoute{ObjectMeta: m("model"), Spec: v1alpha1.ModelRouteSpec{
+			EntryRef: "chat", ModelRouteSpec: adminv1.ModelRouteSpec{
+				OperationID: "chat", Targets: []adminv1.RouteTarget{{Pool: "mock", Weight: 1}},
+			},
+		}}, "ModelRoute"),
+		declaration(t, &v1alpha1.BackendPool{ObjectMeta: m("mock"), Spec: adminv1.BackendPoolSpec{Protocol: adminv1.PluginMount{Active: "openai@builtin"}, Kind: "self_hosted",
 			StaticEndpoints: []adminv1.Endpoint{{ID: "one", Address: "mock.example.com", Selectable: true}},
 		}}, "BackendPool"),
-		declaration(t, &v1alpha1.PluginVersion{ObjectMeta: m("audit"), Spec: adminv1.PluginVersionSpec{Version: "v1"}}, "PluginVersion"),
+		declaration(t, &v1alpha1.PluginVersion{ObjectMeta: m("audit"), Spec: adminv1.PluginVersionSpec{
+			Version: "v1", Category: "observer", Carrier: "builtin", ImplementationID: "audit", Stages: []string{"Observe"},
+		}}, "PluginVersion"),
 		declaration(t, &v1alpha1.Credential{ObjectMeta: m("key"), Spec: v1alpha1.CredentialSpec{
 			SecretRef: v1alpha1.SecretKeyReference{Name: "token", Key: "value"},
 		}}, "Credential"),
@@ -199,11 +208,74 @@ func TestControllerUsesExplicitCoreSelectionsAndRotatesOnlyReferencedSecret(t *t
 	if material != "fake-new" || second.BaseRevision == "" || first.RequestID == second.RequestID {
 		t.Fatalf("rotation did not pin the new Admin revision and the committed base: %+v", second)
 	}
+	// Inventory persists in Admin when the Kubernetes object disappears.
+	// The next release must explicitly omit it, even after an Operator restart.
+	plugins := kube.Resource(v1alpha1.GroupVersion.WithResource("pluginversions")).Namespace("team")
+	api.loseReleaseAck.Store(true)
+	if err := plugins.Delete(ctx, "audit", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return api.releaseCount() == 3 && control.Ready() && !api.loseReleaseAck.Load() })
+	cancel()
+	<-done
+	restartedCtx, stop := context.WithCancel(t.Context())
+	restarted := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); restarted.Run(restartedCtx) }()
+	defer func() { stop(); <-stopped }()
+	// The redacted credential requires one fresh write after restart.
+	waitFor(t, func() bool { return restarted.Ready() && api.releaseCount() == 4 })
+	api.mu.Lock()
+	for _, req := range api.releases[2:] {
+		removed := req.Inventory.Removed
+		if len(req.Selections) != 4 || len(removed) != 1 || removed[0] != (adminv1.ResourceSelection{Namespace: "team", Kind: "PluginVersion", Name: "audit@v1", Revision: "rev-1"}) {
+			t.Errorf("wrong removal set: %+v", req)
+		}
+	}
+	if len(api.registry) != 5 || api.deletes.Load() != 0 || api.requestReads > api.inventoryReads+1 {
+		t.Error("unexpected registry mutation or per-object release reads")
+	}
+	api.mu.Unlock()
 	for _, action := range kube.Actions() {
 		if action.GetResource().Resource == "secrets" &&
 			(action.Matches("list", "secrets") || action.Matches("watch", "secrets")) {
 			t.Fatalf("controller should not need cluster Secret collection access: %v", action)
 		}
+	}
+}
+
+func TestInventoryRefusalAndEmptyNamespacePreservePlan(t *testing.T) {
+	api := newAdminFixture(t)
+	api.base = "previous"
+	api.denyInventory = true
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	kube := testKube(t, declaration(t, &v1alpha1.Entry{
+		ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "team", UID: "entry", Generation: 1},
+		Spec:       v1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{MatchMode: "by_model"}},
+	}, "Entry"))
+	entries := kube.Resource(v1alpha1.GroupVersion.WithResource("entries")).Namespace("team")
+	control := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
+	done := make(chan struct{})
+	go func() { defer close(done); control.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, func() bool {
+		entry, err := entries.Get(ctx, "chat", metav1.GetOptions{})
+		return err == nil && conditionMatches(t, entry, "Degraded", metav1.ConditionTrue, 1)
+	})
+	if control.Ready() {
+		t.Fatal("inventory refusal marked ready")
+	}
+	if err := entries.Delete(ctx, "chat", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, control.Ready)
+	cancel()
+	<-done
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if api.inventoryReads == 0 || api.requestReads != 0 || len(api.releases) != 0 || api.deletes.Load() != 0 || api.base != "previous" || len(api.registry) != 1 {
+		t.Fatal("denied inventory or empty namespace changed the previous plan")
 	}
 }
 
@@ -213,7 +285,7 @@ func TestControllerReportsDynamicDiscoveryUnavailableWithoutSendingInventory(t *
 	defer cancel()
 	kube := testKube(t, declaration(t, &v1alpha1.BackendPool{
 		ObjectMeta: metav1.ObjectMeta{Name: "k8s", Namespace: "team", UID: "pool-1", Generation: 1},
-		Spec:       adminv1.BackendPoolSpec{Discovery: &adminv1.DiscoverySpec{DefinitionRevision: "v1"}},
+		Spec:       adminv1.BackendPoolSpec{Protocol: adminv1.PluginMount{Active: "openai@builtin"}, Discovery: &adminv1.DiscoverySpec{DefinitionRevision: "v1"}},
 	}, "BackendPool"))
 	control := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
 	done := make(chan struct{})
@@ -261,7 +333,7 @@ func TestControllerWatchesPodsAndPushesDynamicDiscoveryWithoutExtraRelease(t *te
 	kube := testKubeWithPods(t,
 		declaration(t, &v1alpha1.BackendPool{
 			ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: "team", UID: "k8s-pool-uid", Generation: 1},
-			Spec: adminv1.BackendPoolSpec{
+			Spec: adminv1.BackendPoolSpec{Protocol: adminv1.PluginMount{Active: "openai@builtin"},
 				Kind: "self_hosted",
 				Discovery: &adminv1.DiscoverySpec{
 					Source:   "selector",
@@ -396,7 +468,12 @@ type adminFixture struct {
 	client           *adminclient.Client
 	objects          map[string]map[string]any
 	calls            map[string]int
-	releases         []adminv1.ReleaseRequest
+	releases         []adminclient.InventoryReleaseRequest
+	registry         map[string]adminv1.ResourceSelection
+	inventoryReads   int
+	requestReads     int
+	denyInventory    bool
+	generation       int
 	byID             map[string]adminv1.Release
 	base             string
 	material         string
@@ -411,9 +488,9 @@ type adminFixture struct {
 func newAdminFixture(t *testing.T) *adminFixture {
 	t.Helper()
 	api := &adminFixture{
-		objects: map[string]map[string]any{},
-		calls:   map[string]int{},
-		byID:    map[string]adminv1.Release{},
+		objects: map[string]map[string]any{}, registry: map[string]adminv1.ResourceSelection{}, generation: 1,
+		calls: map[string]int{},
+		byID:  map[string]adminv1.Release{},
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		api.serve(t, w, r)
@@ -478,7 +555,30 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 			}},
 			"committedPlanDigest": "digest",
 		})
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/v1/release-inventory":
+		a.inventoryReads++
+		if a.denyInventory || r.URL.Query().Get("releaseGroup") != "default" {
+			reply(403, adminv1.APIError{Code: adminv1.ErrorForbidden})
+			return
+		}
+		objects := make([]adminv1.ResourceSelection, 0, len(a.registry))
+		for _, obj := range a.registry {
+			objects = append(objects, obj)
+		}
+		reply(200, map[string]any{"writerGeneration": a.generation, "baseRevision": a.base, "objects": objects})
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/v1/release-requests":
+		a.requestReads++
+		if r.URL.Query().Get("releaseGroup") != "default" {
+			t.Error("missing group")
+		}
+		release, ok := a.byID["rel-"+r.URL.Query().Get("requestId")]
+		if !ok {
+			notFound()
+			return
+		}
+		reply(200, release)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/admin/v1/releases/"):
+		a.requestReads++
 		value, ok := a.byID[strings.TrimPrefix(r.URL.Path, "/admin/v1/releases/")]
 		if !ok {
 			notFound()
@@ -486,16 +586,46 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 		}
 		reply(200, value)
 	case r.Method == http.MethodPost && r.URL.Path == "/admin/v1/releases":
-		var request adminv1.ReleaseRequest
+		var request adminclient.InventoryReleaseRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.RequestID == "" || request.BaseRevision != a.base {
 			t.Errorf("invalid release request %+v: %v", request, err)
 			reply(409, adminv1.APIError{Code: adminv1.ErrorConflict})
 			return
 		}
+		if request.Inventory.WriterGeneration != uint64(a.generation) || request.Inventory.Removed == nil || len(request.Selections) == 0 {
+			reply(403, adminv1.APIError{Code: adminv1.ErrorForbidden})
+			return
+		}
+		pending := map[adminv1.ResourceSelection]bool{}
+		for _, obj := range a.registry {
+			// Core maps both Credential and credential to the same registry key.
+			if obj.Kind == "credential" {
+				obj.Kind = "Credential"
+			}
+			pending[obj] = true
+		}
+		for _, set := range [][]adminv1.ResourceSelection{request.Selections, request.Inventory.Removed} {
+			for _, obj := range set {
+				if obj.Kind == "credential" {
+					obj.Kind = "Credential"
+				}
+				if !pending[obj] {
+					t.Error("invalid selection or removal")
+					notFound()
+					return
+				}
+				delete(pending, obj)
+			}
+		}
+		if len(pending) != 0 {
+			t.Error("partial batch")
+			notFound()
+			return
+		}
 		a.releases = append(a.releases, request)
 		a.base = "candidate-" + request.RequestID
 		release := adminv1.Release{
-			ID: request.RequestID, RequestID: request.RequestID, ReleaseGroup: request.ReleaseGroup,
+			ID: "rel-" + request.RequestID, RequestID: request.RequestID, ReleaseGroup: request.ReleaseGroup,
 			BaseRevision: request.BaseRevision, CandidateRevision: a.base, PlanDigest: "digest", State: "Converged",
 			Members: []adminv1.ReleaseMemberStatus{{InstanceID: "dp", SessionGeneration: "session", AppliedRevision: a.base}},
 		}
@@ -598,27 +728,23 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 			value = map[string]any{"meta": metadata, "versions": []map[string]string{{"version": "version-1", "status": "active"}}}
 		}
 		a.calls[r.URL.Path]++
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/admin/v1/namespaces/team/"), "/")
+		kind := map[string]string{"entries": "Entry", "pools": "BackendPool", "credentials": "credential", "plugins": "PluginVersion"}[parts[0]]
+		name := parts[1]
+		if kind == "Entry" && len(parts) > 2 {
+			kind = "ModelRoute"
+			name = parts[3]
+		}
+		if kind == "PluginVersion" {
+			name += "@" + parts[3]
+		}
+		a.registry[r.URL.Path] = adminv1.ResourceSelection{Kind: kind, Namespace: "team", Name: name, Revision: metadata.Revision}
 		a.objects[r.URL.Path] = value
 		reply(200, value)
 	case r.Method == http.MethodDelete:
-		current, ok := a.objects[r.URL.Path]
-		if !ok {
-			notFound()
-			return
-		}
-		meta := current["meta"].(adminv1.ResourceMeta)
-		if r.Header.Get("If-Match") != meta.Revision {
-			reply(http.StatusPreconditionFailed, adminv1.APIError{Code: adminv1.ErrorPreconditionMismatch})
-			return
-		}
-		if meta.Source.Kind != adminv1.SourceKindCRD || meta.Source.ExternalID == "" {
-			t.Error("delete requested without CRD provenance")
-			reply(http.StatusConflict, adminv1.APIError{Code: adminv1.ErrorConflict})
-			return
-		}
-		delete(a.objects, r.URL.Path)
 		a.deletes.Add(1)
-		w.WriteHeader(http.StatusNoContent)
+		t.Error("controller attempted to delete a draft")
+		reply(403, adminv1.APIError{Code: adminv1.ErrorForbidden})
 	default:
 		t.Errorf("unexpected Admin call: %s %s", r.Method, r.URL.Path)
 		notFound()

@@ -70,6 +70,9 @@ func (t CredentialTranslator) Translate(
 		return adminv1.CredentialWrite{}, errors.New("secret reader is not configured")
 	}
 	ref := object.Spec.SecretRef
+	if ref.Name == "" || ref.Key == "" {
+		return adminv1.CredentialWrite{}, errors.New("credential requires a secret name and key")
+	}
 	material, err := t.Secrets.Read(ctx, object.Namespace, ref.Name, ref.Key)
 	if err != nil {
 		return adminv1.CredentialWrite{}, fmt.Errorf("read credential secret: %w", err)

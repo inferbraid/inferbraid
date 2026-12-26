@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/operator/adminclient"
 	operatorv1alpha1 "github.com/inferbraid/inferbraid/operator/api/v1alpha1"
 	"github.com/inferbraid/inferbraid/operator/internal/controller"
 	"github.com/inferbraid/inferbraid/operator/internal/discovery"
@@ -56,12 +57,11 @@ func (f *fakeAdmin) PutEntryWithAuthMode(_ context.Context, namespace, name, _ s
 	entry := adminv1.Entry{
 		Meta: adminv1.ResourceMeta{
 			Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-entry-1",
-			Source: adminv1.Source{Kind: "crd", ExternalID: "", Generation: ""},
+			Source: adminv1.Source{Kind: "crd", ExternalID: "entry-uid", Generation: "3"},
 		},
 		Spec:     spec,
 		AuthMode: authMode,
 	}
-	// Source is filled by caller expectations in Get; store placeholder then overlay in tests via direct map.
 	f.entries[f.key(namespace, name)] = entry
 	return entry, nil
 }
@@ -90,8 +90,11 @@ func (f *fakeAdmin) PutPool(_ context.Context, namespace, name, _ string, spec a
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	pool := adminv1.BackendPool{
-		Meta: adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-pool-1"},
+		Meta: adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-pool-1", Source: adminv1.Source{Kind: "crd", ExternalID: "pool-uid", Generation: "1"}},
 		Spec: spec,
+	}
+	if _, exists := f.pools[f.key(namespace, name)]; exists {
+		pool.Meta.Source.Generation = "2"
 	}
 	f.pools[f.key(namespace, name)] = pool
 	return pool, nil
@@ -129,7 +132,7 @@ func (f *fakeAdmin) PutCredential(_ context.Context, namespace, name, _ string, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cred := adminv1.Credential{
-		Meta: adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-cred-1"},
+		Meta: adminv1.ResourceMeta{Namespace: namespace, Name: name, UID: "admin-" + name, Revision: "rev-cred-1", Source: adminv1.Source{Kind: "crd", ExternalID: "cred-uid", Generation: "1"}},
 	}
 	f.credentials[f.key(namespace, name)] = cred
 	return cred, nil
@@ -147,7 +150,14 @@ func (f *fakeAdmin) GetCredential(_ context.Context, namespace, name string) (ad
 
 func (f *fakeAdmin) DeleteCredential(context.Context, string, string, string) error { return nil }
 
-func (f *fakeAdmin) CreateRelease(_ context.Context, in adminv1.ReleaseRequest) (adminv1.Release, error) {
+func (f *fakeAdmin) GetReleaseInventory(context.Context, string) (adminclient.ReleaseInventory, error) {
+	return adminclient.ReleaseInventory{WriterGeneration: 1, Objects: []adminv1.ResourceSelection{{Namespace: "ns", Kind: "Entry", Name: "chat", Revision: "rev-entry-1"}}}, nil
+}
+func (f *fakeAdmin) GetReleaseByRequest(ctx context.Context, group, id string) (adminv1.Release, error) {
+	return f.GetRelease(ctx, "rel-"+id)
+}
+func (f *fakeAdmin) CreateInventoryRelease(_ context.Context, req adminclient.InventoryReleaseRequest) (adminv1.Release, error) {
+	in := req.ReleaseRequest
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.createCalls++
@@ -248,11 +258,10 @@ func TestReconcileEntryAcceptedAndBatchPublishPartialNotProgrammed(t *testing.T)
 
 	entry := &operatorv1alpha1.Entry{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "chat", UID: types.UID("entry-uid"), Generation: 3},
-		Spec: operatorv1alpha1.EntrySpec{EntrySpec: adminv1.EntrySpec{
-			Listener: "public", Host: "api.example.com", PathPrefix: "/v1", MatchMode: "prefix", Protocol: adminv1.PluginMount{Active: "openai@v1"},
+		Spec: operatorv1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{
+			Listener: "public", Host: "api.example.com", PathPrefix: "/v1", MatchMode: "by_model", Protocol: adminv1.PluginMount{Active: "openai@v1"},
 		}},
 	}
-	// Seed source identity on put by wrapping: update after put.
 	eval, err := rec.ReconcileDeclaration(context.Background(), controller.DeclarationSnapshot{
 		Ref:   controller.ObjectRef{Namespace: "ns", Kind: controller.KindEntry, Name: "chat", UID: "entry-uid", Generation: 3},
 		Entry: entry,
@@ -260,12 +269,6 @@ func TestReconcileEntryAcceptedAndBatchPublishPartialNotProgrammed(t *testing.T)
 	if err != nil {
 		t.Fatalf("ReconcileDeclaration: %v", err)
 	}
-	// Patch stored source for ownership tests.
-	admin.mu.Lock()
-	stored := admin.entries["ns/chat"]
-	stored.Meta.Source = adminv1.Source{Kind: "crd", ExternalID: "entry-uid", Generation: "3"}
-	admin.entries["ns/chat"] = stored
-	admin.mu.Unlock()
 
 	if !conditionTrue(eval, status.ConditionAccepted) {
 		t.Fatalf("expected Accepted: %#v", eval)
@@ -274,24 +277,25 @@ func TestReconcileEntryAcceptedAndBatchPublishPartialNotProgrammed(t *testing.T)
 		t.Fatal("Accepted alone must not look Programmed")
 	}
 
-	release, eval, err := rec.PublishReadyBatch(context.Background(), []controller.ObjectRef{{
+	release, err := rec.PublishReadyBatch(context.Background(), []controller.ObjectRef{{
 		Namespace: "ns", Kind: controller.KindEntry, Name: "chat", UID: "entry-uid", Generation: 3,
-	}})
+	}}, "", func() error { return nil })
 	if err != nil {
 		t.Fatalf("PublishReadyBatch: %v", err)
 	}
 	if release.ID == "" || admin.createCalls != 1 {
 		t.Fatalf("release=%#v createCalls=%d", release, admin.createCalls)
 	}
+	eval = status.Evaluate(controller.ReleaseFacts(3, true, "rev-entry-1", release))
 	if eval.Programmed || !conditionReason(eval, status.ConditionProgrammed, status.ReasonReleasePending) {
 		t.Fatalf("member apply without admission evidence must not be Programmed: %#v", eval)
 	}
 
 	// Lost response recovery uses the original release id.
 	admin.failCreate = errors.New("lost response")
-	again, _, err := rec.PublishReadyBatch(context.Background(), []controller.ObjectRef{{
+	again, err := rec.PublishReadyBatch(context.Background(), []controller.ObjectRef{{
 		Namespace: "ns", Kind: controller.KindEntry, Name: "chat", UID: "entry-uid", Generation: 3,
-	}})
+	}}, "", func() error { return nil })
 	if err != nil {
 		t.Fatalf("PublishReadyBatch retry: %v", err)
 	}
@@ -300,7 +304,7 @@ func TestReconcileEntryAcceptedAndBatchPublishPartialNotProgrammed(t *testing.T)
 	}
 }
 
-func TestOldUIDDeleteDoesNotRemoveRecreatedMirror(t *testing.T) {
+func TestEmptyListRetainsAdminDraft(t *testing.T) {
 	admin := newFakeAdmin()
 	rec := controller.NewReconciler(admin, controller.Config{})
 	admin.pools["ns/pool"] = adminv1.BackendPool{
@@ -309,12 +313,7 @@ func TestOldUIDDeleteDoesNotRemoveRecreatedMirror(t *testing.T) {
 			Source: adminv1.Source{Kind: "crd", ExternalID: "new-uid", Generation: "2"},
 		},
 	}
-	err := rec.ReconcileDelete(context.Background(), controller.ObjectRef{
-		Namespace: "ns", Kind: controller.KindBackendPool, Name: "pool", UID: "old-uid", Generation: 1,
-	}, "", "")
-	if err != nil {
-		t.Fatalf("ReconcileDelete: %v", err)
-	}
+	rec.KeepLiveDeclarations(nil)
 	if admin.deletePools != 0 {
 		t.Fatal("old UID must not delete recreated Admin mirror")
 	}
@@ -431,4 +430,29 @@ func conditionReason(eval status.Evaluation, condType, reason string) bool {
 		}
 	}
 	return false
+}
+
+func TestReceiptCannotAuthorizeForeignOrStaleDraft(t *testing.T) {
+	for _, source := range []adminv1.Source{
+		{Kind: "admin", ExternalID: "other"},
+		{Kind: "crd", ExternalID: "other", Generation: "2"},
+		{Kind: "crd", ExternalID: "entry-uid", Generation: "4"},
+		{Kind: "crd", ExternalID: "entry-uid", Generation: "invalid"},
+	} {
+		admin := newFakeAdmin()
+		prior := adminv1.ResourceMeta{Revision: "old", Source: source}
+		admin.entries["ns/chat"] = adminv1.Entry{Meta: prior}
+		rec := controller.NewReconciler(admin, controller.Config{})
+		snapshot := controller.DeclarationSnapshot{
+			Ref: controller.ObjectRef{Kind: controller.KindEntry, Namespace: "ns", Name: "chat", UID: "entry-uid", Generation: 3},
+			Entry: &operatorv1alpha1.Entry{
+				Spec:   operatorv1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{MatchMode: "by_path"}},
+				Status: operatorv1alpha1.DeclarationStatus{AdminRevision: "old"},
+			},
+		}
+		ev, err := rec.ReconcileDeclaration(t.Context(), snapshot)
+		if err == nil || ev.Programmed || ev.AdminRevision != "" || admin.entries["ns/chat"].Meta != prior {
+			t.Errorf("invalid source accepted or overwritten: %+v", source)
+		}
+	}
 }
