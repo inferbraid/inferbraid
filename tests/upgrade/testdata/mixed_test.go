@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -26,10 +27,16 @@ import (
 )
 
 func TestMixedUpgrade(t *testing.T) {
+	if os.Getenv("MIXED_EXPECT_REJECTION") == "1" {
+		t.Run("CP_A_DP_B_rejection", func(t *testing.T) {
+			runMixed(t, os.Getenv("MIXED_A"), os.Getenv("MIXED_B"), true)
+		})
+		return
+	}
 	for _, pair := range [][2]string{{"A", "B"}, {"B", "A"}} {
 		t.Run("CP_"+pair[0]+"_DP_"+pair[1], func(t *testing.T) {
 			t.Parallel()
-			runMixed(t, os.Getenv("MIXED_"+pair[0]), os.Getenv("MIXED_"+pair[1]))
+			runMixed(t, os.Getenv("MIXED_"+pair[0]), os.Getenv("MIXED_"+pair[1]), false)
 		})
 	}
 }
@@ -63,10 +70,13 @@ type mixedProof struct {
 // Observe the DP's own minimum watermark on refresh. Terminate both TLS
 // legs with disposable identities and drop exchanges during the partition.
 type mixedLink struct {
-	offline atomic.Bool
-	proof   atomic.Pointer[mixedProof]
-	dropped atomic.Int64
-	refresh chan syncv1.Refresh
+	legacyHello atomic.Bool
+	denied      atomic.Bool
+	granted     atomic.Bool
+	offline     atomic.Bool
+	proof       atomic.Pointer[mixedProof]
+	dropped     atomic.Int64
+	refresh     chan syncv1.Refresh
 }
 
 const mixedDP = "mixed-dp"
@@ -90,9 +100,23 @@ func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, contro
 			return err
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
-		var msg struct{ Admission *mixedProof }
+		var msg struct {
+			Admission *mixedProof
+			Messages  []syncv1.ControlMessage
+		}
 		if err := json.Unmarshal(raw, &msg); err != nil {
 			return err
+		}
+		if msg.Admission != nil {
+			l.granted.Store(true)
+		}
+		for _, m := range msg.Messages {
+			if m.AdmissionGranted != nil {
+				l.granted.Store(true)
+			}
+			if n := m.Nack; n != nil && n.Stage == "admission" && n.Reason == "split_ingress_required" {
+				l.denied.Store(true)
+			}
 		}
 		l.proof.Store(msg.Admission)
 		return nil
@@ -118,6 +142,9 @@ func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, contro
 			}
 			r.Body = io.NopCloser(io.MultiReader(&body, r.Body))
 			for _, message := range exchange.Messages {
+				if h := message.Hello; h != nil && h.InstanceID == mixedDP && !slices.Contains(h.Capabilities, "split-ingress@v1") {
+					l.legacyHello.Store(true)
+				}
 				if f := message.Refresh; f != nil && f.Scope.Kind == syncv1.StreamRevocations {
 					select {
 					case l.refresh <- *f:
@@ -156,7 +183,7 @@ func (l *mixedLink) waitFloor(t *testing.T, session string, min, want uint64) {
 	}
 }
 
-func runMixed(t *testing.T, cpBin, dpBin string) {
+func runMixed(t *testing.T, cpBin, dpBin string, expectRejection bool) {
 	dir := t.TempDir()
 	certs := testutil.NewTestCertificates(t)
 	a, c, d := reserveAddress(t), reserveAddress(t), reserveAddress(t)
@@ -197,11 +224,14 @@ func runMixed(t *testing.T, cpBin, dpBin string) {
 	read := sessionEvidenceReader(t, cpOpt.StoreDSN)
 	admitted := func(previous string) memberStatus {
 		return waitControlStatus(t, read, admin, adminURL, "CP confirmed Apply and admission", func(s controlStatus) bool {
+			if link.denied.Load() {
+				t.Fatal("MIXING BLOCKED: admission rejected with split_ingress_required")
+			}
 			m := s.member(mixedDP)
 			return rev != "" && s.CommittedRevision == rev && m.admitted(rev) && m.SessionGeneration != previous
 		}).member(mixedDP)
 	}
-	first := admitted("")
+
 	check := func(phase string, expected int) {
 		ready, err := data.Get(dataURL + "/readyz")
 		if err != nil {
@@ -227,6 +257,23 @@ func runMixed(t *testing.T, cpBin, dpBin string) {
 			}
 		}
 	}
+	if expectRejection {
+		deadline := time.Now().Add(5 * time.Second)
+		for !link.denied.Load() && !link.granted.Load() && time.Now().Before(deadline) {
+			time.Sleep(25 * time.Millisecond)
+		}
+		if !link.legacyHello.Load() || !link.denied.Load() || link.granted.Load() {
+			t.Fatalf("expected split_ingress_required: legacyHello=%t denied=%t granted=%t", link.legacyHello.Load(), link.denied.Load(), link.granted.Load())
+		}
+		check("expected rejection", 503)
+		m := read().Members[mixedDP]
+		if rev == "" || m.AppliedRevision != rev || m.SessionGeneration == "" || m.AdmissionGeneration != "" || m.AdmissionRevision != "" || m.State == "Ready" || link.granted.Load() || mock.ChatRequests.Load() != 0 {
+			t.Fatal("expected applied revision without any admission or upstream call")
+		}
+		t.Log("admission NACK split_ingress_required verified; this pair cannot serve traffic")
+		return
+	}
+	first := admitted("")
 	link.waitFloor(t, first.SessionGeneration, 0, 1)
 	validate := func(previous, current memberStatus, floor uint64) {
 		generation := func(v string) uint64 {

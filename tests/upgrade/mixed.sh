@@ -5,8 +5,13 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 export GIT_NO_LAZY_FETCH=1 GOWORK=off GOPROXY=off GONOPROXY=none GOFLAGS=
 export GOTOOLCHAIN="go$(awk '$1 == "go" {print $2; exit}' go.mod)"
+export MIXED_EXPECT_REJECTION=0
+if [[ ${1:-} == --expect-rejection ]]; then
+  export MIXED_EXPECT_REJECTION=1
+  shift
+fi
 if [[ $# != 2 && $# != 6 ]]; then
-  echo "usage: $0 SHA_A SHA_B [BINARY_A SHA256_A BINARY_B SHA256_B]" >&2
+  echo "usage: $0 [--expect-rejection] SHA_A SHA_B [BINARY_A SHA256_A BINARY_B SHA256_B]" >&2
   exit 2
 fi
 prepare() {
