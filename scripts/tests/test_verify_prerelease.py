@@ -28,7 +28,8 @@ class Verification(unittest.TestCase):
                 ssh("-t", "ed25519", "-N", "", "-f", key, "-C", "test-only")
             old, new = [(root / (k + ".pub")).read_text() for k in ("old", "new")]
             allowed = root / "allowed_signers"
-            allowed.write_text("test " + old)
+            grant = 'test valid-after="20200101000000Z",valid-before="20990101000000Z" '
+            allowed.write_text(grant + old)
             revoked = root / "revoked"
             revoked.touch()
             binary = f"inferbraid-{VERSION}-linux-amd64"
@@ -42,13 +43,13 @@ class Verification(unittest.TestCase):
                 f"version={VERSION}\ngo=go1.26.0\nplatform=linux/amd64\ncommit={COMMIT}\n"
                 "node=v22.22.0\nnpm=10.9.4\n").encode()
             assets[image + ".buildinfo"] = (
-                f"version={VERSION}\nimage=fixture\nimageId=sha256:{'0'*64}\nbinary={binary}\n").encode()
+                f"version={VERSION}\nimage=fixture:{VERSION}\nimageId=sha256:{'0'*64}\nbinary={binary}\n").encode()
             assets[image + ".archive.digest"] = f"sha256:{'1'*64}\n".encode()
             for scope in ("dashboard", "image"):
                 assets[scope + ".cdx.json"] = json.dumps(dict(
                     bomFormat="CycloneDX", specVersion="1.6", components=[dict(name=scope)])).encode()
 
-            def sign(key, **changes):
+            def sign(key, prefix=b"", **changes):
                 sums = bundle / "SHA256SUMS"
                 lines = []
                 for name, content in sorted((assets | changes).items()):
@@ -61,6 +62,7 @@ class Verification(unittest.TestCase):
                     rootVersion="1", builder="local", source="example.invalid", review="0" * 64,
                     validAfter=0, validBefore=4102444800,
                     manifest=hashlib.sha256(sums.read_bytes()).hexdigest())).encode()
+                origin = b"{" + prefix + origin[1:]
                 (root / "origin.json").write_bytes(origin)
                 namespace = "inferbraid-prerelease-" + hashlib.sha256(origin).hexdigest()
                 ssh("-Y", "sign", "-n", namespace, "-f", key, str(sums))
@@ -72,6 +74,19 @@ class Verification(unittest.TestCase):
 
             sign("old")
             check(True)
+            for bad in ("test ", grant.replace("test ", "* "), grant.replace("test ", "test,other "),
+                        grant.replace("20990101000000", "20210101000000")):
+                with self.subTest(grant=bad):
+                    allowed.write_text(bad + old)
+                    check(False)
+            allowed.write_text(grant + old)
+            sign("old", b'"publisher":"other",')
+            check(False)
+            sign("old", **{"dashboard.cdx.json": b'{"components":[],' + assets["dashboard.cdx.json"][1:]})
+            check(False)
+            sign("old", **{image + ".buildinfo": b"version=other\n" + assets[image + ".buildinfo"]})
+            check(False)
+            sign("old")
             (bundle / binary).write_bytes(b"modified")
             check(False)
             (bundle / archive).unlink()
@@ -83,7 +98,7 @@ class Verification(unittest.TestCase):
             check(False)
             sign("new")
             check(False)
-            allowed.write_text("test " + old + "test " + new)
+            allowed.write_text(grant + old + grant + new)
             check(True)
             origin = (root / "origin.json").read_bytes()
             (root / "origin.json").write_bytes(origin.replace(b"local", b"other"))
@@ -93,9 +108,9 @@ class Verification(unittest.TestCase):
             check(True)
             sign("old")
             check(False)
-            allowed.write_text('test valid-before="20000101Z" ' + new)
+            allowed.write_text(grant + new)
             sign("new")
-            check(False)
+            check(True)
 
 
 if __name__ == "__main__":

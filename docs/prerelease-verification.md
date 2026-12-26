@@ -3,7 +3,7 @@
 English | [简体中文](prerelease-verification.zh-CN.md)
 
 This optional profile consumes the Linux amd64 bundle format from PR #23
-at `63eb06fd`. It runs independently of the producer and publication workflow.
+at `1f42ac7b`. It runs independently of the producer and publication workflow.
 There is no approved signer in this repository. GitHub identities, public GPG
 keys, workflow actor checks and keys from the bundle confer no trust.
 
@@ -13,6 +13,18 @@ Release and security owners must independently authenticate a current,
 read-only policy directory outside the frozen download. Reject stale policy,
 untrusted clocks and incomplete reviews. Pin the verifier and tools separately.
 Use OpenSSH with SSHSIG support (tested on 10.5p1) and Python 3.11+.
+
+Use this exact single-space grant syntax (placeholders only). Both UTC
+bounds are mandatory. Use one grant per key for the same exact publisher,
+matching `[A-Za-z0-9][A-Za-z0-9._@+-]*`. Use ASCII LF-terminated records,
+no blank lines or directives. Revocations use the same public key suffix.
+An optional printable ASCII comment may follow a key after one space.
+Origin fields are exhaustive. Reject duplicate JSON keys at any depth,
+including in SBOMs. Build records require unique fields and ASCII LF lines.
+
+```text
+PRINCIPAL valid-after="YYYYMMDDHHMMSSZ",valid-before="YYYYMMDDHHMMSSZ" ssh-ed25519 BASE64
+```
 
 - `allowed_signers` uses OpenSSH format. Require exact principals, approved
   raw Ed25519 public keys and bounded validity. No wildcard or CA entries.
