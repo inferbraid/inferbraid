@@ -54,14 +54,14 @@ export function ExecutionEvidence({ client, access, initial }: {
     <p role="status">{issue || error}</p>
     {!issue && page && <>
       <p>Source {page.sourceVersion} · as of {page.asOfUnixMs} ms · retention {page.retentionMs} ms · watermark {page.watermarkUnixMs ?? 'unknown'} · dropped {page.dropped ?? 'unknown'} {page.truncated && '· truncated'}</p>
-      {page.items.length > 0 && client.can('catalog.read') &&
+      {page.items.length > 0 && client.can('catalog.read', namespace, releaseGroup) &&
         <a href={formatCanonicalHashRoute({ view: 'plugins' })}>Current plugin catalog</a>}
       {!page.items.length && <p>{page.reason === 'expired' ? 'Evidence expired.' : page.reason === 'delayed' ? 'Reporting delayed.' :
         page.reason === 'disabled' ? 'Collection disabled.' : 'No evidence. Execution and revision unknown.'}</p>}
       <ol>{page.items.map((row, index) => <li key={index}>
         {row.attemptId ?? 'Request'} · {row.revision ?? 'unknown revision'} · {row.stage} {row.phase} {row.result} · {row.implementationId ?? row.implementation} {row.version} · {row.durationUs ?? 'unknown'} µs
       </li>)}</ol>
-      {client.can('releases.read', undefined, releaseGroup) &&
+      {client.can('releases.read', namespace, releaseGroup) &&
         <a href={formatCanonicalHashRoute({ view: 'releases', releaseGroup })}>Release history</a>}
     </>}
   </details>

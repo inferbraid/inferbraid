@@ -63,6 +63,13 @@ export function actionIssue(view: Capabilities, key: string, namespace?: string,
   if (feature.supported !== true) return unknownSupport
 }
 
+// These read endpoints apply the grant on the server. A grant for any scope
+// permits opening the view, never an unscoped mutation or telemetry lookup.
+export function scopedReadIssue(view: Capabilities, key: string, namespace?: string, group?: string) {
+  const feature = view.features[key]
+  return actionIssue(view, key, namespace || feature?.namespaces?.[0], group || feature?.releaseGroups?.[0])
+}
+
 // An unchanged lease may be renewed without discarding unsaved form edits.
 export function grantKey(view: Capabilities) {
   return JSON.stringify(Object.keys(view.features).sort().map((key) => {

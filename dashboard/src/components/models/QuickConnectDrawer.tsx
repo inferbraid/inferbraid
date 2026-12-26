@@ -1,3 +1,4 @@
+import { getReleaseGroups } from '../../lib/release'
 import { entryAddress } from '../../lib/entryAddress'
 import { useState } from 'react'
 import { Check, Copy } from 'lucide-react'
@@ -24,16 +25,20 @@ export function QuickConnectDrawer({
 }) {
   const [evidence, setEvidence] = useState('Application unverified')
   async function verify() {
-    if (!client || !row?.releaseGroup || !row.appliedRevision) return
+    if (!client || !row?.releaseGroup || !row.committedRevision) return
     setEvidence('Checking…')
     try {
       const history = await client.listReleaseHistory({ releaseGroup: row.releaseGroup, limit: 50 })
-      const selected = history.releaseGroup === row.releaseGroup && history.items?.find(item =>
-        item.releaseGroup === row.releaseGroup && item.candidateRevision === row.appliedRevision)?.selections
+      const status = await client.getStatus(client.can('status.read') ? undefined : row.releaseGroup)
+      const group = getReleaseGroups(status).find(item => item.releaseGroup === row.releaseGroup)
+      const selected = group?.desiredRevision === row.committedRevision && history.releaseGroup === row.releaseGroup && history.items?.find(item =>
+        item.releaseGroup === row.releaseGroup && Boolean(item.committedAt) && item.candidateRevision === row.committedRevision)?.selections
       const matches = (kind: string, name: string, revision?: string) => selected && revision && selected.some(item =>
-        item.namespace === row.namespace && item.kind === kind && item.name === name && item.revision === revision)
+        item.namespace === row.namespace && [kind, kind === 'entry' ? 'Entry' : 'ModelRoute'].includes(item.kind) && item.name === name && item.revision === revision)
       setEvidence(matches('entry', row.entryId, row.entryRevision) && matches('route', row.routeName, row.revision)
-        ? 'Entry and route verified at ' + row.appliedRevision : 'No matching evidence in this history page.')
+        ? (group?.converged === true ? 'Entry and route applied at ' + row.committedRevision
+          : 'Committed at ' + row.committedRevision + ' · application unverified')
+        : 'No matching evidence in this history page.')
     } catch (error) { setEvidence(queryFailure(error)) }
   }
   const [tab, setTab] = useState<ConnectTabId>('curl')
@@ -74,7 +79,7 @@ export function QuickConnectDrawer({
           </p>
           <p>Entry preview · listener {row.listener} · {address}. Verify the applied revision, protocol and caller authentication before use.</p>
           <p>{evidence} · Authentication {row.authentication ?? 'unknown'}</p>
-          {row.appliedRevision && client?.can('releases.read', undefined, row.releaseGroup) &&
+          {row.committedRevision && client?.can('releases.read', row.namespace, row.releaseGroup) &&
             <button className="btn" disabled={evidence === 'Checking…'} onClick={() => void verify()}>Verify release</button>}
           <p>404? Check DNS, port, path prefix and proxy Host preservation. Forward X-Request-ID from the response and disable SSE buffering.</p>
           <a href={formatCanonicalHashRoute({ view: 'logs', logsFilter: { namespace: row.namespace, releaseGroup: row.releaseGroup } })}>Find request by ID</a>

@@ -22,8 +22,8 @@ export function PluginDeclarations({ client, versions, catalog, refresh }: Props
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState(false)
   const canRead = client.can('plugins.read', namespace, releaseGroup)
-  const editable = !conflict && (!saved || saved.meta.source?.kind === 'api')
-  const canWrite = editable && client.can('plugins.write', namespace)
+  const editable = !conflict && (!saved || ['admin', 'api'].includes(saved.meta.source?.kind))
+  const canWrite = editable && client.can('plugins.write', namespace, releaseGroup)
   const candidate = catalog.find(item => item.name === name && item.version === version && item.publishable && approvedSchema(item))
   const valid = Object.values(identity).every(value => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(value))
 
@@ -43,23 +43,27 @@ export function PluginDeclarations({ client, versions, catalog, refresh }: Props
     setImpact(undefined)
     try {
       if (action === 'delete' && saved) {
-        await client.deletePluginVersion(namespace, name, version, saved.meta.revision)
+        await client.deletePluginVersion(namespace, name, version, saved.meta.revision, releaseGroup)
         reset(identity)
         setNote('Draft deleted. Active releases are unchanged.')
         await refresh()
         return
       }
       if (action === 'save' && draft) {
-        await client.putPluginVersion(namespace, name, draft, saved?.meta.revision)
+        await client.putPluginVersion(namespace, name, draft, saved?.meta.revision, releaseGroup)
         await refresh()
       }
-      const current = await client.getPluginVersion(namespace, name, version)
+      const current = await client.getPluginVersion(namespace, name, version, releaseGroup)
       if (current.meta.namespace !== namespace || current.meta.name !== name || current.spec.version !== version || !current.meta.revision) throw Error('Invalid declaration')
       setSaved(current)
       setDraft(current.spec)
       setConflict(false)
-      setImpact(await client.pluginImpact(namespace, name, version, releaseGroup))
-      if (action === 'save') setNote('Draft saved. Ask an authorized publisher to review the preview.')
+      if (client.can('releases.read', namespace, releaseGroup)) {
+        setImpact(await client.pluginImpact(namespace, name, version, releaseGroup))
+      } else {
+        setNote('Impact requires permission to read the release and its dependencies.')
+      }
+      if (action === 'save' && client.can('releases.read', namespace, releaseGroup)) setNote('Draft saved. Ask an authorized publisher to review the preview.')
     } catch (err) {
       setSaved(undefined)
       setDraft(undefined)
@@ -75,7 +79,7 @@ export function PluginDeclarations({ client, versions, catalog, refresh }: Props
     <p>Catalog entries describe local capabilities. Preparation and installation are unknown without release evidence.</p>
     <fieldset disabled={busy} className="stack gap-2">
       <div className="flex flex-wrap gap-2">{versions.map(({ meta, spec }) =>
-        client.can('plugins.read', meta.namespace) && spec?.version &&
+        client.canReadScoped('plugins.read', meta.namespace, releaseGroup) && spec?.version &&
         <button className="btn" key={meta.namespace + '/' + meta.name + '@' + spec.version}
           onClick={() => reset({ namespace: meta.namespace, name: meta.name, version: spec.version, releaseGroup })}>
           {meta.namespace}/{meta.name}@{spec.version}</button>)}</div>
@@ -104,11 +108,11 @@ export function PluginDeclarations({ client, versions, catalog, refresh }: Props
         </form> : <p>Read-only. Check ownership, permissions and approved schema policy.</p>}
         {impact && <>
           <p>Baseline {impact.baseline ?? 'unknown'} · {impact.inUse ? 'Referenced' : 'No reported references'}</p>
-          <ul>{impact.items?.map((item, i) => <li key={i}>{item.kind} {item.name}@{item.version} · {item.path} · {item.change}</li>)}</ul>
-          {saved && candidate && editable && impact.inUse === false && client.can('plugins.delete', namespace) &&
+          <ul>{impact.items?.map((item, i) => <li key={i}>{item.kind} {item.name}{item.name.endsWith('@' + item.version) ? '' : '@' + item.version} · {item.path} · {item.change}</li>)}</ul>
+          {saved && candidate && editable && impact.inUse === false && client.can('plugins.delete', namespace, releaseGroup) &&
             <button className="btn" onClick={() => { if (window.confirm('Delete this declaration revision?')) void run('delete') }}>Delete draft</button>}
         </>}
-        {client.can('releases.read', undefined, releaseGroup) && <a href={formatCanonicalHashRoute({ view: 'releases', releaseGroup })}>Release history</a>}
+        {client.can('releases.read', namespace, releaseGroup) && <a href={formatCanonicalHashRoute({ view: 'releases', releaseGroup })}>Release history</a>}
       </>}
     </fieldset>
     <p role="status">{note}</p>

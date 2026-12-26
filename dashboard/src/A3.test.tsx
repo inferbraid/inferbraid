@@ -4,6 +4,7 @@ import { AdminClient } from './api/client'
 import { ExecutionEvidence } from './components/ExecutionEvidence'
 import { PluginDeclarations } from './components/PluginDeclarations'
 import { PluginMountSelector } from './components/common/PluginMountSelector'
+import { QuickConnectDrawer } from './components/models/QuickConnectDrawer'
 import { entryAddress } from './lib/entryAddress'
 import { approvedSchema } from './lib/pluginSchema'
 import { formatCanonicalHashRoute, parseHashRoute } from './lib/hashRoute'
@@ -85,5 +86,43 @@ describe('scoped execution and declarations', () => {
       catalog={[plugin, { ...plugin, name: 'limit', key: 'limit@v1' }]} onChange={onChange} />)
     fireEvent.click(screen.getByText('Move down'))
     expect(onChange).toHaveBeenCalledWith([mounts[1], mounts[0]])
+  })
+})
+
+describe('scoped release verification', () => {
+  it.each([
+    [undefined, 'r1', 'Committed at r1 · application unverified'],
+    [false, 'r1', 'Committed at r1 · application unverified'],
+    [true, 'r1', 'Entry and route applied at r1'],
+    [true, 'r2', 'No matching evidence in this history page.'],
+  ] as const)('checks explicit convergence %s and current group revision %s', async (converged, committedRevision, expected) => {
+    const feature = access.features['telemetry.executions']
+    const grant = { ...access, features: {
+      'status.read': { ...feature, actions: ['status.read'] },
+      'releases.read': { ...feature, actions: ['releases.read'] },
+    } }
+    const fetchImpl = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).startsWith('/admin/v1/releases?')) return Response.json({
+        releaseGroup: 'blue', items: [{ releaseGroup: 'blue', candidateRevision: 'r1', state: 'Converged',
+          committedAt: '2026-01-01T00:00:00Z', selections: [
+            { namespace: 'ns', kind: 'Entry', name: 'chat', revision: 'e' },
+            { namespace: 'ns', kind: 'ModelRoute', name: 'model', revision: 'm' },
+          ] }],
+      })
+      return Response.json({ releaseGroup: 'blue', committedRevision, converged })
+    })
+    const client = new AdminClient({ fetchImpl }).forSession(grant, vi.fn(), () => true)
+    await expect(client.getStatus('red')).rejects.toMatchObject({ status: 403 })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    render(<QuickConnectDrawer client={client} onClose={vi.fn()} dataBaseUrl="http://localhost:8000" row={{
+      namespace: 'ns', releaseGroup: 'blue', entryId: 'chat', entryHost: 'chat.example.test', listener: 'data',
+      entryRevision: 'e', revision: 'm', routeName: 'model', routeKey: 'model', model: 'model',
+      pools: [], l1Summary: [], operationId: 'openai.chat', published: false, committedRevision: 'r1',
+    }} />)
+    fireEvent.click(screen.getByText('Verify release'))
+    expect(await screen.findByText(text => text.startsWith(expected))).toBeInTheDocument()
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      '/admin/v1/releases?releaseGroup=blue&limit=50', '/admin/v1/release-groups/blue/status',
+    ])
   })
 })

@@ -1,7 +1,7 @@
 import { PluginDeclarations } from './components/PluginDeclarations'
 import { ExecutionEvidence } from './components/ExecutionEvidence'
 import { ReleaseDetail } from './components/releases/ReleaseLink'
-import { actionIssue, grantKey, type Capabilities } from './lib/capabilities'
+import { scopedReadIssue, grantKey, type Capabilities } from './lib/capabilities'
 import { useAdminCard } from './lib/useAdminCard'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { WandSparkles } from 'lucide-react'
@@ -273,14 +273,21 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
   const [namespace, setNamespace] = useState(
     () => initialHash.logsFilter?.namespace ?? (initialHash.name ? '' : initialHash.namespace ?? ''),
   )
-  const statusCard = useAdminCard(useCallback(() => client.getStatus(), [client]), actionIssue(access, 'status.read'))
+  const statusAccess = access.features['status.read']
+  const statusGroup = statusAccess?.allReleaseGroups ? undefined : initialGroup ||
+    (statusAccess?.releaseGroups?.length === 1 ? statusAccess.releaseGroups[0] : undefined)
+  const statusCard = useAdminCard(useCallback(() => client.getStatus(statusGroup), [client, statusGroup]),
+    !statusAccess?.allReleaseGroups && !statusGroup ? denied : scopedReadIssue(access, 'status.read', undefined, statusGroup))
   const inventory = useAdminCard(useCallback(async () => {
     const result = await client.getSnapshot()
     if (!result?.resources || typeof result.resources !== 'object') throw new Error('Invalid snapshot')
-    const visible = Object.entries(result.resources).filter(([kind]) => client.can(`${kind}.read`))
+    const visible = Object.entries(result.resources).map(([kind, rows]) => [
+      kind, Array.isArray(rows) ? rows.filter(row => row?.meta?.namespace &&
+        client.canReadScoped(`${kind}.read`, row.meta.namespace, row.spec?.releaseGroup)) : [],
+    ])
     return readSnapshot(Object.fromEntries(visible))
-  }, [client]), actionIssue(access, 'snapshot.read'))
-  const catalog = useAdminCard(useCallback(() => client.listBuiltinPlugins(), [client]), actionIssue(access, 'catalog.read'))
+  }, [client]), scopedReadIssue(access, 'snapshot.read'))
+  const catalog = useAdminCard(useCallback(() => client.listBuiltinPlugins(), [client]), scopedReadIssue(access, 'catalog.read'))
   const snapshot = useMemo(() => inventory.value ?? readSnapshot({}), [inventory.value])
   const resources = useMemo(() => listSnapshotResources(snapshot), [snapshot])
   const [inspection, setInspection] = useState<{ resource: ListedResource; detail?: Detail; error?: string }>()
@@ -295,7 +302,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
   const canSetup = !catalogLocked && completeInventory && canProbe && canSync &&
     ['entries.write', 'pools.write', 'credentials.write'].every((action) => client.can(action))
   const canReadKeys = client.can('callerKeys.read')
-  const canReadHistory = client.can('releases.read')
+  const canReadHistory = client.canReadScoped('releases.read', undefined, initialGroup)
   const canPreview = client.can('releases.preview')
   const canPublish = client.can('releases.create')
   const [release, setRelease] = useState<Release | null>(null)
@@ -828,7 +835,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
           />
         ) : null}
 
-        {view === 'plugins' && client.can('plugins.read') &&
+        {view === 'plugins' && client.canReadScoped('plugins.read') &&
           <a className="btn" href={formatCanonicalHashRoute({ view: 'plugin' })}>Manage declarations</a>}
         {view === 'plugin' && <PluginDeclarations client={client} versions={snapshot.plugins} catalog={builtinPlugins} refresh={refreshAfterWrite} />}
         {view === 'plugins' && !catalogLocked ? (
@@ -850,7 +857,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
           />
         ) : null}
 
-        {isResourceView(view) && !client.can(`${nouns[view]}.read`) && <p role="status">{denied}</p>}
+        {isResourceView(view) && view !== 'plugin' && !client.can(`${nouns[view]}.read`) && <p role="status">{denied}</p>}
         {isResourceView(view) && client.can(`${nouns[view]}.read`) && (inventory.value || inspection) ? (
           <ResourceWorkspace
             catalogLocked={catalogLocked}

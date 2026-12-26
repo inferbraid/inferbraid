@@ -1,7 +1,7 @@
 import type { ExecutionPage, ExecutionScope, PluginImpact, PluginVersion } from './types'
 
 import { gatewayExplain, gatewayRelease, gatewayStatus } from './projections'
-import { actionIssue, current, denied, expired, grantKey, type Capabilities } from '../lib/capabilities'
+import { actionIssue, current, denied, expired, grantKey, scopedReadIssue, type Capabilities } from '../lib/capabilities'
 import { parseConfigJson } from '../lib/configJson'
 import type {
   APIError,
@@ -112,6 +112,10 @@ export class AdminClient {
     return !this.access || !actionIssue(this.access, action, namespace, group)
   }
 
+  canReadScoped(action: string, namespace?: string, group?: string) {
+    return !this.access || !scopedReadIssue(this.access, action, namespace, group)
+  }
+
   // Check the session grant again before a side effect. Admin still enforces each request.
   private async requireAction(action: string, namespace?: string, group?: string) {
     if (!this.access) return
@@ -131,7 +135,13 @@ export class AdminClient {
     return view
   }
 
-  async getStatus(): Promise<Status> {
+  async getStatus(group?: string): Promise<Status> {
+    if (group) {
+      if (group === '.' || group === '..' || !this.canReadScoped('status.read', undefined, group)) throw new AdminAPIError({ code: 'forbidden', status: 403, message: denied })
+      const result = await this.request<Status>('GET', `/admin/v1/release-groups/${enc(group)}/status`)
+      if (result.releaseGroup !== group) throw Error('Release group mismatch')
+      return gatewayStatus({ releaseGroup: group, committedRevision: result.committedRevision, converged: result.converged })
+    }
     return gatewayStatus(await this.request<Status>('GET', '/admin/v1/status'))
   }
 
@@ -200,8 +210,8 @@ export class AdminClient {
     return this.request('GET', '/admin/v1/telemetry/executions?' + query)
   }
 
-  async getPluginVersion(ns: string, name: string, version: string): Promise<PluginVersion> {
-    await this.requireAction('plugins.read', ns)
+  async getPluginVersion(ns: string, name: string, version: string, group?: string): Promise<PluginVersion> {
+    await this.requireAction('plugins.read', ns, group)
     return this.request('GET', pluginPath(ns, name, version))
   }
 
@@ -211,14 +221,14 @@ export class AdminClient {
     return this.request('GET', pluginPath(ns, name, version) + '/impact?' + new URLSearchParams({ releaseGroup }))
   }
 
-  async putPluginVersion(ns: string, name: string, spec: PluginVersion['spec'], ifMatch?: string): Promise<PluginVersion> {
-    await this.requireAction('plugins.write', ns)
+  async putPluginVersion(ns: string, name: string, spec: PluginVersion['spec'], ifMatch?: string, group?: string): Promise<PluginVersion> {
+    await this.requireAction('plugins.write', ns, group)
     return this.request('PUT', pluginPath(ns, name, spec.version), { body: spec, ifMatch })
   }
 
-  async deletePluginVersion(ns: string, name: string, version: string, ifMatch: string) {
+  async deletePluginVersion(ns: string, name: string, version: string, ifMatch: string, group?: string) {
     if (!ifMatch) throw Error('Missing revision')
-    await this.requireAction('plugins.delete', ns)
+    await this.requireAction('plugins.delete', ns, group)
     await this.request<void>('DELETE', pluginPath(ns, name, version), { ifMatch, expectEmpty: true })
   }
 

@@ -15,7 +15,7 @@ export interface ModelRow {
   listener?: string
   prefix?: string
   entryRevision?: string
-  appliedRevision?: string
+  committedRevision?: string
   authentication?: string
   releaseGroup?: string
   pools: Array<{ pool: string; weight: number }>
@@ -183,7 +183,7 @@ export function aggregateModelGroups(
   status?: Status | null,
   liveSelections?: ResourceSelection[] | null,
 ): ModelGroup[] {
-  const applied = new Map(getReleaseGroups(status).filter(g => g.converged).map(g => [g.releaseGroup, g.desiredRevision]))
+  const byGroup = new Map(getReleaseGroups(status).map(g => [g.releaseGroup, g]))
   const entryByKey = new Map(entries.map((entry) => [`${entry.meta.namespace}/${entry.meta.name}`, entry]))
   const groups = new Map<string, ModelGroup>()
   for (const route of routes) {
@@ -191,6 +191,7 @@ export function aggregateModelGroups(
     const entryId = route.entryId
     const key = `${namespace}/${entryId}`
     const entry = entryByKey.get(key)
+    const group = byGroup.get(entry?.spec.releaseGroup ?? '')
     const row: ModelRow = {
       namespace,
       model: route.spec.model ?? route.spec.routeKey ?? route.meta.name,
@@ -202,7 +203,7 @@ export function aggregateModelGroups(
       prefix: entry?.spec.pathPrefix,
       entryRevision: entry?.meta.revision,
       authentication: entry?.spec.primaryAuth?.active,
-      appliedRevision: applied.get(entry?.spec.releaseGroup ?? ''),
+      committedRevision: group?.desiredRevision,
       releaseGroup: entry?.spec.releaseGroup,
       pools: (route.spec.targets ?? []).map((target) => ({ pool: target.pool, weight: target.weight })),
       operationId: route.spec.operationId,
