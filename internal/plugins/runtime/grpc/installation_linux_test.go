@@ -21,7 +21,6 @@ import (
 	"google.golang.org/grpc"
 
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
-	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	host "github.com/inferbraid/inferbraid/internal/plugins/runtime"
 	carrier "github.com/inferbraid/inferbraid/internal/plugins/runtime/grpc"
@@ -179,7 +178,7 @@ func TestSignedInstallation(t *testing.T) {
 	release := carrier.ReleaseManifest{Publisher: "example", Platform: "linux/" + runtime.GOARCH, Name: m.Name, Version: m.Version, ImplementationID: m.ImplementationID, Category: string(m.Category), Stages: m.Stages, Contract: m.ContractVersion, SchemaSHA256: sum(nil), ArtifactSHA256: sum(binary), Dependencies: []string{}, SupportedUntil: time.Now().Add(time.Hour)}
 	raw, err := json.Marshal(release)
 	check(err)
-	scope := capabilities.MountScope{Resource: "pool/demo", MountID: "1", Namespace: "authorized", ReleaseGroup: "local", Stage: plugin.StagePick}
+	scope := registry.MountScope{Resource: "pool/demo", MountID: "1", Namespace: "authorized", ReleaseGroup: "local", Stage: plugin.StagePick}
 	secondScope := scope
 	secondScope.MountID = "2"
 	a := carrier.Installation{Publisher: "example", PublicKey: pub, Manifest: raw, Signature: ed25519.Sign(key, raw), ApprovedDigest: sum(raw), Socket: socket, PeerUID: uid, Approvals: []carrier.MountApproval{{MountScope: scope, ConfigSHA256: sum([]byte("1"))}, {MountScope: secondScope, ConfigSHA256: sum([]byte("2"))}}}

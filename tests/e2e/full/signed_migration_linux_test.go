@@ -14,6 +14,7 @@ import (
 
 	"github.com/inferbraid/inferbraid/internal/app"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
+	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	carrier "github.com/inferbraid/inferbraid/internal/plugins/runtime/grpc"
 )
 
@@ -53,7 +54,7 @@ func TestExternalSignedCatalogMigration(t *testing.T) {
 		r := carrier.ReleaseManifest{Publisher: "example", Platform: "linux/" + runtime.GOARCH, Name: spec.name, Version: "v1", ImplementationID: spec.impl, Category: spec.category, Contract: capabilities.GRPCContract, SchemaSHA256: digest(nil), ArtifactSHA256: digest(image), Stages: spec.stages, Dependencies: []string{}, SupportedUntil: time.Now().Add(time.Hour)}
 		raw, err := json.Marshal(r)
 		check(err)
-		scope := capabilities.MountScope{Namespace: "default", ReleaseGroup: fullGroup, Resource: spec.resource, MountID: spec.mount, Stage: spec.stage}
+		scope := registry.MountScope{Namespace: "default", ReleaseGroup: fullGroup, Resource: spec.resource, MountID: spec.mount, Stage: spec.stage}
 		approvals[id] = carrier.Installation{Publisher: r.Publisher, PublicKey: pub, Manifest: raw, Signature: ed25519.Sign(key, raw), ApprovedDigest: digest(raw), Socket: socket, PeerUID: spec.uid, Approvals: []carrier.MountApproval{{MountScope: scope, ConfigSHA256: digest([]byte(spec.config))}}}
 	}
 	write := func(name string, v any) string {

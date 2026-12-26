@@ -8,15 +8,6 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
-// MountScope comes from the compiler or the validated plan, never plugin input.
-type MountScope struct {
-	Resource     string
-	MountID      string
-	Namespace    string
-	ReleaseGroup string
-	Stage        string
-}
-
 const GRPCContract = "inferbraid.plugin.v1"
 
 // GRPCHostCapabilities reports what the live Protobuf/UDS carrier grants to

@@ -18,6 +18,7 @@ import (
 
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
+	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -63,12 +64,12 @@ func (f *ProtobufFactory) Manifest() plugin.Manifest {
 }
 
 func (f *ProtobufFactory) Create(ctx context.Context, config []byte) (plugin.Instance, error) {
-	return f.CreateForMount(ctx, config, capabilities.MountScope{})
+	return f.CreateForMount(ctx, config, registry.MountScope{})
 }
 
 // CreateForMount binds validation to the compiled stage, independently of
 // plugin-controlled configuration. The metadata is scoped to ValidateConfig.
-func (f *ProtobufFactory) CreateForMount(ctx context.Context, config []byte, scope capabilities.MountScope) (plugin.Instance, error) {
+func (f *ProtobufFactory) CreateForMount(ctx context.Context, config []byte, scope registry.MountScope) (plugin.Instance, error) {
 	ctx, cancel := context.WithTimeout(ctx, f.limits.DialTimeout)
 	defer cancel()
 	digest := sum(config)

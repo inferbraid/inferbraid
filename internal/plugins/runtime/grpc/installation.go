@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
+	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -35,7 +35,7 @@ type Installation struct {
 // MountApproval authorizes one exact tuple. Independent lists would allow
 // unintended combinations of namespaces, release groups and configurations.
 type MountApproval struct {
-	capabilities.MountScope
+	registry.MountScope
 	ConfigSHA256 string
 }
 
@@ -80,7 +80,7 @@ func (f *ProtobufFactory) PlanIdentity() string {
 }
 
 // ApprovesConfig checks the deployment allowlist against compiled bytes.
-func (f *ProtobufFactory) ApprovesConfig(scope capabilities.MountScope, config []byte) bool {
+func (f *ProtobufFactory) ApprovesConfig(scope registry.MountScope, config []byte) bool {
 	return f.installation == nil || slices.Contains(f.installation.Approvals, MountApproval{MountScope: scope, ConfigSHA256: sum(config)})
 }
 

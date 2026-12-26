@@ -741,8 +741,8 @@ func (fakeExternalPickFactory) Create(context.Context, []byte) (plugin.Instance,
 type scopedPickFactory struct{ fakeExternalPickFactory }
 
 func (f scopedPickFactory) PlanIdentity() string { return "approved-pick" }
-func (f scopedPickFactory) ApprovesConfig(scope capabilities.MountScope, _ []byte) bool {
-	return scope == (capabilities.MountScope{Resource: "pool/pool-a", MountID: "pool-a-pick", Namespace: "default", ReleaseGroup: "local", Stage: plugin.StagePick})
+func (f scopedPickFactory) ApprovesConfig(scope registry.MountScope, _ []byte) bool {
+	return scope == (registry.MountScope{Resource: "pool/pool-a", MountID: "pool-a-pick", Namespace: "default", ReleaseGroup: "local", Stage: plugin.StagePick})
 }
 
 func TestCompileExternalGRPCL2Pick(t *testing.T) {

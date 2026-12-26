@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -250,7 +249,7 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 		return fmt.Errorf("plugin runtime: mount %s carrier %q does not match %q", spec.ID, spec.Carrier, manifest.Runtime)
 	}
 	identity := manifest.ImplementationID
-	if approved, ok := factory.(interface{ PlanIdentity() string }); ok {
+	if approved, ok := factory.(registry.ApprovalProvider); ok {
 		identity = approved.PlanIdentity()
 	}
 	if (spec.ImplementationID != "" || identity != manifest.ImplementationID) && spec.ImplementationID != identity {
@@ -311,9 +310,9 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	}
 	var instance plugin.Instance
 	if scoped, ok := factory.(interface {
-		CreateForMount(context.Context, []byte, capabilities.MountScope) (plugin.Instance, error)
+		CreateForMount(context.Context, []byte, registry.MountScope) (plugin.Instance, error)
 	}); ok {
-		instance, err = scoped.CreateForMount(warmCtx, spec.Config, capabilities.MountScope{Resource: spec.Resource, MountID: spec.ID, Namespace: spec.Namespace, ReleaseGroup: plan.ReleaseGroup, Stage: spec.Stage})
+		instance, err = scoped.CreateForMount(warmCtx, spec.Config, registry.MountScope{Resource: spec.Resource, MountID: spec.ID, Namespace: spec.Namespace, ReleaseGroup: plan.ReleaseGroup, Stage: spec.Stage})
 	} else {
 		instance, err = factory.Create(warmCtx, spec.Config)
 	}

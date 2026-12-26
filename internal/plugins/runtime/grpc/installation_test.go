@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 
-	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
+	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -26,7 +26,7 @@ func TestDeploymentApproval(t *testing.T) {
 	}
 	m := f.Manifest()
 	r := ReleaseManifest{Publisher: "example", Platform: "linux/" + runtime.GOARCH, Name: m.Name, Version: m.Version, ImplementationID: m.ImplementationID, Category: string(m.Category), Stages: m.Stages, Contract: m.ContractVersion, SchemaSHA256: sum(nil), ArtifactSHA256: sum([]byte("fixture")), Dependencies: []string{}, SupportedUntil: time.Now().Add(time.Hour)}
-	scope := capabilities.MountScope{Resource: "pool/demo", MountID: "score", Namespace: "red", ReleaseGroup: "east", Stage: plugin.StageScore}
+	scope := registry.MountScope{Resource: "pool/demo", MountID: "score", Namespace: "red", ReleaseGroup: "east", Stage: plugin.StageScore}
 	sign := func(r ReleaseManifest) Installation {
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -41,12 +41,12 @@ func TestDeploymentApproval(t *testing.T) {
 	if !f.ApprovesConfig(scope, nil) {
 		t.Fatal("approved mount rejected")
 	}
-	for _, change := range []func(*capabilities.MountScope){
-		func(s *capabilities.MountScope) { s.Namespace = "blue" },
-		func(s *capabilities.MountScope) { s.ReleaseGroup = "west" },
-		func(s *capabilities.MountScope) { s.Stage = plugin.StagePick },
-		func(s *capabilities.MountScope) { s.MountID = "other" },
-		func(s *capabilities.MountScope) { s.Resource = "pool/other" },
+	for _, change := range []func(*registry.MountScope){
+		func(s *registry.MountScope) { s.Namespace = "blue" },
+		func(s *registry.MountScope) { s.ReleaseGroup = "west" },
+		func(s *registry.MountScope) { s.Stage = plugin.StagePick },
+		func(s *registry.MountScope) { s.MountID = "other" },
+		func(s *registry.MountScope) { s.Resource = "pool/other" },
 	} {
 		bad := scope
 		change(&bad)

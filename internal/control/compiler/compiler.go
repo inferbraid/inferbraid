@@ -960,11 +960,8 @@ func (s *compileState) compileMount(
 	}
 	if resolved.carrier != string(plugin.RuntimeBuiltin) {
 		if factory, ok := s.registry.Get(mount.Active); ok {
-			if approved, ok := factory.(interface {
-				PlanIdentity() string
-				ApprovesConfig(capabilities.MountScope, []byte) bool
-			}); ok {
-				scope := capabilities.MountScope{Resource: where.scope, MountID: where.mountID, Namespace: where.namespace, ReleaseGroup: s.plan.ReleaseGroup, Stage: where.stage}
+			if approved, ok := factory.(registry.ApprovalProvider); ok {
+				scope := registry.MountScope{Resource: where.scope, MountID: where.mountID, Namespace: where.namespace, ReleaseGroup: s.plan.ReleaseGroup, Stage: where.stage}
 				if !approved.ApprovesConfig(scope, config) {
 					s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", "plugin configuration is not approved")
 					return planv1.Stage{}, false

@@ -14,6 +14,21 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
+// MountScope comes from the compiler or the validated plan, never plugin input.
+type MountScope struct {
+	Resource     string
+	MountID      string
+	Namespace    string
+	ReleaseGroup string
+	Stage        string
+}
+
+// ApprovalProvider binds a compiled plan to an approved implementation and scope.
+type ApprovalProvider interface {
+	PlanIdentity() string
+	ApprovesConfig(MountScope, []byte) bool
+}
+
 // Registry holds immutable plugin factories keyed by name@version.
 type Registry struct {
 	mu        sync.RWMutex
