@@ -4,25 +4,14 @@ English | [简体中文](backup.zh-CN.md)
 
 Run from the repository root with a local Docker daemon and cached postgres:16 image. Use only a disposable loopback instance with synthetic data. A skipped test provides no evidence.
 
+CI, release and candidate verification require both gates. The first runs all six original drain and recovery cases with only `INFERBRAID_TEST_POSTGRES_DSN` for a disposable test database. The second starts its own PG16, discards inherited DSN and PG connection settings and requires exact backup recovery. No manual container ID is needed.
+
 ```sh
-(
-  set -eu
-  id=$(docker run --pull=never --rm -d --label inferbraid.recovery=b2 \
-    -e POSTGRES_USER=drill -e POSTGRES_DB=b2_source -e POSTGRES_HOST_AUTH_METHOD=trust \
-    -p 127.0.0.1::5432 postgres:16)
-  trap 'docker stop "$id" >/dev/null' EXIT
-  for i in $(seq 1 30); do
-    docker exec "$id" pg_isready -h 127.0.0.1 -U drill -d b2_source && break
-    sleep 1
-  done
-  export INFERBRAID_TEST_RECOVERY_CONTAINER="$id"
-  export INFERBRAID_TEST_POSTGRES_DSN="postgres://drill@$(docker port "$id" 5432/tcp)/b2_source?sslmode=disable"
-  go test ./tests/upgrade -run '^TestPostgresBackupRevocationReplay$' -count=2 -v
-  INFERBRAID_REQUIRE_EXACT_RECOVERY=1 go test ./tests/upgrade -run '^TestPostgresBackupRevocationReplay$' -count=1 -v
-)
+make test-upgrade-required
+make test-backup-required
 ```
 
-Both commands require exact equality. The environment flag also fails when the dedicated container is missing. Run `go test ./internal/control/revocations -count=1` for stale, divergent, incomplete and wrong-generation cases.
+The dedicated gate and recovery drills below accept local Docker Unix sockets including Desktop. Remote contexts and simultaneous host/context overrides are rejected. Cache the image and Go dependencies first. Scripts require actual PASS lines for the named cases and subtests. Skips, zero matches and missing cases fail. The second gate includes offline negative controls, also available via `tests/upgrade/check-gates.sh`. Run `go test ./internal/control/revocations -count=1` for stale, divergent, incomplete and wrong-generation cases.
 
 The container dumps the isolated schema after K0 (watermark 1). The surviving authority then revokes K1 twice (2 and 3). The weaker command retains the earlier cancellation deadline. A fresh database restores the dump. Refresh with minimum 0 returns the backup, while minimum 3 rejects it. Applying a View snapshot never restores the command history or renews freshness.
 

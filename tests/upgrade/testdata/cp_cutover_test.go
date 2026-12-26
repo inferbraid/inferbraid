@@ -94,7 +94,7 @@ func TestCPCutover(t *testing.T) {
 	mock := mockopenai.New()
 	rev := publishRecoveryPlan(t, cert, admin, origin, startMock(t, mock))
 	ids := []string{"dp-1", "dp-2"}
-	var children []*processHandle
+	children := make([]*processHandle, 0, len(ids))
 	for _, name := range ids {
 		dp, endpoint := startDataProcess(t, dataPlaneOptions(t, name, integrationGroup, "https://"+old.ControlListen, cert))
 		children = append(children, dp)

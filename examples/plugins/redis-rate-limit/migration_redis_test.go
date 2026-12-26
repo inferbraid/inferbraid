@@ -41,6 +41,12 @@ func TestRedisMigrationWindow(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
+		switch args[0] {
+		case "INFO", "DBSIZE", "GET", "ZCARD", "ZSCORE", "EXISTS", "ZRANGE":
+		default:
+			t.Fatalf("invalid Redis inspection command %q", args[0])
+		}
+		// #nosec G204 -- Test-owned loopback endpoint and read-only operations, no shell.
 		cmd := exec.CommandContext(ctx, "redis-cli", append([]string{"-h", host, "-p", port, "--raw", "-e"}, args...)...)
 		cmd.Env = []string{"LC_ALL=C"}
 		out, err := cmd.CombinedOutput()
@@ -75,7 +81,7 @@ func TestRedisMigrationWindow(t *testing.T) {
 	const ttl = 8 * time.Second
 	cfg := fmt.Sprintf(`{"redis":%q,"namespace":"migration","maxRpm":2,"maxConcurrent":2,"leaseTtlMs":%d}`, store.addr, ttl.Milliseconds())
 	configPath := filepath.Join(dir, "policy.json")
-	if err := os.WriteFile(configPath, []byte(cfg), 0600); err != nil {
+	if err := os.WriteFile(configPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	start := func(name string) (pluginv1.L1Client, func()) {

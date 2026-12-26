@@ -247,7 +247,7 @@ func TestRecoveryAdmission(t *testing.T) {
 			if blocked {
 				wantReady = http.StatusServiceUnavailable
 			}
-			cpReady, err := cpProbe.Get(recoveredAdmin + "/readyz")
+			cpReady, err := probeGET(t, cpProbe, recoveredAdmin+"/readyz")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -269,7 +269,7 @@ func TestRecoveryAdmission(t *testing.T) {
 			}
 			time.Sleep(250 * time.Millisecond)
 			m := sessionEvidenceReader(t, uri)().Members[mixedDP]
-			ready, err := data.Get(endpoint + "/readyz")
+			ready, err := probeGET(t, data, endpoint+"/readyz")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -334,13 +334,13 @@ func recoverySocketDir(t *testing.T) string {
 		}
 	})
 
-	if err := os.Chmod(witnessDir, 0700); err != nil {
+	if err := os.Chmod(witnessDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return witnessDir
 }
 
-func startRecoveryWitness(t *testing.T, source *postgres.Store, trusted app.RecoveryCheckpoint) (string, <-chan error) {
+func startRecoveryWitness(t *testing.T, source *postgres.Store, trusted app.RecoveryCheckpoint) (path string, result <-chan error) {
 	t.Helper()
 	witnessDir := recoverySocketDir(t)
 	socket := filepath.Join(witnessDir, "source.sock")
@@ -349,7 +349,7 @@ func startRecoveryWitness(t *testing.T, source *postgres.Store, trusted app.Reco
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(socket, 0600); err != nil {
+	if err := os.Chmod(socket, 0o600); err != nil {
 		_ = listener.Close()
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func startRecoveryWitness(t *testing.T, source *postgres.Store, trusted app.Reco
 	return socket, done
 }
 
-func drillPostgres(t *testing.T) (string, string, string, func([]byte, ...string) []byte) {
+func drillPostgres(t *testing.T) (containerID, dsn, serverVersion string, runDocker func([]byte, ...string) []byte) {
 	t.Helper()
 	id := os.Getenv("INFERBRAID_TEST_RECOVERY_CONTAINER")
 	base := os.Getenv(postgresDSNEnv)
@@ -368,7 +368,12 @@ func drillPostgres(t *testing.T) (string, string, string, func([]byte, ...string
 	}
 	docker := func(input []byte, args ...string) []byte {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "docker", args...)
+		switch args[0] {
+		case "port", "inspect", "exec":
+		default:
+			t.Fatalf("invalid Docker operation %q", args[0])
+		}
+		cmd := exec.CommandContext(t.Context(), "docker", args...) // #nosec G702 -- Fixed drill operations, validated hex IDs and generated database names passed as argv.
 		cmd.Stdin = bytes.NewReader(input)
 		cmd.Stderr = os.Stderr
 		out, err := cmd.Output()

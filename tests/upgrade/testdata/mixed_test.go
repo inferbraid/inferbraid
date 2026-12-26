@@ -212,7 +212,7 @@ func (l *mixedLink) startFor(t *testing.T, certs *testutil.TestCertificates, con
 	return server.URL
 }
 
-func (l *mixedLink) waitFloor(t *testing.T, session string, min, want uint64) {
+func (l *mixedLink) waitFloor(t *testing.T, session string, minimum, want uint64) {
 	t.Helper()
 	timeout := time.NewTimer(10 * time.Second)
 	defer timeout.Stop()
@@ -220,8 +220,8 @@ func (l *mixedLink) waitFloor(t *testing.T, session string, min, want uint64) {
 		select {
 		case f := <-l.refresh:
 			v, err := strconv.ParseUint(f.Version, 10, 64)
-			if err != nil || f.Scope.ReleaseGroup != integrationGroup || v < min || v > want {
-				t.Fatalf("invalid DP refresh floor %q, range [%d,%d]", f.Version, min, want)
+			if err != nil || f.Scope.ReleaseGroup != integrationGroup || v < minimum || v > want {
+				t.Fatalf("invalid DP refresh floor %q, range [%d,%d]", f.Version, minimum, want)
 			}
 			if f.SessionGeneration == session {
 				t.Logf("DP session=%s refresh minimum=%d", session, v)
@@ -283,7 +283,7 @@ func runMixed(t *testing.T, cpBin, dpBin string, expectRejection bool) {
 	}
 
 	check := func(phase string, expected int) {
-		ready, err := data.Get(dataURL + "/readyz")
+		ready, err := probeGET(t, data, dataURL+"/readyz")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -390,4 +390,13 @@ func runMixed(t *testing.T, cpBin, dpBin string, expectRejection bool) {
 	link.waitFloor(t, final.SessionGeneration, 2, 2)
 	validate(next, final, 2)
 	check("second reconnect", 200)
+}
+
+func probeGET(t *testing.T, client *http.Client, target string) (*http.Response, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(req)
 }
