@@ -29,8 +29,9 @@ func developmentCatalog(entries []map[string]any) ([]byte, error) {
 		}
 		e["configSchema"] = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{` + properties + `}}`)
 		e["sensitivePolicy"] = "deny"
-		var scopes []registry.MountScope
-		for _, stage := range e["stages"].([]string) {
+		stages := e["stages"].([]string)
+		scopes := make([]registry.MountScope, 0, len(stages))
+		for _, stage := range stages {
 			resource, prefix := "pool/pool-a", "pool-a-"
 			if e["category"] == "l1" {
 				resource, prefix = "route/chat/mock-gpt", "route-mock-gpt-"
