@@ -36,6 +36,8 @@ Pass a new absolute output directory. This mode builds the generated A2 module u
 
 Only after the checks pass does the script copy the tested binary to `$out/stream-score`, compare its bytes and print the Linux architecture and SHA256. Archive that file and digest together. On matching Linux architecture, verify the digest and start `"$out/stream-score" -socket "$out/score.sock"` in a private directory owned by the process user (0700). Configure the gateway for that socket and `stream-score@v1` with `{"preferredId":"a","weight":1}` for the fixture IDs. Rebuild and recheck on a different architecture. This produces an unsigned development artifact. Trust approval and real engine measurements remain pending.
 
+Before changing directories, set `PLUGIN="$out/stream-score"` using the absolute output path from plain mode. Follow the [A4 replay input guide](../tests/perf/p1/A4.md) to pin `pluginVersion` and `pluginDigest` (`sha256:` followed by the printed hex digest) in the external inventory. Use the same file for all three jobs. The receipt build is ineligible. Input checks alone do not verify deployment or the eight-hour run.
+
 ## Host evidence
 
 Join private attribution records by revision, request, attempt and mount where applicable. One `engine_lookup` summarizes the oldest fresh sample or first failed lookup, with metric, source, endpoint, generation and age in milliseconds when known. Withdrawal age dates the withdrawal. Missing means no matching key. Neither fact proves a timeout. `score_skipped` records an empty or degraded optional stage. Other stages may still contribute. `target_selected` identifies the chosen generation before transport. Keep plugin claims separate. Never infer fallback from scores or dropped records.

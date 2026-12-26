@@ -36,6 +36,8 @@ bash scripts/test-a4-engine.sh --plain "$out"
 
 全部通过后，脚本将已测试的二进制复制到 `$out/stream-score`，逐字节比对并输出 Linux 架构和 SHA256。请将产物和摘要一起归档。在相同架构的 Linux 上复核摘要后，由进程用户在自有私有目录（0700）中执行 `"$out/stream-score" -socket "$out/score.sock"`。网关配置该套接字及 `stream-score@v1`，沿用夹具端点 ID 时配置为 `{"preferredId":"a","weight":1}`。更换架构需重新构建并核验。此产物仅供开发验证，未签名，仍需信任审批及真实引擎实验。
 
+切换目录前，使用原样模式的绝对输出路径设置 `PLUGIN="$out/stream-score"`。按 [A4 回放输入说明](../tests/perf/p1/A4.zh-CN.md)在仓外清单中固定 `pluginVersion` 和 `pluginDigest`（`sha256:` 加上脚本打印的十六进制摘要）。三组作业均传入同一文件，禁止使用收据版。输入核验无法证明实际部署或 8 小时验收。
+
 ## 宿主证据
 
 按版本、请求、尝试及适用的挂载关联私有归因记录。每条 `engine_lookup` 摘要记录最老有效样本或首个查找失败项，包含指标、来源、端点、代次及已知的毫秒年龄。撤回年龄从撤回时刻算起，缺失只代表没有匹配键，两者都不能证明超时。`score_skipped` 记录可选阶段空结果或降级，其他阶段仍可能参与。`target_selected` 记录发送前选中的代次。插件自报另存，不能从分数或记录丢失推断回退。
