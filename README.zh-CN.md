@@ -1,90 +1,122 @@
 <p align="center">
-  <img src="assets/logo/inferbraid-icon.svg" width="100" height="100" alt="InferBraid Logo">
+  <img src="assets/logo/inferbraid-icon.svg" width="88" height="88" alt="InferBraid">
 </p>
 
 <h1 align="center">InferBraid</h1>
 
-<p align="center"><strong>可插拔的 AI 推理网关，内置两级路由。</strong></p>
+<p align="center"><strong>用同一个模型名，接入自托管推理服务和外部模型 API。</strong></p>
 
 <p align="center">
-  <a href="#概览">概览</a> ·
-  <a href="#核心特性">核心特性</a> ·
-  <a href="#架构">架构</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#dashboard">Dashboard</a> ·
-  <a href="docs/features.zh-CN.md">功能与路线图</a> ·
-  <a href="https://github.com/inferbraid/inferbraid/releases">Releases</a> ·
+  <a href="#插件">插件</a> ·
+  <a href="#架构">架构</a> ·
+  <a href="docs/features.zh-CN.md">功能矩阵</a> ·
+  <a href="https://github.com/inferbraid/inferbraid/releases">版本下载</a> ·
   <a href="README.md">English</a>
 </p>
 
-## 概览
+InferBraid 是一个开源 AI 推理网关。应用通过 OpenAI Chat 接口调用 `my-chat`，运维人员可以在网关里更换上游模型、调整后端池之间的流量分配，或修改副本选择策略，应用代码无需改动。
 
-InferBraid 是面向自托管副本和外部模型 API 的开源 AI 推理网关。客户端使用稳定的模型名发起 OpenAI Chat 请求；部署方可以调整池间流量、替换上游模型或发布调度策略，无需改动客户端。
+**想先让少量请求试用新模型？** 把稳定池 `stable` 和灰度池 `canary` 的权重设为 90 和 10。预览并发布后，在请求日志中查看每次请求命中了哪个池。要把流量全部切回，只需发布一个仅指向 `stable` 的新修订。
 
-## 核心特性
-
-- **面向全插件化设计**：协议、认证、路由等策略通过类型化阶段扩展，核心保留授权和传输校验。现在可以通过公开 Protobuf 和本地 Unix socket 接入 L1 `Match` / `Filter`、L2 `Filter` / `Score` / `Pick`，不改动或重编网关。
-- **两级路由**：L1 选服务池，L2 在自托管池内选副本。外部 API 池跳过 L2。
-- **版本化发布**：用 Dashboard、CLI 或 Admin REST 保存草稿、预览并发布。预热失败的候选不会覆盖生效计划。
-- **JSON 与流式响应**：同一个 Chat 接口支持 JSON 和 SSE。
-- **凭证分离**：管理令牌、调用方 API Key、上游凭证各有用途。网关不会把调用方密钥转给上游。
-
-## 架构
-
-![InferBraid 架构：版本化发布、双层路由与外置决策插件](assets/architecture.svg)
-
-- **控制面**：管理配置、编译不可变的执行计划、协调发布，并独占配置库。
-- **数据面**：鉴权、选池，必要时选副本，再向获准的上游转发请求。它使用本地计划，不为每次请求访问控制面。
-- **插件运行时**：预热时加载计划指定的实现版本，按阶段传入必要字段；宿主在转发前校验路由结果。
-
-控制面和数据面可运行在一个进程内，也可以拆分，通过 mTLS 同步。[架构指南](docs/architecture.zh-CN.md)详述组件职责、资源模型、发布与请求路径，以及开发接入方式。
+![模型路由编辑器中，my-chat 的稳定池和灰度池权重分别为 90 和 10](assets/dashboard/weights.zh-CN.png)
 
 ## 快速开始
 
-1. **部署 Core**：按[二进制或 Docker 快速部署](docs/quickstart.zh-CN.md)启动网关，在内嵌 Dashboard 配置并发布第一个模型。
-2. **没有模型也能试用**：运行下方示例，它会发布计划并向本地 Mock 模型发送 Chat 请求。
-3. **开发插件**：阅读[插件开发指南](docs/plugins.zh-CN.md)，运行 [L2 评分示例](examples/plugins/l2-score-grpc/README.md)，验证网关命中 `preferred` 副本。
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 没有 GPU 或模型服务账号，先发一条请求 | 运行下方的本地示例。 |
+| 持续运行网关并配置模型 | 按[二进制或 Docker 部署指南](docs/quickstart.zh-CN.md)启动 Core，然后打开 [Dashboard](#dashboard)。 |
+| 接入应用 | 参照 [OpenAI Node SDK 示例](examples/node/README.zh-CN.md)调用 JSON、流式接口或取消请求。 |
+| 自定义路由策略 | 运行[独立评分插件](examples/plugins/l2-score-grpc/README.md)，在两个模拟后端之间选择副本。 |
 
-在 Linux 上准备 `go.mod` 指定的 Go、Make、Bash、Python 3 和 curl，从仓库根目录执行：
+### 运行本地示例
+
+在 Linux 上准备 [Go 1.26.12](go.mod)、Make、Bash、Python 3 和 curl，在仓库根目录执行以下命令。
 
 ```bash
 make build build-mock
 bash ./examples/standalone/run.sh
 ```
 
+脚本在本机启动 Core 和模拟模型，创建临时 SQLite 数据库，发布路由，再用测试密钥发起一次 Chat 请求。看到 `admitted=True` 和回复 `mock reply from mock-local: standalone hello` 即表示请求已打通。示例结束后，两个进程会自动退出。
+
+### 调用已发布的模型
+
+按[部署指南](docs/quickstart.zh-CN.md)发布 `my-chat`，将 `chat.example.test` 解析到网关地址（本机示例为 `127.0.0.1`）。网关通过 Host 匹配入口。安装 Node.js 22 和 npm 后，在仓库根目录用 Bash 运行以下命令。请使用获准调用 `my-chat` 的**调用方 API Key**，管理令牌和上游凭证留在服务端。
+
+```bash
+npm ci --prefix examples/node --ignore-scripts --no-audit
+export INFERBRAID_BASE_URL=http://chat.example.test:8080/v1
+export INFERBRAID_MODEL=my-chat
+read -rs -p 'Caller API key: ' caller_key && echo
+INFERBRAID_KEY="$caller_key" node examples/node/chat.mjs --stream
+unset caller_key
+```
+
+[示例客户端](examples/node/chat.mjs)会打印 HTTP 状态码和请求 ID。流式请求收到 HTTP 200 后仍可能中断，请等到迭代正常结束。若中途报错，丢弃不完整的回答，先按请求 ID 排查再决定是否重试。
+
 ## Dashboard
 
-Core 的发布二进制和 Docker 镜像内置管理 Dashboard，无需单独部署前端。通过 Admin 监听地址打开（[快速部署示例](docs/quickstart.zh-CN.md)为 `http://127.0.0.1:9090/`），即可管理调用方密钥，配置入口、模型路由和后端池，并预览和发布配置。
+Core 内置管理界面。部署指南中，管理地址为 `http://127.0.0.1:9090/`，推理端口为 `8080`。
 
-![InferBraid Dashboard 插件目录，展示插件阶段和可发布状态](assets/dashboard/plugin-catalog.jpg)
-
-插件目录区分可发布的版本与仅注册、尚不可发布的实现。
+| 任务 | 操作要点 |
+| --- | --- |
+| 接入模型 | 打开**快速接入向导**，选择外部 HTTPS API 或自托管副本。发布前核对后端池、入口和模型路由。 |
+| 调整流量 | 保存草稿，预览后发布到指定发布组，再确认版本已收敛且数据面已准入。仅保存草稿不会影响现有流量。 |
+| 排查请求 | 用 `--enable-telemetry` 开启内置遥测后，在**请求日志**里按请求 ID 查询命中的池。上游报告了 Token 用量时，日志也会显示对应计数。 |
 
 <details>
-<summary>查看更多 Dashboard 截图</summary>
+<summary>查看快速接入向导</summary>
 
-**调用方 API Key**：管理调用凭证，查看密钥允许访问的入口和模型。
-
-![调用方 API Key 及其授权范围](assets/dashboard/caller-api-keys.jpg)
-
-**入口**：查看和配置网关接收推理请求的入口。
-
-![Dashboard 中的 Chat 入口列表](assets/dashboard/entries.jpg)
-
-**后端池**：配置上游，并为自托管池选择过滤、评分和最终选点阶段。
-
-![创建自托管后端池时的 L2 调度链配置表单](assets/dashboard/backend-pool.jpg)
+![快速接入向导提供外部 API 和自托管模型两条路径](assets/dashboard/setup.zh-CN.png)
 
 </details>
 
+## 插件
+
+可以直接使用内置策略，也可以在 Linux 上独立运行 gRPC 插件进程。第三方插件通过本地 Unix 套接字和公开的 Protobuf 接口接入，无需重新编译 Core。
+
+| 任务 | 扩展点 | 示例 |
+| --- | --- | --- |
+| 请求准入 | `L1.RequestAdmit` | [用 Redis 限制每分钟请求数和并发数](examples/plugins/redis-rate-limit/README.md) |
+| 选择后端池 | `L1.Match`、`L1.Filter`、`L1.Select` | [筛选并选择符合条件的池](docs/plugins.zh-CN.md) |
+| 选择副本 | `L2.Filter`、`L2.Score`、`L2.Pick` | [给副本评分](examples/plugins/l2-score-grpc/README.md)，再[选择目标端点](examples/plugins/l2-pick-grpc/README.md) |
+| 导出用量 | `Observer.ConsumeEvents` | [异步发送脱敏事件](examples/plugins/usage-exporter/README.md) |
+
+部署人员先安装并批准插件实现。在**插件中心**确认版本可发布，创建或核对版本声明，再把指定版本挂载到对应资源上，预览并发布。插件出现在目录里并不表示已经生效。版本固定和升级步骤见[插件开发指南](docs/plugins.zh-CN.md)。
+
+<details>
+<summary>查看 L2 插件目录</summary>
+
+![插件中心区分可发布的 L2 策略和仅在目录中可见的实现](assets/dashboard/l2.zh-CN.png)
+
+</details>
+
+## 架构
+
+控制面把配置编译为带版本的执行计划。数据面验证调用方身份，按本地计划处理请求。
+
+1. **L1 选池**。根据模型路由，从符合条件的后端池中选一个，例如 `stable` 或 `canary`。
+2. **L2 选副本**。在自托管池内选择副本。外部 API 池直接访问配置的 HTTPS 端点，跳过 L2。
+
+![控制面、数据面、两级路由与插件边界](assets/architecture.svg)
+
+单机可从单进程和 SQLite 起步。[架构指南](docs/architecture.zh-CN.md)也介绍了控制面与数据面分离部署时如何使用 PostgreSQL 和 mTLS。
+
+## 网关选型
+
+| 优先考虑的需求 | 可以先了解 |
+| --- | --- |
+| 保持模型名稳定，同时控制选池和副本调度 | [InferBraid 两级路由](docs/architecture.zh-CN.md) |
+| 通过 OpenAI 风格的接口调用多家模型服务 | [LiteLLM](https://docs.litellm.ai/docs/) |
+| 在 Envoy 和 Kubernetes 环境中管理 AI 流量 | [Agent Router（原 Envoy AI Gateway）](https://theagentrouter.ai/docs/) |
+
 ## 当前范围
 
-从单机 SQLite、静态上游、OpenAI Chat JSON/SSE 和以上五个外置阶段开始。拆分 CP/DP 与 PostgreSQL 有独立的集成门禁。[功能与路线图](docs/features.zh-CN.md)列出了已实现、实验性及规划中的功能，以及上线前的验收项。Mock 测试不代表特定推理引擎兼容性或生产 SLO。
+建议从 OpenAI Chat 的 JSON 和 SSE 接口开始。Responses、Embeddings、Anthropic Messages、Gemini 和 Rerank 各自支持的能力子集见[功能矩阵](docs/features.zh-CN.md)。[离线候选包指南](docs/core-candidate.zh-CN.md)单独列出了该包较窄的验证范围。
 
-## 参与项目
+示例和截图使用模拟后端。本轮未验证真实 GPU 引擎、同业性能对比、长时间稳定性和生产部署。
 
-阅读 [CONTRIBUTING](CONTRIBUTING.md) 了解开发环境和测试，或在 [GitHub Issues](https://github.com/inferbraid/inferbraid/issues) 反馈问题、提出插件想法。漏洞请按 [安全政策](SECURITY.md) 私下报告。
-
-## 许可证
-
-[Apache License 2.0](LICENSE)
+[参与贡献](CONTRIBUTING.md) · [反馈问题](https://github.com/inferbraid/inferbraid/issues) · [私下报告安全漏洞](SECURITY.md) · [Apache License 2.0](LICENSE)
