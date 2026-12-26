@@ -23,7 +23,8 @@ const (
 )
 
 type observerTarget struct {
-	id string
+	id          string
+	hostSubject string // Set only by the host telemetry dispatcher.
 	plugin.Observer
 }
 
@@ -44,7 +45,7 @@ func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[
 		if stage.StageNamespace() == namespace && stage.Scope == scope && stage.Category == string(plugin.CategoryObserver) &&
 			stage.Stage == plugin.StageConsumeEvents {
 			if observer := observers[stage.MountID]; observer != nil {
-				result = append(result, observerTarget{"mount/" + stage.MountID, observer})
+				result = append(result, observerTarget{id: "mount/" + stage.MountID, Observer: observer})
 			}
 		}
 	}
@@ -113,16 +114,20 @@ func (s *Server) ObserverAckStats() ObserverAckStats {
 	}
 }
 
-func (s *Server) emitHostObservers(pinned *plan.PinnedPlan, event observerEvent) {
+func (s *Server) emitHostObservers(pinned *plan.PinnedPlan, event observerEvent, subject string) {
 	if len(s.HostObservers) == 0 {
 		return
 	}
 	if event.kind != requestCompleted && event.kind != requestFailed {
 		return
 	}
+	if len(subject) > maxObserverTextBytes {
+		s.observerDelivery.dropped.Add(uint64(len(s.HostObservers)))
+		return
+	}
 	targets := make([]observerTarget, len(s.HostObservers))
 	for i, o := range s.HostObservers {
-		targets[i] = observerTarget{"host/" + strconv.Itoa(i), o}
+		targets[i] = observerTarget{id: "host/" + strconv.Itoa(i), Observer: o, hostSubject: subject}
 	}
 	s.emitObservers(pinned, targets, event)
 }
@@ -157,16 +162,16 @@ const (
 // Identities come from the matched plan and host-generated correlation IDs.
 // Result and failure labels are host classifications, never raw errors.
 type observerEvent struct {
-	kind, requestID, attemptID        string
-	namespace, entryID, routeKey      string
-	operationID, poolID, listener     string
-	subject, releaseGroup, endpointID string
-	result, failureKind               string
-	attemptFailuresJSON               string
-	durationMs, ttftMs, tsUnixMs      int64
-	status, attempts                  int
-	stream                            bool
-	usage                             meta.Usage
+	kind, requestID, attemptID    string
+	namespace, entryID, routeKey  string
+	operationID, poolID, listener string
+	releaseGroup, endpointID      string
+	result, failureKind           string
+	attemptFailuresJSON           string
+	durationMs, ttftMs, tsUnixMs  int64
+	status, attempts              int
+	stream                        bool
+	usage                         meta.Usage
 }
 
 func (e observerEvent) bounded() bool {
@@ -181,7 +186,7 @@ func (e observerEvent) bounded() bool {
 	for _, text := range []string{
 		e.kind, e.requestID, e.attemptID, e.namespace, e.entryID, e.routeKey,
 		e.operationID, e.poolID, e.listener, e.result, e.failureKind,
-		e.subject, e.releaseGroup, e.endpointID,
+		e.releaseGroup, e.endpointID,
 		string(e.usage.Availability), e.usage.Semantics,
 	} {
 		if len(text) > maxObserverTextBytes {
@@ -226,9 +231,6 @@ func (e observerEvent) project(id string) plugin.Event {
 			payload["tsUnixMs"] = e.tsUnixMs
 		}
 		payload["result"], payload["failureKind"], payload["attempts"] = e.result, e.failureKind, e.attempts
-		if e.subject != "" {
-			payload["subject"] = e.subject
-		}
 		if e.releaseGroup != "" {
 			payload["releaseGroup"] = e.releaseGroup
 		}

@@ -5,12 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -74,10 +74,11 @@ func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, 
 	}()
 	ctx, cancel := context.WithTimeout(ctx, f.limits.DialTimeout)
 	defer cancel()
+	ctx = metadata.NewOutgoingContext(ctx, nil)
 	info := pluginv1.NewPluginInfoClient(conn)
 	desc, err := info.Describe(ctx, &pluginv1.DescribeRequest{})
 	if err != nil {
-		return nil, fmt.Errorf("describe external plugin: %w", err)
+		return nil, fmt.Errorf("describe external plugin: %w", mapRPCError(err))
 	}
 	m := f.manifest
 	if desc.GetName() != m.Name || desc.GetVersion() != m.Version ||
@@ -87,7 +88,7 @@ func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, 
 		return nil, fmt.Errorf("external plugin identity or contract differs from registered manifest")
 	}
 	if err := capabilities.CheckGRPCPrivileges(desc.GetRequiredCapabilities(), desc.GetPermissions()); err != nil {
-		return nil, fmt.Errorf("external plugin requests privileges unavailable to the registered stages: %w", err)
+		return nil, fmt.Errorf("external plugin requests privileges unavailable to the registered stages")
 	}
 	for _, stage := range m.Stages {
 		if !slices.Contains(desc.GetStages(), stage) {
@@ -100,7 +101,7 @@ func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, 
 	}
 	result, err := info.ValidateConfig(validationCtx, &pluginv1.ValidateConfigRequest{Config: config})
 	if err != nil {
-		return nil, fmt.Errorf("validate external plugin config: %w", err)
+		return nil, fmt.Errorf("validate external plugin config: %w", mapRPCError(err))
 	}
 	if !result.GetOk() {
 		return nil, fmt.Errorf("external plugin rejected mount config")
@@ -155,7 +156,7 @@ func invokeProto[In, Out any](
 	}
 	ctx, cancel := context.WithTimeout(ctx, i.limits.DefaultDeadline)
 	defer cancel()
-	out, err := call(ctx, req)
+	out, err := call(metadata.NewOutgoingContext(ctx, nil), req)
 	return out, mapRPCError(err)
 }
 
@@ -182,46 +183,85 @@ func protobufMeta(m meta.RequestMeta) *pluginv1.RequestMeta {
 	}
 }
 
-func protobufCandidates(candidates []plugin.Candidate) []*pluginv1.Candidate {
+// Project only host-selected pool or endpoint capabilities. Never iterate
+// the source map, which can include opaque engine or deployment metadata.
+func candidateAttrs(stage string, src map[string]string) map[string]string {
+	switch stage {
+	case plugin.StageSelect:
+		var hints map[string]string
+		for _, key := range []string{"cost_units", "latency_ms", "capacity"} {
+			raw := src[key]
+			if raw == "" || len(raw) > 10 {
+				continue
+			}
+			if n, err := strconv.ParseUint(raw, 10, 32); err == nil {
+				if hints == nil {
+					hints = make(map[string]string, 3)
+				}
+				hints[key] = strconv.FormatUint(n, 10)
+			}
+		}
+		return hints
+	case plugin.StagePick:
+		if role := src["pd_role"]; role == "prefill" || role == "decode" {
+			return map[string]string{"pd_role": role}
+		}
+	}
+	return nil
+}
+
+// RequestAdmitInput comes from the authenticated runner. Reject invalid
+// identity or tier instead of merging principals or changing quota classes.
+func admissionAttrs(in plugin.RequestAdmitInput) (map[string]string, error) {
+	if in.Subject.ID == "" {
+		return nil, plugin.NewError(plugin.KindInvalidOutput, "invalid_identity", "missing admission identity")
+	}
+	for _, v := range []string{in.Subject.ID, in.Subject.AuthDomain} {
+		if len(v) > 256 || !utf8.ValidString(v) || strings.ContainsAny(v, "\x00\r\n") {
+			return nil, plugin.NewError(plugin.KindInvalidOutput, "invalid_identity", "invalid admission identity")
+		}
+	}
+	tier, ok := in.Attrs["tier"]
+	if !ok {
+		return nil, nil
+	}
+	if tier == "" || len(tier) > 64 || strings.Trim(tier, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != "" {
+		return nil, plugin.NewError(plugin.KindInvalidOutput, "invalid_tier", "invalid admission tier")
+	}
+	return map[string]string{"tier": tier}, nil
+}
+
+func protobufCandidates(candidates []plugin.Candidate, stage string) []*pluginv1.Candidate {
 	out := make([]*pluginv1.Candidate, 0, len(candidates))
 	for _, c := range candidates {
-		out = append(out, &pluginv1.Candidate{Id: c.ID, Generation: c.Generation, Attrs: maps.Clone(c.Attrs)})
+		out = append(out, &pluginv1.Candidate{Id: c.ID, Generation: c.Generation, Attrs: candidateAttrs(stage, c.Attrs)})
 	}
 	return out
 }
 
 type protobufL1 struct{ *protobufInstance }
 
-func (i *protobufL1) input(ctx context.Context, in plugin.L1DecisionInput) *pluginv1.L1DecisionRequest {
+func (i *protobufL1) input(ctx context.Context, in plugin.L1DecisionInput, stage string) *pluginv1.L1DecisionRequest {
 	call := i.callContext(ctx)
 	return &pluginv1.L1DecisionRequest{
 		MountId: call.MountId, RequestId: call.RequestId, Call: call,
-		Meta: protobufMeta(in.Meta), Candidates: protobufCandidates(in.Candidates), Config: i.config,
+		Meta: protobufMeta(in.Meta), Candidates: protobufCandidates(in.Candidates, stage), Config: i.config,
 	}
 }
 
 func (i *protobufL1) Match(ctx context.Context, in plugin.L1DecisionInput) (plugin.MatchResult, error) {
-	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in), i.l1.Match)
+	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in, plugin.StageMatch), i.l1.Match)
 	return plugin.MatchResult{PreferredIDs: out.GetPreferredIds()}, err
 }
 
 func (i *protobufL1) Filter(ctx context.Context, in plugin.L1DecisionInput) (plugin.FilterResult, error) {
-	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in), i.l1.Filter)
+	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in, plugin.StageFilter), i.l1.Filter)
 	return plugin.FilterResult{CandidateIDs: out.GetCandidateIds()}, err
 }
 
 // Select exposes only canonical unsigned policy hints for already eligible pools.
 func (i *protobufL1) Select(ctx context.Context, in plugin.L1DecisionInput) (plugin.SelectResult, error) {
-	req := i.input(ctx, in)
-	for _, candidate := range req.GetCandidates() {
-		attrs := map[string]string{}
-		for _, key := range []string{"cost_units", "latency_ms", "capacity"} {
-			if value, err := strconv.ParseUint(candidate.GetAttrs()[key], 10, 32); err == nil {
-				attrs[key] = strconv.FormatUint(value, 10)
-			}
-		}
-		candidate.Attrs = attrs
-	}
+	req := i.input(ctx, in, plugin.StageSelect)
 	out, err := invokeProto(ctx, i.protobufInstance, req, i.l1.Select)
 	if err != nil {
 		return plugin.SelectResult{}, err
@@ -240,11 +280,15 @@ func (i *protobufL1) Select(ctx context.Context, in plugin.L1DecisionInput) (plu
 // stable across attempts; the lease scope comes from the plugin and is
 // rechecked by the host before it is used.
 func (i *protobufL1) RequestAdmit(ctx context.Context, in plugin.RequestAdmitInput) (plugin.AdmitResult, error) {
+	attrs, err := admissionAttrs(in)
+	if err != nil {
+		return plugin.AdmitResult{}, err
+	}
 	call := i.callContext(ctx)
 	req := &pluginv1.AdmitRequest{
 		MountId: call.MountId, RequestId: call.RequestId, AttemptId: call.AttemptId,
 		IdempotencyKey: in.IdempotencyKey, Subject: protobufSubject(in.Subject),
-		Call: call, Attrs: maps.Clone(in.Attrs),
+		Call: call, Attrs: attrs,
 	}
 	out, err := invokeProto(ctx, i.protobufInstance, req, i.l1.RequestAdmit)
 	if err != nil {
@@ -328,13 +372,14 @@ func (i *protobufObserver) ConsumeEvents(ctx context.Context, batch plugin.Event
 		req.BatchId = call.RequestId
 	}
 	for _, event := range batch.Events {
-		payload, err := json.Marshal(event.Payload)
+		fields := externalEventFields(event.Payload)
+		payload, err := json.Marshal(fields)
 		if err != nil {
-			return plugin.EventAck{}, plugin.NewError(plugin.KindInvalidOutput, "event_not_serializable", err.Error())
+			return plugin.EventAck{}, plugin.NewError(plugin.KindInvalidOutput, "event_not_serializable", "invalid event payload")
 		}
 		req.Events = append(req.Events, &pluginv1.Event{
 			Id: event.ID, RequestId: event.RequestID, AttemptId: event.AttemptID,
-			Type: event.Type, PayloadJson: payload, Usage: protobufEventUsage(event.Payload),
+			Type: event.Type, PayloadJson: payload, Usage: protobufEventUsage(fields),
 		})
 	}
 	out, err := invokeProto(ctx, i.protobufInstance, req, i.observer.ConsumeEvents)
@@ -373,21 +418,25 @@ func protobufScores(scores []plugin.CandidateScore) []*pluginv1.CandidateScore {
 	return out
 }
 
-func (i *protobufL2) input(ctx context.Context, in plugin.L2DecisionInput) *pluginv1.L2DecisionRequest {
+func (i *protobufL2) input(ctx context.Context, in plugin.L2DecisionInput, stage string) *pluginv1.L2DecisionRequest {
+	var scores []*pluginv1.CandidateScore
+	if stage == plugin.StagePick {
+		scores = protobufScores(in.AggregatedScores)
+	}
 	return &pluginv1.L2DecisionRequest{
 		Call: i.callContext(ctx), PoolId: in.PoolID, Meta: protobufMeta(in.Meta),
-		Candidates: protobufCandidates(in.Candidates), Config: i.config,
-		AggregatedScores: protobufScores(in.AggregatedScores),
+		Candidates: protobufCandidates(in.Candidates, stage), Config: i.config,
+		AggregatedScores: scores,
 	}
 }
 
 func (i *protobufL2) Filter(ctx context.Context, in plugin.L2DecisionInput) (plugin.FilterResult, error) {
-	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in), i.l2.Filter)
+	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in, plugin.StageFilter), i.l2.Filter)
 	return plugin.FilterResult{CandidateIDs: out.GetCandidateIds()}, err
 }
 
 func (i *protobufL2) Score(ctx context.Context, in plugin.L2DecisionInput) (plugin.ScoreResult, error) {
-	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in), i.l2.Score)
+	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in, plugin.StageScore), i.l2.Score)
 	if err != nil {
 		return plugin.ScoreResult{}, err
 	}
@@ -399,7 +448,7 @@ func (i *protobufL2) Score(ctx context.Context, in plugin.L2DecisionInput) (plug
 }
 
 func (i *protobufL2) Pick(ctx context.Context, in plugin.L2DecisionInput) (plugin.PickResult, error) {
-	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in), i.l2.Pick)
+	out, err := invokeProto(ctx, i.protobufInstance, i.input(ctx, in, plugin.StagePick), i.l2.Pick)
 	if err != nil {
 		return plugin.PickResult{}, err
 	}

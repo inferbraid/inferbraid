@@ -20,7 +20,7 @@ func BenchmarkObserverDisabled(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		s.emitObservers(nil, nil, e)
-		s.emitHostObservers(nil, e)
+		s.emitHostObservers(nil, e, "")
 	}
 }
 
@@ -47,7 +47,7 @@ func TestObserverBudgetAcrossUnload(t *testing.T) {
 		e := observerEvent{kind: requestCompleted}
 		for prefix, limit := range map[string]int{"mount/": mountTargets, "host/": hostTargets} {
 			for i := 0; i <= limit; i++ {
-				target := observerTarget{fmt.Sprintf("%s%d", prefix, i), o}
+				target := observerTarget{id: fmt.Sprintf("%s%d", prefix, i), Observer: o}
 				for range 33 {
 					s.emitObservers(pin, []observerTarget{target}, e)
 				}

@@ -29,7 +29,7 @@ means some pieces exist but aren't supported in the Core release path.
 | Availability and lifecycle | Implemented | Publish versioned plans, configure cross-pool failover where retry is safe, and drain instances for replacement. Lossless drain depends on the ingress configuration. |
 | Observability and usage | Implemented | Inspect metrics and redacted events, and collect token counts reported by upstreams. Core does not perform billing. |
 | Dashboard operations console | Implemented | Use the embedded console's Observe/Gateway/Configure/Operate sections, schema-driven plugin forms, provider presets, upstream probe and model sync, release history and rollback, and revocation management. English/Chinese UI and light/dark/system themes are included. |
-| Built-in request telemetry | Implemented (opt-in) | With `--enable-telemetry`, a host-managed `telemetry@builtin` observer writes bounded, redacted terminal request facts to an independent store. Overview, request logs, and caller-key statistics are read-only Admin APIs. It is off by default; an external observer can replace it. Core still does not perform billing. |
+| Built-in request telemetry | Implemented (opt-in) | With `--enable-telemetry`, a host-managed `telemetry@builtin` observer writes bounded, redacted terminal request facts to an independent store. Overview, request logs, and caller-key statistics are read-only Admin APIs. It is off by default. External observers do not populate these queries. Core still does not perform billing. |
 | Interactive debugging | Implemented | Inspect redacted request logs and routing/usage details in a drawer, try streaming or non-streaming requests from the Playground, and copy model-specific connection snippets from Models Hub. |
 | Deployment | Implemented | Start from a Linux binary or OCI image with SQLite, or run separate control and data planes with PostgreSQL and mTLS. See the [quickstart](quickstart.md). |
 
@@ -43,6 +43,14 @@ A full queue, an excess target or an oversized event causes a local drop without
 
 After drain, count each event/target pair once as locally dropped, accepted, plugin-dropped, invalid acknowledgement, timeout or other error. Late outcomes are counted as timeouts on return. Unknown outcomes are never replayed.
 
+### Upgrading external plugins on v1
+
+The wire numbers and plan format are unchanged. Before rolling out a new DP, inventory every dependency on previously copied maps and terminal events. Update plugins first, test old and new hosts with the same synthetic requests, then drain old hosts. During mixed operation an old host may still disclose extra fields. Keep sensitive data out of configuration, IDs and capability labels. An unsupported required input must block rollout. Never substitute an anonymous or default quota bucket.
+
+- Only RequestAdmit receives the authenticated subject ID and authentication domain (each at most 256 UTF-8 bytes, no NUL, CR or LF) and optional trusted Auth `tier` matching `[A-Za-z0-9_.-]{1,64}`. Invalid identity or tier fails closed before RPC. Never map raw credentials or client-controlled labels to these fields. Lease callbacks retain the original lease identity.
+- Match and both Filters receive candidate IDs and generations without attributes. Select adds only decimal uint32 `cost_units`, `latency_ms` and `capacity` (1–10 digits, normalized). Score receives no candidate attributes. Pick alone receives aggregated scores and endpoint `pd_role` of `prefill` or `decode`. Unknown and malformed hints are omitted. Migrate custom role labels to these values or use explicit endpoint IDs in the sample picker. The existing 4 MiB gRPC message ceiling applies.
+- Entry observers receive host-generated correlation IDs, bounded routing and outcome summaries, timing and reported usage. They never receive the caller subject, arbitrary attributes, headers, credentials or bodies. Use authorized host telemetry for subject statistics. RPC errors expose host classifications without peer messages. Recheck rejection, timeout and partial usage before enabling traffic.
+
 ## Roadmap
 
 The [iteration plan](iterations.md) lists dependencies and acceptance cases. The table above defines current support.
@@ -52,7 +60,7 @@ The [iteration plan](iterations.md) lists dependencies and acceptance cases. The
 | More model APIs and stateful inference | Experimental | Expand beyond Chat, including stateful OpenAI Responses and additional provider protocols. |
 | Disaggregated model serving | Experimental | Support prefill/decode execution in the live gateway. |
 | Cache- and session-aware routing | Planned | Add more replica placement policies and privacy-scoped routing signals. |
-| Broader plugin ecosystem | Experimental / Planned | The live external gRPC stages are PluginInfo, L1 RequestAdmit/Match/Filter, L2 Filter/Score/Pick, and Observer ConsumeEvents. Evaluate WASM, CEL, and remote gRPC; open auth, transforms, and remaining admission stages when their host contracts are ready. |
+| Broader plugin ecosystem | Experimental / Planned | The live external gRPC stages are PluginInfo, L1 RequestAdmit/Match/Filter/Select, L2 Filter/Score/Pick, and Observer ConsumeEvents. Evaluate WASM, CEL, and remote gRPC; open auth, transforms, and remaining admission stages when their host contracts are ready. |
 | More management and storage options | Experimental / Planned | MySQL is experimental. The PostgreSQL telemetry adapter is experimental and has no production acceptance evidence yet. Admin gRPC and routing Explain in split mode are planned; reserved RPCs are not live yet. |
 | Kubernetes Operator | Experimental | The separate [Operator](../operator/) module can reconcile supported Kubernetes resources through the Admin API. It is not part of the Core release artifacts. The real-cluster check, `make test-k8s-e2e`, is opt-in and is not a tag-release gate. |
 | Gateway API and EPP | Planned | Add Kubernetes Gateway API integration and separately delegated endpoint selection. |

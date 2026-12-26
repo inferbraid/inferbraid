@@ -20,11 +20,12 @@ const (
 )
 
 type observerJob struct {
-	observer plugin.Observer
-	event    observerEvent
-	id       string
-	release  func()
-	next     *observerJob
+	observer    plugin.Observer
+	hostSubject string // Per delivery, never shared by the lane or entry mounts.
+	event       observerEvent
+	id          string
+	release     func()
+	next        *observerJob
 }
 
 // Versions share a mount's quota. Each job retains its exact implementation.
@@ -63,6 +64,9 @@ func (d *observerDelivery) enqueue(pin *plan.PinnedPlan, target observerTarget, 
 		}
 	}
 	job := &observerJob{observer: target.Observer, event: event, id: id, release: release}
+	if host {
+		job.hostSubject = target.hostSubject
+	}
 	if lane.workers < laneWorkers {
 		lane.workers++
 		go d.runLane(target.id, lane, job)
@@ -112,7 +116,11 @@ func (d *observerDelivery) consume(job *observerJob) {
 	defer cancel()
 	event := job.event
 	ctx = plugin.WithCall(ctx, plugin.CallContext{RequestID: event.requestID, AttemptID: event.attemptID, Mode: plugin.CallModeLive})
-	batch := plugin.EventBatch{Events: []plugin.Event{event.project(job.id)}}
+	projected := event.project(job.id)
+	if job.hostSubject != "" {
+		projected.Payload["subject"] = job.hostSubject
+	}
+	batch := plugin.EventBatch{Events: []plugin.Event{projected}}
 	ack, err := job.observer.ConsumeEvents(ctx, batch)
 	if ctx.Err() != nil {
 		err = ctx.Err()
