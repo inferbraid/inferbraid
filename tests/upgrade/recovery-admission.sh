@@ -9,9 +9,13 @@ if [[ ${1:-} == --dp-crash ]]; then
   shift
   test_name=TestDPCrash
   drivers+=(dp_crash_test.go)
+elif [[ ${1:-} == --cp-cutover ]]; then
+  shift
+  test_name=TestCPCutover
+  drivers+=(cp_cutover_test.go)
 fi
 if [[ $# != 2 || ! $1 =~ ^[0-9a-f]{40}$ || ! $2 =~ ^[0-9a-f]{40}$ ]]; then
-  echo "usage: $0 [--dp-crash] B1_FULL_SHA B2_FULL_SHA" >&2
+  echo "usage: $0 [--dp-crash|--cp-cutover] B1_FULL_SHA B2_FULL_SHA" >&2
   exit 2
 fi
 b1=$1
@@ -23,7 +27,9 @@ tree=$(git merge-tree --write-tree "$b1" "$b2")
 echo "B1=$b1 B2=$b2 merged_tree=$tree"
 dir=$(mktemp -d)
 id=
+target=
 cleanup() {
+  if [[ -n "$target" ]]; then docker stop "$target" >/dev/null; fi
   if [[ -n "$id" ]]; then docker stop "$id" >/dev/null; fi
   rm -rf "$dir"
 }
@@ -45,13 +51,25 @@ cd "$dir/src"
 go test -mod=readonly -buildvcs=false -trimpath -c -o "$dir/drill" ./tests/integration
 digest=$(shasum -a 256 "$dir/drill" | cut -d' ' -f1)
 echo "drill_sha256=$digest"
-id=$(docker run --pull=never --rm -d --label inferbraid.recovery=b2 \
-  -e POSTGRES_USER=drill -e POSTGRES_DB=b2_source -e POSTGRES_HOST_AUTH_METHOD=trust \
-  -p 127.0.0.1::5432 postgres:16)
-for i in $(seq 1 30); do
-  docker exec "$id" pg_isready -h 127.0.0.1 -U drill -d b2_source && break
-  sleep 1
-done
+new_pg() {
+  docker run --pull=never --rm -d --label inferbraid.recovery=b2 \
+    -e POSTGRES_USER=drill -e POSTGRES_DB=b2_source -e POSTGRES_HOST_AUTH_METHOD=trust \
+    -p 127.0.0.1::5432 postgres:16
+}
+wait_pg() {
+  for i in $(seq 1 30); do
+    docker exec "$1" pg_isready -h 127.0.0.1 -U drill -d b2_source && return 0
+    sleep 1
+  done
+  return 1
+}
+id=$(new_pg)
+wait_pg "$id"
+if [[ $test_name == TestCPCutover ]]; then
+  target=$(new_pg)
+  wait_pg "$target"
+  export INFERBRAID_TEST_TARGET_CONTAINER="$target"
+fi
 export INFERBRAID_TEST_RECOVERY_CONTAINER="$id"
 export INFERBRAID_TEST_POSTGRES_DSN="postgres://drill@$(docker port "$id" 5432/tcp)/b2_source?sslmode=disable"
 unset INFERBRAID_INTEGRATION_HELPER INFERBRAID_INTEGRATION_OPTIONS

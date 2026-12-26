@@ -92,11 +92,15 @@ type mixedLink struct {
 const mixedDP = "mixed-dp"
 
 func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, control string) string {
+	return l.startFor(t, certs, control, mixedDP)
+}
+
+func (l *mixedLink) startFor(t *testing.T, certs *testutil.TestCertificates, control, id string) string {
 	target, err := url.Parse(control)
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := dpPeerURI(integrationGroup, mixedDP)
+	identity := dpPeerURI(integrationGroup, id)
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	transport := &http.Transport{TLSClientConfig: certs.ClientTLSConfigWithURIs(t, identity)}
 	proxy.Transport = transport
@@ -188,7 +192,7 @@ func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, contro
 					r.ContentLength = int64(len(edited))
 					r.Header.Del("Content-Length")
 				}
-				if h := message.Hello; h != nil && h.InstanceID == mixedDP && !slices.Contains(h.Capabilities, "split-ingress@v1") {
+				if h := message.Hello; h != nil && h.InstanceID == id && !slices.Contains(h.Capabilities, "split-ingress@v1") {
 					l.legacyHello.Store(true)
 				}
 				if f := message.Refresh; f != nil && f.Scope.Kind == syncv1.StreamRevocations {

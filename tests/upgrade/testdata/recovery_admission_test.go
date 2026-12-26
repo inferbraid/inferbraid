@@ -74,16 +74,7 @@ func TestRecoveryAdmission(t *testing.T) {
 	}
 	revoke(1)
 	mock := mockopenai.New()
-	writer := machineClient(t, old)
-	refs := putDeclarations(t, writer, adminURL, startMock(t, mock))
-	refs.Entry = putDeclaration(t, writer, adminURL+"/admin/v1/namespaces/default/entries/chat", refs.Entry, struct {
-		adminv1.EntrySpec
-		AuthMode string `json:"authMode"`
-	}{AuthMode: "public", EntrySpec: adminv1.EntrySpec{
-		ReleaseGroup: integrationGroup, Listener: "data", Host: "chat.example.test", PathPrefix: "/", MatchMode: "by_model", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
-		PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin", Config: json.RawMessage(`{"useGlobalKeys":true,"keys":{"fixture-split-caller-key":"second-user"}}`)}}})
-	rev := publish(t, writer, adminURL, "before-backup", "", refs).CandidateRevision
-	waitAdminJSON(t, admin, adminURL+"/admin/v1/status", "committed before backup", func(s controlStatus) bool { return rev != "" && s.CommittedRevision == rev })
+	rev := publishRecoveryPlan(t, old, admin, adminURL, startMock(t, mock))
 	dump := docker(nil, "exec", id, "pg_dump", "-U", "drill", "-d", "b2_source", "-Fc", "-n", parsed.Query().Get("search_path"))
 	data := &http.Client{Timeout: 3 * time.Second}
 	probe := func(t *testing.T, endpoint, name, token string, want int) {
@@ -396,4 +387,19 @@ func drillPostgres(t *testing.T) (string, string, string, func([]byte, ...string
 		t.Fatal("expected PostgreSQL 16")
 	}
 	return id, base, version, docker
+}
+
+func publishRecoveryPlan(t *testing.T, cert *testutil.TestCertificates, admin *http.Client, adminURL, upstream string) string {
+	t.Helper()
+	writer := machineClient(t, cert)
+	refs := putDeclarations(t, writer, adminURL, upstream)
+	refs.Entry = putDeclaration(t, writer, adminURL+"/admin/v1/namespaces/default/entries/chat", refs.Entry, struct {
+		adminv1.EntrySpec
+		AuthMode string `json:"authMode"`
+	}{AuthMode: "public", EntrySpec: adminv1.EntrySpec{
+		ReleaseGroup: integrationGroup, Listener: "data", Host: "chat.example.test", PathPrefix: "/", MatchMode: "by_model", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"},
+		PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin", Config: json.RawMessage(`{"useGlobalKeys":true,"keys":{"fixture-split-caller-key":"second-user"}}`)}}})
+	rev := publish(t, writer, adminURL, "before-backup", "", refs).CandidateRevision
+	waitAdminJSON(t, admin, adminURL+"/admin/v1/status", "committed before backup", func(s controlStatus) bool { return rev != "" && s.CommittedRevision == rev })
+	return rev
 }
