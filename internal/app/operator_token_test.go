@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,18 +183,43 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 			check(http.MethodGet, entry, operatorToken, "", nil, http.StatusOK)
 			headers["If-Match"] = "stale"
 			check(http.MethodPut, entry, operatorToken, spec, headers, http.StatusPreconditionFailed)
-			check(http.MethodDelete, entry, operatorToken, "", map[string]string{"If-Match": mirror.Meta.Revision}, http.StatusNoContent)
+			for _, method := range []string{http.MethodPut, http.MethodDelete} {
+				check(method, entry, adminToken, spec, map[string]string{"If-Match": mirror.Meta.Revision}, http.StatusForbidden)
+			}
+			check(http.MethodDelete, entry, operatorToken, "", map[string]string{"If-Match": mirror.Meta.Revision}, http.StatusForbidden)
+			headers["If-Match"] = mirror.Meta.Revision
+			headers[adminv1.HeaderSourceExternalID] = "replacement"
+			check(http.MethodPut, entry, operatorToken, spec, headers, http.StatusForbidden)
+			headers[adminv1.HeaderSourceExternalID] = "entry-fixture-uid"
+			headers[adminv1.HeaderSourceGeneration] = "6"
+			check(http.MethodPut, entry, operatorToken, spec, headers, http.StatusForbidden)
+			data, _ = check(http.MethodGet, entry, operatorToken, "", nil, http.StatusOK)
+			var unchanged adminv1.Entry
+			if json.Unmarshal(data, &unchanged) != nil || unchanged.Meta.Revision != mirror.Meta.Revision {
+				t.Fatal("protected draft changed")
+			}
+			headers[adminv1.HeaderSourceGeneration] = "7"
 
 			const pool = "/admin/v1/namespaces/default/pools/replicas"
-			const poolSpec = `{"kind":"self_hosted","protocol":{"active":"openai-chat@builtin"},"discovery":{"source":"selector","selector":{"app":"model"},"bindingId":"fixture-binding"}}`
+			const poolSpec = `{"kind":"self_hosted","upstreamAuth":"none","protocol":{"active":"openai-chat@builtin"},"discovery":{"source":"selector","port":8080,"selector":{"app":"model"},"bindingId":"fixture-binding"}}`
 			headers[adminv1.HeaderSourceExternalID] = "pool-fixture-uid"
 			delete(headers, "If-Match")
-			check(http.MethodPut, pool, operatorToken, poolSpec, headers, http.StatusOK)
+			poolData, _ := check(http.MethodPut, pool, operatorToken, poolSpec, headers, http.StatusOK)
+			headers[adminv1.HeaderSourceExternalID] = "route-fixture-uid"
+			routeData, _ := check(http.MethodPut, entry+"/routes/model", operatorToken, `{"model":"model","operationId":"openai.chat","targets":[{"pool":"replicas","weight":100}]}`, headers, 200)
+			var backend adminv1.BackendPool
+			var route adminv1.ModelRoute
+			if json.Unmarshal(poolData, &backend) != nil || json.Unmarshal(routeData, &route) != nil {
+				t.Fatal("invalid mirror response")
+			}
 			const writer = "/admin/v1/namespaces/default/discovery/bindings/fixture-binding/writer"
 			check(http.MethodPut, writer, operatorToken,
 				`{"poolUid":"pool-fixture-uid","expectedGeneration":"0","writerId":"inferbraid-operator"}`, nil, http.StatusOK)
 			const endpoints = "/admin/v1/namespaces/default/discovery/bindings/fixture-binding/endpoints"
-			const inventory = `{"poolUid":"pool-fixture-uid","writerGeneration":"1","inventoryVersion":"1","endpoints":[]}`
+			var modelCalls atomic.Int64
+			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { modelCalls.Add(1); w.WriteHeader(http.StatusOK) }))
+			defer model.Close()
+			inventory := `{"poolUid":"pool-fixture-uid","writerGeneration":"1","inventoryVersion":"1","endpoints":[{"id":"model","generation":"1","selectable":true,"address":"` + model.URL + `"}]}`
 			check(http.MethodPut, endpoints, adminToken, inventory, nil, http.StatusForbidden)
 			check(http.MethodPut, endpoints, operatorToken, inventory, nil, http.StatusOK)
 
@@ -206,9 +232,35 @@ func TestOperatorTokenOnAdminListeners(t *testing.T) {
 				check(http.MethodGet, path, operatorToken, "", nil, http.StatusOK)
 			}
 			check(http.MethodPost, "/admin/v1/releases", operatorToken,
-				`{"requestId":"fixture-publication","releaseGroup":"unserved-group"}`, nil, http.StatusNotFound)
-			releaseData, _ := check(http.MethodPost, "/admin/v1/releases", operatorToken,
-				`{"requestId":"fixture-publication","releaseGroup":"default"}`, nil, http.StatusAccepted)
+				`{"requestId":"fixture-publication","releaseGroup":"unserved-group"}`, nil, http.StatusForbidden)
+			releaseCount := func(want int) {
+				t.Helper()
+				data, _ := check("GET", "/admin/v1/releases", adminToken, "", nil, 200)
+				var list adminv1.ReleaseHistoryList
+				if json.Unmarshal(data, &list) != nil || len(list.Items) != want {
+					t.Errorf("expected %d releases: %s", want, data)
+				}
+			}
+			releaseCount(0)
+			check(http.MethodPost, "/admin/v1/releases", operatorToken, `{"requestId":"partial"}`, nil, 403)
+			batch, err := json.Marshal(adminv1.ReleaseRequest{RequestID: "fixture-publication", ReleaseGroup: "default", Selections: []adminv1.ResourceSelection{
+				{Namespace: "default", Kind: "Entry", Name: "demo", Revision: mirror.Meta.Revision},
+				{Namespace: "default", Kind: "BackendPool", Name: "replicas", Revision: backend.Meta.Revision},
+				{Namespace: "default", Kind: "ModelRoute", Name: "model", Revision: route.Meta.Revision},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(http.MethodPost, "/admin/v1/releases", adminToken, string(batch), nil, 403)
+			check("POST", "/admin/v1/releases", operatorToken, strings.Replace(string(batch), `"baseRevision":""`, `"baseRevision":"stale"`, 1), nil, 409)
+			releaseCount(0)
+			releaseData, _ := check(http.MethodPost, "/admin/v1/releases", operatorToken, string(batch), nil, 202)
+			check(http.MethodPost, "/admin/v1/releases", adminToken, string(batch), nil, 403)
+			check(http.MethodPost, "/admin/v1/releases", operatorToken, string(batch), nil, 202)
+			releaseCount(1)
+			if calls := modelCalls.Load(); calls != 0 {
+				t.Fatalf("unexpected model requests during Admin operations: %d", calls)
+			}
 			var published adminv1.Release
 			if err := json.Unmarshal(releaseData, &published); err != nil || published.ID == "" {
 				t.Fatalf("publish did not return a release: %s (%v)", releaseData, err)

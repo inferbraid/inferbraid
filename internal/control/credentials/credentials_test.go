@@ -426,3 +426,13 @@ func mustJSON(t *testing.T, value any) []byte {
 	}
 	return data
 }
+
+func (t *memoryTxn) List(_ context.Context, f store.ListFilter) ([]store.Object, error) {
+	var out []store.Object
+	for k, v := range t.objects {
+		if (f.Namespace == "" || f.Namespace == k.Namespace) && (f.Kind == "" || f.Kind == k.Kind) {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}

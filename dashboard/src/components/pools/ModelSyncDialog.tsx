@@ -108,12 +108,8 @@ export function ModelSyncDialog({
         spec = { ...existing.spec, model: draft.spec.model, targets: draft.spec.targets }
       } catch (err) {
         // A missing route is a create (PUT without If-Match); other errors must surface.
-        if (!(err instanceof AdminAPIError) || err.status !== 404) {
-          const listed = existingListedRoute(routes, draft)
-          if (!listed) throw err
-        }
+        if (!(err instanceof AdminAPIError) || err.status !== 404 || existingListedRoute(routes, draft)) throw err
       }
-      ifMatch ??= existingListedRoute(routes, draft)?.meta.revision
       await client.putRoute(draft.namespace, draft.entryId, draft.routeKey, spec, ifMatch)
     }
   }

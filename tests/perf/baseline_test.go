@@ -31,8 +31,8 @@ func TestBaselineMockDirectPureProxyDefaultL1L2(t *testing.T) {
 	t.Run("mock_direct", func(t *testing.T) {
 		client, dialer := newReuseClient()
 		stats, marks, rss, cpu := runLoad(t, client, dialer, mockURL, "", "", requests, concurrency, true)
-		if stats.OK == 0 {
-			t.Fatalf("no successful mock_direct samples: %+v", stats)
+		if !stats.Complete(requests) {
+			t.Fatalf("incomplete mock_direct samples: %+v", stats)
 		}
 		agg.AddBaseline(perf.BaselineFromStats(
 			"mock_direct",
@@ -48,8 +48,8 @@ func TestBaselineMockDirectPureProxyDefaultL1L2(t *testing.T) {
 		t.Cleanup(func() { process.stop(t) })
 		client, dialer := newReuseClient()
 		stats, marks, rss, cpu := runLoad(t, client, dialer, process.dataURL, "", "", requests, concurrency, true)
-		if stats.OK == 0 {
-			t.Fatalf("no successful pure_proxy samples: %+v", stats)
+		if !stats.Complete(requests) {
+			t.Fatalf("incomplete pure_proxy samples: %+v", stats)
 		}
 		agg.AddBaseline(perf.BaselineFromStats(
 			"pure_proxy",
@@ -74,8 +74,8 @@ func TestBaselineMockDirectPureProxyDefaultL1L2(t *testing.T) {
 		stats, marks, rss, cpu := runLoad(
 			t, client, dialer, process.dataURL, perfAPIKey, perfHost, requests, concurrency, true,
 		)
-		if stats.OK == 0 {
-			t.Fatalf("no successful default_l1_l2 samples: %+v", stats)
+		if !stats.Complete(requests) {
+			t.Fatalf("incomplete default_l1_l2 samples: %+v", stats)
 		}
 		agg.AddBaseline(perf.BaselineFromStats(
 			"default_l1_l2",
@@ -213,13 +213,14 @@ func measureScoreCarrier(
 		}, plugin.L2DecisionInput{PoolID: "pool", Candidates: candidates})
 		ref.Release()
 		elapsed := time.Since(begin)
-		samples[i] = perf.LatencySample{FirstByte: elapsed, Total: elapsed, Err: scoreErr}
+		samples[i] = perf.LatencySample{Total: elapsed, Err: scoreErr}
 		marks.Leave()
 	}
 	stats := perf.Summarize(samples, time.Since(start))
 	rss, cpu := sampler.Stop()
-	if stats.OK == 0 {
-		t.Fatalf("%s produced zero OK samples", scenarioID)
+	stats.External = sampler.External()
+	if !stats.Complete(iters) {
+		t.Fatalf("%s incomplete: %+v", scenarioID, stats)
 	}
 	return perf.BaselineFromStats(scenarioID, "Carrier microbench / Mock fixtures", notes, stats, rss, cpu, marks)
 }

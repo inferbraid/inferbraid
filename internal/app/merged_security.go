@@ -127,12 +127,6 @@ func loadOperatorTokenFile(path, adminToken string) (string, error) {
 	return token, nil
 }
 
-func registerOperatorToken(server *admin.Server, token string) {
-	if token != "" {
-		server.Tokens[token] = admin.OperatorTokenGrant()
-	}
-}
-
 func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token string, strict bool) http.Handler {
 	if strict && token == localAdminToken {
 		token = ""
@@ -166,15 +160,24 @@ func mergedAdminAuthorization(server *admin.Server, handler http.Handler, token 
 		}
 		path := pathpkg.Clean("/" + r.URL.Path)
 		if path == "/admin" || strings.HasPrefix(path, "/admin/") || (strict && path == "/statusz") {
-			if grant := crdSourceGrant(server, bearerFromRequest(r)); grant.AllowCRDSource {
-				if !operatorAdminRoute(server, r, grant) {
+			w.Header().Set("Cache-Control", "no-store")
+			grant := crdSourceGrant(server, bearerFromRequest(r))
+			if grant.Subject != "" {
+				_, pattern := server.Mux.Handler(r)
+				if len(r.Header.Values("Authorization")) != 1 || (r.URL.Path == "/admin/v1/status" && !grant.Allows(adminv1.PermissionStatusRead, "", "")) || (pattern == "" && bearerFromRequest(r) != token) {
+					writeAppJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+					return
+				}
+			}
+			if grant.AllowCRDSource {
+				if !operatorAdminRoute(server, r, grant) || !server.CurrentOperator(r.Context(), grant) {
 					writeAppJSON(w, http.StatusForbidden, &adminv1.APIError{
 						Code: adminv1.ErrorForbidden, Status: http.StatusForbidden,
 						Message: "Operator credential is not authorized for this operation",
 					})
 					return
 				}
-			} else if (strict || (token != "" && token != localAdminToken)) && !authorizeAppAdmin(w, r, token) {
+			} else if grant.Subject == "" && (strict || (token != "" && token != localAdminToken)) && !authorizeAppAdmin(w, r, token) {
 				return
 			}
 		}

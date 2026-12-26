@@ -9,7 +9,7 @@ info:
     Declaration writes record source on the server. Ordinary Admin writes must omit the source headers.
     Only an authorized Operator credential may send a CRD source, using
     X-InferBraid-Source-Kind=crd, X-InferBraid-Source-External-Id, and the
-    optional X-InferBraid-Source-Generation. Unauthorized source headers
+    positive X-InferBraid-Source-Generation. Unauthorized source headers
     return 403. A JSON source field on a declaration write is ignored.
     Split Admin listeners require mutual TLS in addition to the applicable
     bearer or Dashboard session authentication. OpenAPI 3.0 cannot express
@@ -267,7 +267,8 @@ paths:
     get:
       summary: Export a logical control-plane snapshot for authorized namespaces
       description: >
-        Exports the current declarations in namespaces authorized by the token.
+        Exports current declarations within the authorized scope. Each collection also
+        requires its resource read permission. Denied collections are returned as empty arrays.
         There is no general-purpose redaction of declaration or plugin configuration:
         the redacted flag is false. Credentials contain only version metadata,
         and supported caller-key fields are returned without secret material or verifiers.
@@ -1200,7 +1201,7 @@ components:
       name: X-InferBraid-Source-Generation
       in: header
       required: false
-      description: Kubernetes object generation recorded with a CRD source.
+      description: Positive Kubernetes object generation. Required when SourceKind is crd. The authenticated writer generation is independent.
       schema:
         type: string
     Name:

@@ -56,6 +56,7 @@ func templatePath() string {
 }
 
 type serveProcess struct {
+	pid     int
 	cancel  context.CancelFunc
 	errCh   <-chan error
 	dataURL string
@@ -267,6 +268,7 @@ func putDeclaration(t *testing.T, client *http.Client, target, ifMatch string, v
 }
 
 type declarationSet struct {
+	model string
 	entry string
 	route string
 	poolA string
@@ -326,8 +328,9 @@ func putPerfDeclarations(
 		},
 	}
 	return declarationSet{
+		model: route.Model,
 		entry: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/entries/chat", "", entry),
-		route: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/entries/chat/routes/mock-gpt", "", route),
+		route: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/entries/chat/routes/"+route.Model, "", route),
 		poolA: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/pools/pool-a", "", poolA),
 		poolB: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/pools/pool-b", "", poolB),
 	}
@@ -336,7 +339,7 @@ func putPerfDeclarations(
 func selections(set declarationSet) []adminv1.ResourceSelection {
 	return []adminv1.ResourceSelection{
 		{Namespace: "default", Kind: "Entry", Name: "chat", Revision: set.entry},
-		{Namespace: "default", Kind: "ModelRoute", Name: "mock-gpt", Revision: set.route},
+		{Namespace: "default", Kind: "ModelRoute", Name: set.model, Revision: set.route},
 		{Namespace: "default", Kind: "BackendPool", Name: "pool-a", Revision: set.poolA},
 		{Namespace: "default", Kind: "BackendPool", Name: "pool-b", Revision: set.poolB},
 	}
@@ -429,27 +432,10 @@ func doChat(
 		return perf.LatencySample{Total: time.Since(start), Err: err}
 	}
 	defer response.Body.Close()
-	firstByte := time.Duration(0)
-	buf := make([]byte, 1)
-	n, readErr := response.Body.Read(buf)
-	if n > 0 {
-		firstByte = time.Since(start)
-	}
-	rest, _ := io.ReadAll(response.Body)
-	total := time.Since(start)
-	if readErr != nil && readErr != io.EOF {
-		return perf.LatencySample{FirstByte: firstByte, Total: total, Err: readErr}
-	}
-	if response.StatusCode != http.StatusOK {
-		return perf.LatencySample{
-			FirstByte: firstByte, Total: total,
-			Err: fmt.Errorf("status=%d body=%s", response.StatusCode, rest),
-		}
-	}
-	if firstByte == 0 {
-		firstByte = total
-	}
-	return perf.LatencySample{FirstByte: firstByte, Total: total}
+	var sample perf.LatencySample
+	sample.Err = readChat(response, stream, start, &sample)
+	sample.Total = time.Since(start)
+	return sample
 }
 
 func runLoad(
@@ -490,5 +476,7 @@ func runLoad(
 		// Dial count is the connection-reuse signal (dials << N ⇒ reuse worked).
 		marks.ObserveIdle(dialer.DialCount())
 	}
-	return perf.Summarize(samples, elapsed), marks, peakRSS, cpuSeconds
+	stats = perf.Summarize(samples, elapsed)
+	stats.External = sampler.External()
+	return stats, marks, peakRSS, cpuSeconds
 }

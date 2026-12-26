@@ -129,7 +129,7 @@ For SSE, use the same headers, add `"stream": true` to the JSON body, and pass `
 | `--production` | Enables strict security defaults. Rejects empty tokens and `test-token`; does not add TLS to the merged listeners. |
 | `--admin-token-file` | Reads the Admin token from a file. Prefer this to the development-only `--admin-token` flag. |
 | `--allow-insecure-admin` | Allow non-loopback Admin without production configuration in merged mode. Development only; incompatible with `--production`. |
-| `--operator-token-file` | Optional, separate CRD sync token; merged or CP only. |
+| `--operator-token-file` | Optional dedicated CRD writer in merged or CP mode. First use reserves the empty `default` namespace and served group. See [ownership limits](features.md). |
 | `--disable-dashboard` / `--dashboard-dir` | Disable the Dashboard, or override embedded assets with a directory containing `index.html`. |
 | `--plugin-catalog-file` | Trusted JSON catalog of installed external versions. See [plugin development](plugins.md). |
 | `--metrics-addr` | Optional protected metrics listener. |

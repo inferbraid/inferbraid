@@ -42,7 +42,7 @@ func declarationSource(r *http.Request, grant TokenGrant) (adminv1.Source, *admi
 		return adminv1.Source{Kind: adminv1.SourceKindAdmin, ExternalID: grant.Subject}, nil
 	}
 	if len(kinds) != 1 || strings.TrimSpace(kinds[0]) != adminv1.SourceKindCRD ||
-		len(ids) != 1 || strings.TrimSpace(ids[0]) == "" || len(generations) > 1 {
+		len(ids) != 1 || strings.TrimSpace(ids[0]) == "" || len(generations) != 1 || strings.TrimSpace(generations[0]) == "" {
 		return adminv1.Source{}, invalidArgumentError("CRD source requires one X-InferBraid-Source-Kind=crd and one X-InferBraid-Source-External-Id")
 	}
 	return adminv1.Source{
@@ -130,6 +130,10 @@ func (s *Server) handlePutEntry(w http.ResponseWriter, r *http.Request) {
 	}
 	var input entryInput
 	if !decodeMountDeclaration(w, r, &input) {
+		return
+	}
+	if !grant.allowsEntry(input.ReleaseGroup) {
+		denied(w)
 		return
 	}
 	if err := s.validateEntryAuthMode(input.AuthMode, input.EntrySpec); err != nil {
@@ -909,7 +913,7 @@ func (s *Server) saveDeclaration(
 		return store.ErrNotSupported
 	}
 	return s.Store.Txn(ctx, func(tx store.Txn) error {
-		current, err := tx.Get(ctx, key)
+		current, err := DeclarationHead(ctx, tx, key)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			if ifMatch != "" {
@@ -921,6 +925,9 @@ func (s *Server) saveDeclaration(
 			if ifMatch == "" || ifMatch != current.Revision {
 				return errPreconditionMismatch
 			}
+		}
+		if !requestGrant(ctx).visible(key.Kind, current.Payload) {
+			return errScope
 		}
 		revision, err := newRevision()
 		if err != nil {
@@ -945,6 +952,9 @@ func (s *Server) saveDeclaration(
 		if current.Revision != "" {
 			expected = current.Revision
 		}
+		if err := GuardDeclaration(ctx, tx, key, current, source, revision, data); err != nil {
+			return err
+		}
 		return tx.Put(ctx, store.Object{Key: key, Revision: revision, Payload: data}, expected)
 	})
 }
@@ -957,6 +967,10 @@ func (s *Server) readDeclaration(w http.ResponseWriter, r *http.Request, key sto
 	object, err := s.Store.Snapshot(r.Context(), key)
 	if err != nil {
 		s.writeStoreError(w, err)
+		return false
+	}
+	if !requestGrant(r.Context()).visible(key.Kind, object.Payload) {
+		denied(w)
 		return false
 	}
 	if err := json.Unmarshal(object.Payload, output); err != nil {
@@ -989,12 +1003,18 @@ func (s *Server) deleteAuthorizedDeclaration(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	err := s.Store.Txn(r.Context(), func(tx store.Txn) error {
-		current, err := tx.Get(r.Context(), key)
+		current, err := DeclarationHead(r.Context(), tx, key)
 		if err != nil {
 			return err
 		}
+		if !requestGrant(r.Context()).visible(key.Kind, current.Payload) {
+			return errScope
+		}
 		if current.Revision != ifMatch {
 			return errPreconditionMismatch
+		}
+		if err := GuardDeclaration(r.Context(), tx, key, current, adminv1.Source{}, "", nil); err != nil {
+			return err
 		}
 		return tx.Delete(r.Context(), key, ifMatch)
 	})
@@ -1007,6 +1027,8 @@ func (s *Server) deleteAuthorizedDeclaration(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errScope):
+		denied(w)
 	case errors.Is(err, errPreconditionMismatch), errors.Is(err, store.ErrConflict):
 		writeAPIError(w, preconditionError("If-Match does not match the current revision"))
 	case errors.Is(err, store.ErrNotFound):

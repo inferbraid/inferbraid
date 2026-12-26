@@ -43,6 +43,7 @@ import { RouteForm } from './components/RouteForm'
 import { SideNav, type WorkspaceView } from './components/SideNav'
 import { SignIn } from './components/SignIn'
 import { LocaleProvider, useT, type TranslationKey } from './i18n'
+import { denied, queryFailure } from './lib/availability'
 import { isUnauthorized } from './lib/conflicts'
 import type { NewResource } from './lib/createResource'
 import { resourceKey, resourceKindLabels } from './lib/resourceKey'
@@ -54,7 +55,7 @@ import {
   type HashRoute, type LogsHashFilter,
 } from './lib/hashRoute'
 import { getReleaseGroups } from './lib/release'
-import { listSnapshotResources, readSnapshot, releaseSelections } from './lib/snapshot'
+import { hasExplicitSelect, listSnapshotResources, readSnapshot, releaseSelections } from './lib/snapshot'
 
 const pageCopy: Record<WorkspaceView, { title: TranslationKey; description: TranslationKey }> = {
   overview: { title: 'page.overview.title', description: 'page.overview.description' },
@@ -77,13 +78,18 @@ function isResourceView(view: WorkspaceView): view is ResourceKind {
   return view === 'entry' || view === 'route' || view === 'pool' || view === 'credential' || view === 'plugin'
 }
 
+const emptyCatalog = 'The catalog is empty. Enablement is unknown.'
+
 async function loadWorkspace(client: AdminClient) {
-  const [status, snapshot, builtinPlugins] = await Promise.all([
+  const [status, snapshot, catalog] = await Promise.all([
     client.getStatus(),
     client.getSnapshot(),
-    client.listBuiltinPlugins().catch(() => []),
+    client.listBuiltinPlugins().then(
+      (plugins) => ({ plugins, issue: plugins.length ? undefined : emptyCatalog }),
+      (error) => ({ plugins: [] as BuiltinPluginInfo[], issue: queryFailure(error) }),
+    ),
   ])
-  return { status, snapshot: readSnapshot(snapshot.resources), builtinPlugins }
+  return { status, snapshot: readSnapshot(snapshot.resources), catalog }
 }
 
 type Workspace = Awaited<ReturnType<typeof loadWorkspace>>
@@ -102,6 +108,7 @@ export default function App({ client: injected, fetchImpl, fixtureState, useFixt
   const demo = useFixture ?? import.meta.env.VITE_USE_FIXTURE === '1'
   const [fixture] = useState(() => fixtureState ?? createDefaultFixtureState())
   const [tokenStore] = useState(() => new SessionTokenStore())
+  const sessionId = useRef(0)
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
   const client = useMemo(() => {
     if (injected) return injected
@@ -120,26 +127,29 @@ export default function App({ client: injected, fetchImpl, fixtureState, useFixt
 
   useEffect(() => {
     if (demo || injected) return
-    let cancelled = false
+    const session = sessionId
+    const id = ++session.current
     void (async () => {
       try {
         const authenticated = await client.checkSession()
-        if (!authenticated || cancelled) return
+        if (!authenticated || id !== sessionId.current) return
         const loaded = await loadWorkspace(client)
-        if (!cancelled) setWorkspace(loaded)
+        if (id === sessionId.current) setWorkspace(loaded)
       } catch {
         // Session invalid or expired; stay on SignIn.
       }
     })()
-    return () => { cancelled = true }
+    return () => { session.current++ }
   }, [client, demo, injected])
 
   async function signIn(token: string) {
+    const id = ++sessionId.current
     try {
       assertNoSecretPersistence(localStorage)
       assertNoSecretPersistence(sessionStorage)
       if (!demo) {
         const mode = await client.createSession(token)
+        if (id !== sessionId.current) return
         if (mode === 'cookie') {
           tokenStore.clear()
         } else {
@@ -148,7 +158,8 @@ export default function App({ client: injected, fetchImpl, fixtureState, useFixt
       } else {
         tokenStore.set(token)
       }
-      setWorkspace(await loadWorkspace(client))
+      const loaded = await loadWorkspace(client)
+      if (id === sessionId.current) setWorkspace(loaded)
     } catch (err) {
       tokenStore.clear()
       if (isUnauthorized(err) && !(err instanceof AdminAPIError)) {
@@ -166,6 +177,7 @@ export default function App({ client: injected, fetchImpl, fixtureState, useFixt
           initial={workspace}
           demo={demo}
           onSignOut={() => {
+            sessionId.current++
             tokenStore.clear()
             if (!demo) void client.deleteSession()
             if (typeof window !== 'undefined' && window.location.hash) {
@@ -205,7 +217,9 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
   const [inspection, setInspection] = useState<{ resource: ListedResource; detail?: Detail; error?: string }>()
   const inspectionId = useRef(0)
   const [status, setStatus] = useState<Status>(initial.status)
-  const [builtinPlugins, setBuiltinPlugins] = useState(initial.builtinPlugins)
+  const [catalog, setCatalog] = useState(initial.catalog)
+  const builtinPlugins = catalog.plugins
+  const catalogLocked = Boolean(catalog.issue)
   const [release, setRelease] = useState<Release | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ListedResource | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
@@ -250,7 +264,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
       namespace: next === 'logs' ? undefined : (namespace || undefined),
       logsFilter: filter,
     })
-    if (isResourceView(next) && inspection && inspection.resource.kind !== next) {
+    if (inspection && inspection.resource.kind !== next) {
       inspectionId.current++
       setInspection(undefined)
     }
@@ -273,11 +287,20 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
 
   async function refreshResources() {
     const id = ++refreshId.current
-    const refreshed = await loadWorkspace(client)
+    setCatalog({ plugins: [], issue: 'Checking access…' })
+    let refreshed
+    try {
+      refreshed = await loadWorkspace(client)
+    } catch (error) {
+      if (id !== refreshId.current) return
+      if (isUnauthorized(error)) onSignOut()
+      setCatalog({ plugins: [], issue: queryFailure(error) })
+      throw error
+    }
     if (id !== refreshId.current) return
     setStatus(refreshed.status)
     setSnapshot(refreshed.snapshot)
-    setBuiltinPlugins(refreshed.builtinPlugins)
+    setCatalog(refreshed.catalog)
   }
 
   async function refreshInventory() {
@@ -287,7 +310,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
       await refreshResources()
       setBanner('Inventory refreshed.')
     } catch (err) {
-      setBanner(err instanceof Error ? `Inventory refresh failed: ${err.message}` : 'Inventory refresh failed.')
+      setBanner(queryFailure(err))
     } finally {
       setRefreshing(false)
     }
@@ -303,6 +326,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
 
   async function createResource(resource: NewResource) {
     const { namespace, name, kind } = resource
+    if (catalogLocked && kind !== 'credential') throw new Error('Refresh the plugin catalog before creating drafts.')
     // A PUT without If-Match creates a new declaration; Admin rejects an existing name.
     switch (kind) {
       case 'entry':
@@ -325,22 +349,17 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
 
   /** Batch model sync: PUT with If-Match on existing revisions, drafts until Publish. */
   async function syncModels(drafts: ModelSyncDraft[]) {
-    const listedRoutes = resources.filter((item) => item.kind === 'route')
+    if (catalogLocked) throw new Error('Refresh the plugin catalog before syncing routes.')
     for (const draft of drafts) {
       let spec = draft.spec
       let ifMatch = draft.ifMatch
-      const listed = listedRoutes.find((item) =>
-        item.meta.namespace === draft.namespace && item.meta.name === draft.routeKey)
       try {
         const existing = await client.getRoute(draft.namespace, draft.entryId, draft.routeKey)
         ifMatch = existing.meta.revision
         spec = { ...existing.spec, model: draft.spec.model, targets: draft.spec.targets }
       } catch (err) {
-        // A 404 is a create (PUT without If-Match); other failures need a listed revision.
-        if (!(err instanceof AdminAPIError) || err.status !== 404) {
-          if (!listed) throw err
-        }
-        ifMatch ??= listed?.meta.revision
+        // Never replace an unreadable declaration with a generated draft.
+        if (!(err instanceof AdminAPIError) || err.status !== 404 || ifMatch) throw err
       }
       await client.putRoute(draft.namespace, draft.entryId, draft.routeKey, spec, ifMatch)
     }
@@ -388,7 +407,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
       if (id === inspectionId.current) setInspection({ resource, detail })
     } catch (err) {
       if (id === inspectionId.current) {
-        setInspection({ resource, error: err instanceof Error ? err.message : 'Unable to load resource.' })
+        setInspection({ resource, error: queryFailure(err) })
       }
     }
   }, [client, snapshot.routes])
@@ -600,7 +619,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
       <SideNav
         view={view}
         counts={counts}
-        catalogCount={builtinPlugins.length}
+        catalogCount={catalog.issue && catalog.issue !== emptyCatalog ? undefined : builtinPlugins.length}
         callerKeyCount={snapshot.callerKeys.length}
         unpublished={unpublishedEdits}
         demo={demo}
@@ -621,6 +640,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
               <button
                 type="button"
                 className="btn btn-primary"
+                disabled={catalogLocked}
                 data-testid="header-quick-setup-wizard"
                 onClick={() => setPolicyWizard(true)}
               >
@@ -654,6 +674,12 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
       </header>
 
       <main className="mx-auto max-w-[1100px] space-y-5 px-4 py-6 sm:px-7">
+        {catalog.issue && ['overview', 'plugins', 'plugin', 'entry', 'pool', 'route'].includes(view) ? (
+          <section className="panel panel-body" role="status">
+            Plugin catalog · {catalog.issue} Mount editors are read-only.
+            {catalog.issue !== denied && <button className="btn" disabled={refreshing} onClick={() => void refreshInventory()}>Refresh catalog</button>}
+          </section>
+        ) : null}
         {banner ? <p className="banner" role="status">{banner}</p> : null}
 
         {view === 'caller-keys' ? (
@@ -672,11 +698,12 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
 
         {view === 'overview' ? (
           <OverviewPage
+            key={namespace}
             client={client}
             resources={resources}
             status={status}
             onOpenView={openView}
-            onWizard={() => setPolicyWizard(true)}
+            onWizard={catalogLocked ? undefined : () => setPolicyWizard(true)}
             namespace={namespace}
             onNamespaceChange={updateNamespace}
           />
@@ -702,7 +729,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
           />
         ) : null}
 
-        {view === 'plugins' ? (
+        {view === 'plugins' && !catalogLocked ? (
           <PluginCenterPage
             plugins={builtinPlugins}
             registeredCount={resources.filter((resource) => resource.kind === 'plugin').length}
@@ -723,6 +750,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
 
         {isResourceView(view) ? (
           <ResourceWorkspace
+            catalogLocked={catalogLocked}
             view={view}
             resources={resources}
             builtinPlugins={builtinPlugins}
@@ -731,7 +759,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
             pools={snapshot.pools}
             routes={snapshot.routes}
             onProbeUpstream={(ns, request) => client.probeUpstream(ns, request)}
-            onSyncModels={syncModels}
+            onSyncModels={catalogLocked ? undefined : syncModels}
             selectedKey={inspectingThisView && inspection ? resourceKey(inspection.resource) : undefined}
             selectedResource={inspectingThisView ? inspection?.resource : undefined}
             refreshing={refreshing}
@@ -749,10 +777,11 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
               <EntryForm
                 key={`${detail.value.meta.namespace}/${detail.value.meta.name}`}
                 entry={detail.value}
+                disabled={catalogLocked || refreshing}
                 builtinPlugins={builtinPlugins}
                 groups={getReleaseGroups(status).map((group) => group.releaseGroup)}
                 routes={childRoutes}
-                onAddRoute={addRouteForEntry}
+                onAddRoute={catalogLocked ? undefined : addRouteForEntry}
                 onEditRoute={editEntryRoute}
                 onOpenView={openView}
                 onSave={(spec, revision) => saveEntry(detail.value, spec, revision)}
@@ -763,6 +792,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
                 key={`${detail.value.meta.namespace}/${detail.value.meta.name}`}
                 pool={detail.value}
                 credentials={namesInNamespace(resources, 'credential', detail.value.meta.namespace)}
+                disabled={catalogLocked || refreshing}
                 builtinPlugins={builtinPlugins}
                 onSave={(spec, revision) => savePool(detail.value, spec, revision)}
                 onProbeUpstream={(poolName) => client.probeUpstream(detail.value.meta.namespace, { poolName })}
@@ -774,6 +804,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
                 route={detail.value}
                 pools={namesInNamespace(resources, 'pool', detail.value.meta.namespace)}
                 entries={namesInNamespace(resources, 'entry', detail.value.meta.namespace)}
+                disabled={catalogLocked || refreshing}
                 builtinPlugins={builtinPlugins}
                 onEntryChange={(entryId) => setBanner(
                   `Routes are owned by an entry path. To move this route under ${entryId}, create the route there and delete the old draft.`,
@@ -814,6 +845,7 @@ function AdminWorkspace({ client, initial, demo, onSignOut }: {
                 currentSelections={(releaseGroup) => releaseSelections(snapshot, releaseGroup)}
               />
             }
+            previewOnly={(group) => hasExplicitSelect(snapshot, group)}
             buildSelections={(releaseGroup) => releaseSelections(snapshot, releaseGroup)}
             onPreview={(input) => client.previewRelease(input)}
             unpublishedEdits={unpublishedEdits}

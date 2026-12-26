@@ -47,7 +47,7 @@ export const maxEditableL1FailoverAttempts = 8
 /** Match only pipelines that the preset editor can faithfully regenerate. */
 export function l1PresetForPipeline(pipeline: StagePipeline | undefined, targets: RouteTarget[]): string {
   if (Object.entries(pipeline ?? {}).some(([stage, mounts]) =>
-    stage !== 'failover' && (!Array.isArray(mounts) || mounts.length > 0),
+    stage !== 'failover' && (!['match', 'filter', 'select', 'admit'].includes(stage) || !Array.isArray(mounts) || mounts.length > 0),
   )) return 'custom'
 
   const failover = pipeline?.failover ?? []
@@ -177,6 +177,7 @@ export function l2PresetForPipeline(pipeline?: StagePipeline): string {
 
 export function samePipeline(left: StagePipeline, right: StagePipeline): boolean {
   const keys = ['filter', 'score', 'pick', 'postSchedule'] as const
+  if (Object.keys(right).some((key) => !keys.some((known) => known === key))) return false
   return keys.every((key) => JSON.stringify(left[key] ?? []) === JSON.stringify(right[key] ?? []))
 }
 

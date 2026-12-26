@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/dashboard"
 	"github.com/inferbraid/inferbraid/internal/control/admin"
 	ctrlcallerkeys "github.com/inferbraid/inferbraid/internal/control/callerkeys"
@@ -263,7 +264,11 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	adminSrv := admin.New(st, reg)
 	adminSrv.HostCapabilities = merged.engine.caps.Plan()
 	adminSrv.StrictEntryAuth = opt.Production
-	registerOperatorToken(adminSrv, opt.operatorToken)
+	if opt.operatorToken != "" {
+		if err := adminSrv.BindOperator(ctx, opt.operatorToken, adminv1.DefaultNamespace, opt.ReleaseGroup, admin.OperatorTokenGrant()); err != nil {
+			return fmt.Errorf("bind operator: %w", err)
+		}
+	}
 	adminSrv.Coordinator = merged.coordinator
 	adminSrv.Revocations = revocationAuthority
 	adminSrv.CallerKeys = callerKeyAuthority

@@ -96,13 +96,19 @@ WHERE namespace=%s AND kind=%s AND name=%s`,
 
 // List implements storev1.Lister for Admin snapshot export.
 func (s *Store) List(ctx context.Context, filter storev1.ListFilter) ([]storev1.Object, error) {
+	return s.listObjects(ctx, s.db, filter)
+}
+
+func (s *Store) listObjects(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, filter storev1.ListFilter) ([]storev1.Object, error) {
 	//nolint:gosec // SQL values remain parameterized.
 	query := fmt.Sprintf(`
 SELECT namespace, kind, name, revision, payload FROM objects
 WHERE (%s = '' OR namespace = %s) AND (%s = '' OR kind = %s)
 ORDER BY namespace, kind, name`,
 		s.placeholder(1), s.placeholder(2), s.placeholder(3), s.placeholder(4))
-	rows, err := s.db.QueryContext(
+	rows, err := db.QueryContext(
 		ctx, query,
 		filter.Namespace, filter.Namespace,
 		filter.Kind, filter.Kind,
@@ -270,6 +276,10 @@ func (s *Store) placeholder(index int) string {
 type txn struct {
 	store *Store
 	tx    *sql.Tx
+}
+
+func (t *txn) List(ctx context.Context, filter storev1.ListFilter) ([]storev1.Object, error) {
+	return t.store.listObjects(ctx, t.tx, filter)
 }
 
 func (t *txn) Get(ctx context.Context, key storev1.Key) (storev1.Object, error) {

@@ -169,7 +169,11 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	adminServer := admin.New(st, reg)
 	adminServer.HostCapabilities = capabilities.NewCore(builtin.CoreCapabilityManifests(reg.List()), runtime.discovery != nil).Plan()
 	adminServer.StrictEntryAuth = opt.Production
-	registerOperatorToken(adminServer, opt.operatorToken)
+	if opt.operatorToken != "" {
+		if err := adminServer.BindOperator(ctx, opt.operatorToken, adminv1.DefaultNamespace, opt.ReleaseGroup, admin.OperatorTokenGrant()); err != nil {
+			return fmt.Errorf("bind operator: %w", err)
+		}
+	}
 	adminServer.Coordinator = coordinator
 	adminServer.Revocations = revocationAuthority
 	adminServer.CallerKeys = callerKeyAuthority
@@ -822,7 +826,7 @@ func cpAdminHandler(
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		operatorStatus := r.Method == http.MethodGet &&
-			(r.URL.Path == "/admin/v1/status" || strings.HasPrefix(r.URL.Path, "/admin/v1/release-groups/"))
+			r.URL.Path == "/admin/v1/status"
 		protectedStatus := operatorStatus || (r.Method == http.MethodGet &&
 			(r.URL.Path == "/admin/v1/diagnostics" || r.URL.Path == "/admin/v1/grpc-status"))
 		operatorAuthorized := operatorStatus && appBearerMatches(r, runtime.operatorToken)

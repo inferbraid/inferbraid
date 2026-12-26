@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AdminClient } from './api/client'
+import { AdminAPIError, AdminClient } from './api/client'
 import {
   createAdminFixtureFetch,
   createDefaultFixtureState,
@@ -101,7 +101,7 @@ describe('Overview telemetry dashboard', () => {
     setFixtureTelemetryEnabled(state, false)
     const urls: string[] = []
     renderOverview(state, urls)
-    expect(await screen.findByTestId('telemetry-disabled')).toHaveTextContent(/configured degradation, not a collection failure/i)
+    expect(await screen.findByTestId('telemetry-disabled')).toHaveTextContent(/Request volume is unknown/i)
     expect(screen.getByTestId('overview-convergence')).toHaveTextContent(/Gateway Convergence/i)
     expect(screen.getByTestId('policy-guide')).toBeInTheDocument()
     expect(screen.queryByTestId('telemetry-kpis')).not.toBeInTheDocument()
@@ -277,7 +277,7 @@ describe('Request logs', () => {
     const state = createDefaultFixtureState({ telemetryEnabled: false })
     const urls: string[] = []
     render(<LogsPage client={makeClient(state, urls)} />)
-    expect(await screen.findByTestId('logs-disabled')).toHaveTextContent(/configured degradation/i)
+    expect(await screen.findByTestId('logs-disabled')).toHaveTextContent(/Request volume is unknown/i)
     expect(logUrls(urls)).toHaveLength(0)
   })
 })
@@ -409,5 +409,34 @@ describe('Fixture demo data and client contract', () => {
     expect(sessionStorage.length).toBe(0)
     expect(() => assertNoSecretPersistence(localStorage)).not.toThrow()
     expect(() => assertNoSecretPersistence(sessionStorage)).not.toThrow()
+  })
+})
+
+describe('telemetry access changes', () => {
+  it('ignores a late page after switching to a denied namespace', async () => {
+    const client = makeClient()
+    const stale = await client.listTelemetryLogs()
+    let resolve!: (value: typeof stale) => void
+    const pending = new Promise<typeof stale>((done) => { resolve = done })
+    const logs = vi.spyOn(client, 'listTelemetryLogs').mockReturnValueOnce(pending)
+      .mockRejectedValueOnce(new AdminAPIError({ code: 'forbidden', status: 403, message: 'private' }))
+    const page = render(<LogsPage client={client} namespace="first" />)
+    await waitFor(() => expect(logs).toHaveBeenCalledTimes(1))
+    page.rerender(<LogsPage client={client} namespace="second" />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Access denied')
+    await act(async () => { resolve(stale) })
+    expect(screen.queryByTestId('log-row-106')).toBeNull()
+    expect(screen.queryByText(/private|No records returned/)).toBeNull()
+  })
+
+  it('removes overview totals on refresh when the query is unavailable', async () => {
+    const { client } = renderOverview()
+    await screen.findByTestId('telemetry-kpis')
+    vi.spyOn(client, 'getTelemetryOverview').mockRejectedValueOnce(
+      new AdminAPIError({ code: 'unavailable', status: 503, message: 'private' }))
+    fireEvent.click(screen.getByTestId('overview-refresh'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Query unavailable')
+    expect(screen.queryByTestId('telemetry-kpis')).toBeNull()
+    expect(screen.queryByTestId('telemetry-disabled')).toBeNull()
   })
 })

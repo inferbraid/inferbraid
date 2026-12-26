@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { isRawNumber, parseConfigJson } from '../lib/configJson'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { PluginMount } from '../api/types'
 import { hasSchemaFields } from '../lib/pluginSchema'
 
@@ -19,13 +20,16 @@ export function SchemaConfigEditor({
   onChange: (next: PluginMount) => void
 }) {
   const [tab, setTab] = useState<'form' | 'json'>('form')
-  const hasForm = hasSchemaFields(schema)
+  const objectConfig = mount.config !== null && typeof mount.config === 'object' &&
+    !Array.isArray(mount.config) && !isRawNumber(mount.config)
+  const hasForm = hasSchemaFields(schema) && (mount.config === undefined || objectConfig)
+  const editor = useRef<HTMLDivElement>(null)
   const activeTab = hasForm ? tab : 'json'
-  const config = (mount.config && typeof mount.config === 'object' && !Array.isArray(mount.config))
+  const config = objectConfig
     ? mount.config as Record<string, unknown>
     : {}
   const parsed = parseSchema(schema)
-  const incoming = serialize(config)
+  const incoming = serialize(mount.config)
   const [json, setJson] = useState(() => ({ source: incoming, text: incoming, error: '' }))
   // Derived state: reset the JSON buffer when the parent changes the config,
   // without reformatting text the user is currently typing.
@@ -44,7 +48,7 @@ export function SchemaConfigEditor({
       return
     }
     try {
-      const value = JSON.parse(trimmed) as unknown
+      const value = parseConfigJson(trimmed)
       setJson({ source: serialize(value), text, error: '' })
       onChange({ ...mount, config: value })
     } catch (err) {
@@ -53,7 +57,7 @@ export function SchemaConfigEditor({
   }
 
   return (
-    <div className="stack gap-2" data-testid="schema-config-editor">
+    <div ref={editor} className="stack gap-2" data-testid="schema-config-editor">
       <div className="flex gap-4 border-b border-slate-200" role="tablist" aria-label="Plugin config view" data-testid="schema-config-tabs">
         {hasForm ? (
           <button
@@ -62,6 +66,7 @@ export function SchemaConfigEditor({
             aria-selected={activeTab === 'form'}
             className={`-mb-px border-b-2 px-1 pb-2 text-sm font-semibold ${activeTab === 'form' ? 'border-accent text-slate-950' : 'border-transparent text-slate-500'}`}
             data-testid="schema-tab-form"
+            disabled={Boolean(buffer.error)}
             onClick={() => setTab('form')}
           >
             Form
@@ -73,7 +78,7 @@ export function SchemaConfigEditor({
           aria-selected={activeTab === 'json'}
           className={`-mb-px border-b-2 px-1 pb-2 text-sm font-semibold ${activeTab === 'json' ? 'border-accent text-slate-950' : 'border-transparent text-slate-500'}`}
           data-testid="schema-tab-json"
-          onClick={() => setTab('json')}
+          onClick={() => { if (!editor.current?.querySelector('[role=alert]')) setTab('json') }}
         >
           JSON
         </button>
@@ -81,7 +86,7 @@ export function SchemaConfigEditor({
 
       {!hasForm ? (
         <p className="hint" data-testid="schema-fallback-hint">
-          No configSchema from Admin for this plugin. Edit the config as JSON; syntax is checked before the draft changes.
+          No matching form for this config. Edit the config as JSON. Syntax is checked before the draft changes.
         </p>
       ) : null}
 
@@ -123,13 +128,63 @@ export function SchemaConfigEditor({
             />
           </label>
           {buffer.error ? (
-            <p className="error text-xs" role="alert" data-testid="schema-json-error">Invalid JSON: {buffer.error}</p>
+            <ConfigError message={buffer.error} />
           ) : (
             <p className="hint">Valid JSON. The mount config stays in sync with this text.</p>
           )}
         </div>
       )}
     </div>
+  )
+}
+
+// A failed edit must not submit the last valid (possibly partial) draft.
+// Capture direct submit events as well as clicks in every embedding dialog.
+function ConfigError({ message }: { message: string }) {
+  const ref = useRef<HTMLParagraphElement>(null)
+  useLayoutEffect(() => {
+    const form = ref.current?.closest('form')
+    function block(event: Event) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    form?.addEventListener('submit', block, true)
+    return () => form?.removeEventListener('submit', block, true)
+  }, [])
+  return <p ref={ref} className="error text-xs" role="alert" data-testid="schema-json-error">Invalid JSON: {message}</p>
+}
+
+function NumberField({ value, integer, disabled, onChange }: {
+  integer: boolean
+  value: unknown
+  disabled?: boolean
+  onChange: (value: unknown) => void
+}) {
+  const source = typeof value === 'number' || isRawNumber(value) ? serialize(value) : ''
+  const [invalid, setInvalid] = useState<{ text: string; error: string }>()
+  return (
+    <>
+      <input
+        className="input tabular-nums"
+        type="text"
+        inputMode="decimal"
+        disabled={disabled}
+        value={invalid?.text ?? source}
+        onChange={(event) => {
+          const text = event.target.value
+          try {
+            const next = text === '' ? undefined : parseConfigJson(text)
+            if (next !== undefined && typeof next !== 'number' && !isRawNumber(next)) throw new Error('Enter a JSON number.')
+            if (integer && text && !/^-?\d+$/.test(text)) throw new Error('Enter an integer.')
+            setInvalid(undefined)
+            onChange(next)
+          } catch (error) {
+            setInvalid({ text, error: error instanceof Error ? error.message : 'Invalid number' })
+          }
+        }}
+      />
+      {invalid && <ConfigError message={invalid.error} />}
+    </>
   )
 }
 
@@ -161,18 +216,19 @@ function SchemaField({
   const description = prop.description
 
   if (prop.enum?.length) {
+    const optionText = (item: unknown) => typeof item === 'string' ? item : serialize(item)
     return (
       <label className="stack gap-1 text-sm">
         <span className="font-medium text-slate-700">{label}</span>
         {description ? <span className="muted text-xs">{description}</span> : null}
         <select
           className="input"
-          value={current == null ? '' : String(current)}
+          value={current == null ? '' : optionText(current)}
           disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
+          onChange={(event) => onChange(prop.enum?.[event.target.selectedIndex - 1])}
         >
           <option value="">—</option>
-          {prop.enum.map((item) => <option key={String(item)} value={String(item)}>{String(item)}</option>)}
+          {prop.enum.map((item) => <option key={optionText(item)} value={optionText(item)}>{optionText(item)}</option>)}
         </select>
       </label>
     )
@@ -193,14 +249,7 @@ function SchemaField({
       <label className="stack gap-1 text-sm">
         <span className="font-medium text-slate-700">{label}</span>
         {description ? <span className="muted text-xs">{description}</span> : null}
-        <input
-          className="input tabular-nums"
-          type="number"
-          step={prop.type === 'integer' ? 1 : undefined}
-          disabled={disabled}
-          value={typeof current === 'number' ? current : ''}
-          onChange={(event) => onChange(event.target.value === '' ? undefined : Number(event.target.value))}
-        />
+        <NumberField integer={prop.type === 'integer'} value={current} disabled={disabled} onChange={onChange} />
       </label>
     )
   }
@@ -277,7 +326,7 @@ function SchemaField({
       <input
         className="input"
         disabled={disabled}
-        value={current == null ? '' : typeof current === 'string' ? current : String(current)}
+        value={current == null ? '' : typeof current === 'string' ? current : serialize(current)}
         onChange={(event) => onChange(event.target.value)}
       />
     </label>
