@@ -41,42 +41,22 @@ export function ThemeAndLocaleBar({ compact = false }: { compact?: boolean }) {
   }
 
   return (
-    <div className="stack gap-2" data-testid="theme-locale-bar">
-      <div className="flex items-center gap-2 text-xs text-slate-400">
-        <Languages size={14} aria-hidden="true" /> {t('locale.label')}
+    <div className="flex flex-wrap items-center justify-between gap-1 py-1" data-testid="theme-locale-bar">
+      <div className="flex gap-0.5 rounded-lg bg-white/5 p-0.5" role="group" aria-label={t('locale.label')}>
+        {(['en', 'zh-CN'] as const).map(language => (
+          <button type="button" key={language} className="side-option px-2"
+            data-testid={`locale-${language}`} aria-label={t(language === 'en' ? 'locale.en' : 'locale.zhCN')} lang={language}
+            aria-pressed={locale === language} onClick={() => setLocale(language)}>
+            {language === 'en' ? 'EN' : '中文'}
+          </button>
+        ))}
       </div>
-      <div className="flex gap-1" role="group" aria-label={t('locale.label')}>
-        <button
-          type="button"
-          className={`btn py-1 text-xs ${locale === 'en' ? 'btn-primary' : ''}`}
-          data-testid="locale-en"
-          aria-pressed={locale === 'en'}
-          onClick={() => setLocale('en')}
-        >
-          {t('locale.en')}
-        </button>
-        <button
-          type="button"
-          className={`btn py-1 text-xs ${locale === 'zh-CN' ? 'btn-primary' : ''}`}
-          data-testid="locale-zh-CN"
-          aria-pressed={locale === 'zh-CN'}
-          onClick={() => setLocale('zh-CN')}
-        >
-          {t('locale.zhCN')}
-        </button>
-      </div>
-      <div className="flex items-center gap-2 text-xs text-slate-400">{t('theme.label')}</div>
-      <div className="flex flex-wrap gap-1" role="group" aria-label={t('theme.label')}>
+      <div className="flex gap-0.5 rounded-lg bg-white/5 p-0.5" role="group" aria-label={t('theme.label')}>
         {themes.map(({ id, icon: Icon, labelKey }) => (
-          <button
-            key={id}
-            type="button"
-            className={`btn py-1 text-xs ${theme === id ? 'btn-primary' : ''}`}
-            data-testid={`theme-${id}`}
-            aria-pressed={theme === id}
-            onClick={() => setTheme(id)}
-          >
-            <Icon size={13} aria-hidden="true" /> {t(labelKey)}
+          <button type="button" key={id} className="side-option w-8" data-testid={`theme-${id}`}
+            aria-label={t(labelKey)} title={t(labelKey)} aria-pressed={theme === id}
+            onClick={() => setTheme(id)}>
+            <Icon size={15} aria-hidden="true" />
           </button>
         ))}
       </div>

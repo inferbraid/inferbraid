@@ -1,7 +1,7 @@
 import { PluginDeclarations } from './components/PluginDeclarations'
 import { ExecutionEvidence } from './components/ExecutionEvidence'
 import { ReleaseDetail } from './components/releases/ReleaseLink'
-import { scopedReadIssue, grantKey, type Capabilities } from './lib/capabilities'
+import { actionIssue, expired, unknownSupport, unsupported, scopedReadIssue, grantKey, type Capabilities } from './lib/capabilities'
 import { useAdminCard } from './lib/useAdminCard'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { WandSparkles } from 'lucide-react'
@@ -47,7 +47,7 @@ import { RevocationsPage } from './pages/RevocationsPage'
 import { RouteForm } from './components/RouteForm'
 import { SideNav, type WorkspaceView } from './components/SideNav'
 import { SignIn } from './components/SignIn'
-import { LocaleProvider, useT, type TranslationKey } from './i18n'
+import { LocaleProvider, useI18n, type TranslationKey } from './i18n'
 import { denied, queryFailure } from './lib/availability'
 import { isUnauthorized } from './lib/conflicts'
 import type { NewResource } from './lib/createResource'
@@ -84,6 +84,39 @@ function isResourceView(view: WorkspaceView): view is ResourceKind {
 }
 
 const emptyCatalog = 'The catalog is empty. Enablement is unknown.'
+
+function useWorkspaceText() {
+  const { t, locale } = useI18n()
+  const zh = locale === 'zh-CN'
+  function issueText(issue: string) {
+    if (!zh) return issue
+    switch (issue) {
+      case 'Checking access…': return t('workspace.check')
+      case denied: return '访问受限，请联系管理员核对当前范围的权限。'
+      case expired: return '权限信息已过期，请刷新权限后继续。'
+      case unknownSupport: return '暂时无法确认支持情况，请检查管理端版本和地址。'
+      case unsupported: return '当前管理端不支持此功能，请核对版本。'
+      case emptyCatalog: return '插件目录为空，无法确认启用状态。'
+      case 'Query unavailable. Retry or contact your administrator.': return '查询服务暂不可用，请重试或联系管理员。'
+      case 'Query failed. Check the connection and retry.': return '查询失败，请检查连接后重试。'
+      default: return issue
+    }
+  }
+  return { t, zh, issueText }
+}
+
+function AccessNotice({ issue, onRetry, onSignOut }: { issue: string; onRetry: () => void; onSignOut: () => void }) {
+  const { t, issueText } = useWorkspaceText()
+  return (
+    <section className="panel panel-body mx-auto mt-16 max-w-lg">
+      <h1>{t('workspace.permissions')}</h1><p role="alert">{issueText(issue)}</p>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn btn-primary" disabled={issue === 'Checking access…'} onClick={onRetry}>{t('workspace.refresh')}</button>
+        <button className="btn" onClick={onSignOut}>{t('nav.signOut')}</button>
+      </div>
+    </section>
+  )
+}
 
 type Workspace = { access: Capabilities; issue?: never } | { access?: never; issue: string }
 
@@ -221,11 +254,7 @@ export default function App({ client: injected, fetchImpl, fixtureState, useFixt
       {workspace?.access ? (
         <AdminWorkspace key={grantKey(workspace.access)} onGrantsChanged={recheck} client={client} access={workspace.access} demo={demo} onSignOut={signOut} />
       ) : workspace ? (
-        <section className="panel panel-body mx-auto mt-16 max-w-lg">
-          <h1>Admin permissions</h1><p role="alert">{workspace.issue}</p>
-          <button className="btn" disabled={workspace.issue === 'Checking access…'} onClick={() => void recheck()}>Refresh permissions</button>
-          <button className="btn" onClick={signOut}>Sign out</button>
-        </section>
+        <AccessNotice issue={workspace.issue} onRetry={() => void recheck()} onSignOut={signOut} />
       ) : <SignIn onSignIn={signIn} />}
     </LocaleProvider>
   )
@@ -265,7 +294,7 @@ function AdminWorkspace({ client: baseClient, access, demo, onSignOut, onGrantsC
 function WorkspaceContent({ client, access, demo, onSignOut }: {
   client: AdminClient; access: Capabilities; demo: boolean; onSignOut: () => void
 }) {
-  const t = useT()
+  const { t, zh, issueText } = useWorkspaceText()
   const initialHash = useMemo(() => parseHashRoute(typeof window !== 'undefined' ? window.location.hash : ''), [])
   const [view, setView] = useState<WorkspaceView>(initialHash.view)
   const [initialGroup, setInitialGroup] = useState(initialHash.releaseGroup ?? '')
@@ -301,6 +330,16 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
   const completeInventory = Boolean(inventory.value) && Object.values(nouns).every((noun) => client.can(`${noun}.read`))
   const canSetup = !catalogLocked && completeInventory && canProbe && canSync &&
     ['entries.write', 'pools.write', 'credentials.write'].every((action) => client.can(action))
+  function setupHint() {
+    if (catalogIssue) return t('workspace.setupCatalog')
+    if (inventory.issue) return t('workspace.setupInventory')
+    if (catalog.loading || inventory.loading) return t('workspace.setupData')
+    const actions = [...Object.values(nouns).map(noun => `${noun}.read`),
+      'diagnostics.probe', 'routes.write', 'entries.write', 'pools.write', 'credentials.write']
+    const issues = actions.map(action => actionIssue(access, action))
+    if (issues.includes(expired)) return issueText(expired)
+    return t(issues.includes(denied) ? 'workspace.setupGrants' : 'workspace.setupUnsupported')
+  }
   const canReadKeys = client.can('callerKeys.read')
   const canReadHistory = client.canReadScoped('releases.read', undefined, initialGroup)
   const canPreview = client.can('releases.preview')
@@ -383,7 +422,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
     setBanner(null)
     try {
       await refreshResources()
-      setBanner('Inventory refreshed.')
+      setBanner(t('workspace.refreshed'))
     } catch (err) {
       setBanner(queryFailure(err))
     } finally {
@@ -395,13 +434,13 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
     try {
       await refreshResources()
     } catch {
-      setBanner('Change saved, but inventory refresh failed.')
+      setBanner(t('workspace.stale'))
     }
   }
 
   async function createResource(resource: NewResource) {
     const { namespace, name, kind } = resource
-    if (catalogLocked && kind !== 'credential') throw new Error('Refresh the plugin catalog before creating drafts.')
+    if (catalogLocked && kind !== 'credential') throw new Error(t('workspace.needCatalog'))
     // A PUT without If-Match creates a new declaration; Admin rejects an existing name.
     switch (kind) {
       case 'entry':
@@ -418,13 +457,13 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
         break
     }
     setUnpublishedEdits(true)
-    setBanner(`${resourceKindLabels[kind]} ${namespace}/${name} saved as a draft. It is not live until you publish.`)
+    setBanner(zh ? `已保存草稿 ${namespace}/${name}，发布后生效。` : `${resourceKindLabels[kind]} ${namespace}/${name} saved as a draft. It is not live until you publish.`)
     await refreshAfterWrite()
   }
 
   /** Batch model sync: PUT with If-Match on existing revisions, drafts until Publish. */
   async function syncModels(drafts: ModelSyncDraft[]) {
-    if (catalogLocked) throw new Error('Refresh the plugin catalog before syncing routes.')
+    if (catalogLocked) throw new Error(t('workspace.needSync'))
     const completed: string[] = []
     try {
       for (const draft of drafts) {
@@ -445,11 +484,11 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
     } catch (error) {
       if (completed.length) {
         void inventory.refresh()
-        throw new Error(`Drafts written: ${completed.join(', ')}. Sync stopped. ${queryFailure(error)}`)
+        throw new Error(zh ? `已写入草稿 ${completed.join('、')}。同步已停止。${issueText(queryFailure(error))}` : `Drafts written: ${completed.join(', ')}. Sync stopped. ${queryFailure(error)}`)
       }
       throw error
     }
-    setBanner(`Wrote ${drafts.length} route draft(s) from upstream model sync. They are not live until you publish.`)
+    setBanner(zh ? `已同步 ${drafts.length} 条路由草稿，发布后生效。` : `Wrote ${drafts.length} route draft(s) from upstream model sync. They are not live until you publish.`)
     await refreshAfterWrite()
   }
 
@@ -593,7 +632,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
         const listed = snapshot.routes.find((route) =>
           route.meta.namespace === r.meta.namespace && route.meta.name === r.meta.name,
         )
-        if (!listed) throw new Error('Route not found in the current snapshot.')
+        if (!listed) throw new Error(t('workspace.routeMissing'))
         await client.deleteRoute(r.meta.namespace, listed.entryId, r.meta.name, r.meta.revision)
       }
       setDeleteTarget(null)
@@ -603,12 +642,12 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
       try {
         await refreshResources()
         setUnpublishedEdits(true)
-        setBanner(`Deleted ${r.kind} ${r.meta.namespace}/${r.meta.name}. The deletion is a draft until you publish.`)
+        setBanner(zh ? `已从草稿中删除 ${r.meta.namespace}/${r.meta.name}，发布后生效。` : `Deleted ${r.kind} ${r.meta.namespace}/${r.meta.name}. The deletion is a draft until you publish.`)
       } catch {
-        setBanner('Resource deleted, but the list could not be refreshed.')
+        setBanner(t('workspace.removedStale'))
       }
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Delete failed.')
+      setDeleteError(err instanceof Error ? err.message : t('workspace.deleteFailed'))
     } finally {
       setDeleting(false)
     }
@@ -660,7 +699,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
 
   function addRouteForEntry(entryId: string) {
     openView('route')
-    setBanner(`Create a route under entry ${entryId} on the Model routes page; the draft is not live until published.`)
+    setBanner(zh ? `请在模型路由页为入口 ${entryId} 创建路由，发布后生效。` : `Create a route under entry ${entryId} on the Model routes page; the draft is not live until published.`)
   }
 
   function editEntryRoute(route: EntryRouteSummary) {
@@ -693,7 +732,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
   async function deleteCallerKey(namespace: string, name: string, ifMatch: string) {
     await client.deleteCallerKey(namespace, name, ifMatch)
     await refreshAfterWrite()
-    setBanner(`Deleted caller API key ${namespace}/${name}. Access was revoked immediately.`)
+    setBanner(zh ? `已删除调用方密钥 ${namespace}/${name}，访问权限已立即撤销。` : `Deleted caller API key ${namespace}/${name}. Access was revoked immediately.`)
   }
 
   return (
@@ -710,7 +749,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
         onOpen={openView}
         onSignOut={onSignOut}
       />
-      <div className="min-w-0">
+      <div id="workspace-content" tabIndex={-1} className="min-w-0 outline-none">
       <header className="border-b border-slate-200 bg-white px-4 py-5 sm:px-7">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 max-w-3xl">
@@ -719,18 +758,22 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
           </div>
           <div className="flex flex-wrap items-center gap-2" data-testid="page-header-actions">
             {view === 'overview' ? (
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!canSetup}
-                data-testid="header-quick-setup-wizard"
-                onClick={() => setPolicyWizard(true)}
-              >
-                <WandSparkles size={16} aria-hidden="true" /> {t('action.quickSetupWizard')}
-              </button>
+              <div className="grid max-w-sm gap-1 sm:justify-items-end">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  aria-describedby={canSetup ? undefined : 'setup-unavailable'}
+                  disabled={!canSetup}
+                  data-testid="header-quick-setup-wizard"
+                  onClick={() => setPolicyWizard(true)}
+                >
+                  <WandSparkles size={16} aria-hidden="true" /> {t('action.quickSetupWizard')}
+                </button>
+                {!canSetup && <p className="hint sm:text-right" id="setup-unavailable">{setupHint()}</p>}
+              </div>
             ) : null}
             {releasesView ? (
-              <div className="flex flex-wrap gap-4" aria-label="Releases header tabs">
+              <div className="flex flex-wrap gap-4" aria-label={t('workspace.tabs')}>
                 <button
                   type="button"
                   className={`-mb-px border-b-2 px-1 pb-2 text-sm font-semibold ${view === 'publish' ? 'border-accent text-accent' : 'border-transparent text-slate-500'}`}
@@ -765,23 +808,23 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
 
       <main className="mx-auto max-w-[1100px] space-y-5 px-4 py-6 sm:px-7">
         {[
-          { label: 'Gateway status', card: statusCard, visible: view === 'overview' || releasesView },
-          { label: 'Configuration', card: inventory, visible: view !== 'logs' && view !== 'plugins' },
-          { label: 'Plugin catalog', card: catalog, visible: ['overview', 'plugins', 'plugin', 'entry', 'pool', 'route'].includes(view) },
+          { label: t('workspace.status'), card: statusCard, visible: view === 'overview' || releasesView },
+          { label: t('workspace.config'), card: inventory, visible: view !== 'logs' && view !== 'plugins' },
+          { label: t('workspace.catalog'), card: catalog, visible: ['overview', 'plugins', 'plugin', 'entry', 'pool', 'route'].includes(view) },
         ].map(({ label, card, visible }) => {
           const issue = card === catalog ? catalogIssue : card.issue
           if (!visible || (!issue && !card.loading)) return null
-          return <section className="panel panel-body flex items-center justify-between gap-3" key={label} role="status">
-            <span>{label} · {issue ?? 'Checking access…'} {card === catalog && 'Mount editors are read-only.'}</span>
-            {issue && card.retry && <button className="btn" onClick={() => void card.refresh()}>Retry {label.toLowerCase()}</button>}
+          return <section className="panel panel-body flex flex-wrap items-center justify-between gap-3" key={label} role="status">
+            <span>{label} · {issue ? issueText(issue) : t('workspace.check')} {card === catalog && t('workspace.readonly')}</span>
+            {issue && card.retry && <button className="btn" onClick={() => void card.refresh()}>{t('workspace.retry')} {label.toLowerCase()}</button>}
           </section>
         })}
-        {banner ? <p className="banner" role="status">{banner}</p> : null}
+        {banner ? <p className="banner" role="status">{issueText(banner)}</p> : null}
 
         {view === 'caller-keys' && (!canReadKeys || (!inventory.loading && !inventory.value)) && (
           access.features['telemetry.callerKeyStats']
             ? <SubjectUsage key={JSON.stringify([namespace, initialGroup])} client={client} namespace={namespace} releaseGroup={initialGroup} />
-            : <p role="status">{denied}</p>
+            : <p role="status">{issueText(denied)}</p>
         )}
         {view === 'caller-keys' && canReadKeys && inventory.value ? (
           <CallerKeysPanel
@@ -865,7 +908,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
           />
         ) : null}
 
-        {isResourceView(view) && view !== 'plugin' && !client.can(`${nouns[view]}.read`) && <p role="status">{denied}</p>}
+        {isResourceView(view) && view !== 'plugin' && !client.can(`${nouns[view]}.read`) && <p role="status">{issueText(denied)}</p>}
         {isResourceView(view) && client.can(`${nouns[view]}.read`) && (inventory.value || inspection) ? (
           <ResourceWorkspace
             catalogLocked={catalogLocked}
@@ -892,7 +935,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             onDeleteRequestWithReferences={(resource) => requestDelete(resource)}
             onOpenView={openView}
             loading={Boolean(inspectingThisView && !detail && !inspection?.error)}
-            error={inspectingThisView ? inspection?.error : undefined}
+            error={inspectingThisView && inspection?.error ? issueText(inspection.error) : undefined}
           >
             {detail?.kind === 'entry' ? (
               <EntryForm
@@ -928,7 +971,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
                 disabled={catalogLocked || refreshing || !inventory.value || !client.can(`${nouns[detail.kind]}.write`, detail.value.meta.namespace)}
                 builtinPlugins={builtinPlugins}
                 onEntryChange={(entryId) => setBanner(
-                  `Routes are owned by an entry path. To move this route under ${entryId}, create the route there and delete the old draft.`,
+                  zh ? `请在目标入口 ${entryId} 下新建路由，然后删除原草稿。` : `Routes are owned by an entry path. To move this route under ${entryId}, create the route there and delete the old draft.`,
                 )}
                 onSave={(spec, revision) => saveRoute(detail.value, spec, revision)}
               />
@@ -955,7 +998,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
 
         {((view === 'publish' && (!canPreview || (inventory.value && !completeInventory))) || (view === 'releases' && !canReadHistory) ||
           (view === 'revocations' && !client.can('revocations.read')) ||
-          (view === 'explain' && !client.can('diagnostics.explain'))) && <p role="status">{denied}</p>}
+          (view === 'explain' && !client.can('diagnostics.explain'))) && <p role="status">{issueText(denied)}</p>}
         {releasesView && ((view === 'publish' && canPreview && completeInventory && statusCard.value) ||
           (view === 'releases' && canReadHistory)) ? (
           <PublishPanel
@@ -985,7 +1028,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
               return created
             }}
             onRefreshRelease={async (id) => {
-              if (!canReadHistory) throw new Error(denied)
+              if (!canReadHistory) throw new Error(issueText(denied))
               const next = await client.getRelease(id)
               setRelease(next)
               await refreshGroupStatus()

@@ -54,6 +54,24 @@ describe('dashboard locale and theme preferences', () => {
     expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('en')
   })
 
+  it('opens the compact menu, restores focus with Escape and closes on navigation', async () => {
+    const user = userEvent.setup()
+    renderSideNav()
+    const menu = screen.getByRole('button', { name: 'Menu' })
+    const nav = document.getElementById(menu.getAttribute('aria-controls')!)!
+    expect(nav).toHaveClass('hidden')
+    await user.click(menu)
+    expect(menu).toHaveAttribute('aria-expanded', 'true')
+    expect(nav).not.toHaveClass('hidden')
+    await user.tab()
+    await user.keyboard('{Escape}')
+    expect(menu).toHaveFocus()
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+    await user.click(menu)
+    await user.click(screen.getByTestId('tab-plugins'))
+    expect(menu).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('persists only the two UI preference keys while switching locale and theme', async () => {
     const user = userEvent.setup()
     render(

@@ -1,4 +1,6 @@
+import { useRef, useState } from 'react'
 import {
+  Menu, X,
   BookOpen, Boxes, History, KeyRound, KeySquare, Layers, LogOut, PanelLeftClose, PanelLeftOpen,
   Puzzle, Route, ScrollText, Send, Server, Shield, Waypoints,
 } from 'lucide-react'
@@ -28,8 +30,6 @@ type NavItem = {
   count?: ResourceKind
   /** Caller keys and plugin catalog use their own counters. */
   special?: 'callerKeys' | 'catalog' | 'drafts'
-  /** Underlined page-level tab (Releases: Publish / History). */
-  tab?: boolean
 }
 
 const groups: { labelKey: TranslationKey; items: NavItem[] }[] = [
@@ -62,8 +62,8 @@ const groups: { labelKey: TranslationKey; items: NavItem[] }[] = [
   {
     labelKey: 'nav.group.operate',
     items: [
-      { id: 'publish', view: 'publish', icon: Send, labelKey: 'nav.publish', testId: 'tab-publish', special: 'drafts', tab: true },
-      { id: 'releases', view: 'releases', icon: History, labelKey: 'nav.history', testId: 'tab-releases', tab: true },
+      { id: 'publish', view: 'publish', icon: Send, labelKey: 'nav.publish', testId: 'tab-publish', special: 'drafts' },
+      { id: 'releases', view: 'releases', icon: History, labelKey: 'nav.history', testId: 'tab-releases' },
       { id: 'revocations', view: 'revocations', icon: Layers, labelKey: 'nav.revocations', testId: 'tab-revocations' },
     ],
   },
@@ -85,12 +85,26 @@ export function SideNav({
   onSignOut: () => void
 }) {
   const t = useT()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuButton = useRef<HTMLButtonElement>(null)
+
+  function closeMenu() {
+    setMenuOpen(false)
+    menuButton.current?.focus()
+  }
   const labelClass = collapsed ? 'min-w-0 flex-1 truncate text-left lg:hidden' : 'min-w-0 flex-1 truncate text-left'
   const linkClass = `side-link${collapsed ? ' lg:justify-center lg:px-2' : ''}`
 
   return (
-    <aside className="bg-chrome text-white lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col">
-      <div className="flex items-center justify-between gap-3 px-4 py-4">
+    <aside className="bg-chrome text-white lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col"
+      onKeyDown={event => { if (menuOpen && event.key === 'Escape') closeMenu() }}>
+      <a className="sr-only focus:not-sr-only focus:block focus:p-3" href="#workspace-content"
+        onClick={event => {
+          event.preventDefault()
+          setMenuOpen(false)
+          document.getElementById('workspace-content')?.focus()
+        }}>{t('nav.skip')}</a>
+      <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
           <img src="/inferbraid.svg" alt="" width={36} height={36} className="size-9 shrink-0" />
           <div className={`min-w-0 ${collapsed ? 'lg:hidden' : ''}`}>
@@ -98,6 +112,12 @@ export function SideNav({
             <p className="truncate text-xs text-slate-400">{t(demo ? 'nav.demoWorkspace' : 'nav.adminConsole')}</p>
           </div>
         </div>
+        <button ref={menuButton} type="button" className="side-link lg:hidden"
+          aria-label={t(menuOpen ? 'nav.closeMenu' : 'nav.openMenu')}
+          aria-controls="workspace-menu" aria-expanded={menuOpen}
+          onClick={() => setMenuOpen(open => !open)}>
+          {menuOpen ? <X size={20} aria-hidden="true" /> : <Menu size={20} aria-hidden="true" />}
+        </button>
         {onToggleCollapsed ? (
           <button
             type="button"
@@ -112,53 +132,58 @@ export function SideNav({
           </button>
         ) : null}
       </div>
-      <nav className="flex gap-1 overflow-x-auto px-3 pb-3 lg:flex-1 lg:flex-col lg:overflow-y-auto lg:px-3 lg:pb-4" aria-label={t('nav.primary')}>
-        {groups.map((group) => (
-          <div key={group.labelKey} className="contents">
-            <p className={`side-label${collapsed ? ' lg:hidden' : ''}`}>{t(group.labelKey)}</p>
-            {group.labelKey === 'nav.group.operate' && !collapsed ? (
-              <p className="hidden px-3 pt-2 pb-1 text-[11px] font-medium text-slate-400 lg:block">{t('nav.group.releases')}</p>
-            ) : null}
-            {group.items.map((item) => {
-              const active = view === item.view || (item.view === 'plugins' && view === 'plugin')
-              const icon = <item.icon size={16} aria-hidden="true" />
-              const label = t(item.labelKey)
-              const count = item.special === 'callerKeys' ? callerKeyCount
-                : item.special === 'catalog' ? catalogCount
-                  : item.count ? counts?.[item.count] : undefined
-              return (
-                <button
-                  type="button"
-                  key={item.id}
-                  className={`${linkClass}${item.tab ? ' side-tab' : ''}`}
-                  aria-current={active ? 'page' : undefined}
-                  aria-label={label}
-                  title={label}
-                  data-testid={item.testId}
-                  onClick={() => onOpen(item.view)}
-                >
-                  {icon}
-                  <span className={labelClass}>{label}</span>
-                  {item.special === 'callerKeys' && count !== undefined ? (
-                    <span className="rounded-md bg-emerald-400/20 px-1.5 py-0.5 text-xs tabular-nums text-emerald-100" title={String(count)}>{count}</span>
-                  ) : null}
-                  {(item.special === 'catalog' || item.count) && count !== undefined ? (
-                    <span className="rounded-md bg-white/10 px-1.5 py-0.5 text-xs tabular-nums text-slate-300" title={String(count)}>{count}</span>
-                  ) : null}
-                  {item.special === 'drafts' && unpublished ? (
-                    <span className="rounded-md bg-amber-400/20 px-1.5 py-0.5 text-xs text-amber-100">{t('nav.drafts')}</span>
-                  ) : null}
-                </button>
-              )
-            })}
-          </div>
-        ))}
-      </nav>
-      <div className="border-t border-white/10 p-3 stack gap-2">
-        <ThemeAndLocaleBar compact={collapsed} />
-        <button type="button" className={linkClass} aria-label={t('nav.signOut')} title={t('nav.signOut')} onClick={onSignOut}>
-          <LogOut size={15} aria-hidden="true" /> <span className={labelClass}>{t('nav.signOut')}</span>
-        </button>
+      <div id="workspace-menu" className={`${menuOpen ? 'flex' : 'hidden'} min-h-0 flex-1 flex-col lg:flex`}>
+        <nav className="grid min-h-0 grid-cols-2 gap-1 overflow-y-auto px-3 pb-3 lg:flex lg:flex-1 lg:flex-col" aria-label={t('nav.primary')}>
+          {groups.map((group) => (
+            <div key={group.labelKey} className="contents">
+              <p className={`side-label${collapsed ? ' lg:hidden' : ''}`}>{t(group.labelKey)}</p>
+              {group.items.map((item) => {
+                const active = view === item.view || (item.view === 'plugins' && view === 'plugin')
+                const icon = <item.icon size={16} aria-hidden="true" />
+                const label = t(item.labelKey)
+                const count = item.special === 'callerKeys' ? callerKeyCount
+                  : item.special === 'catalog' ? catalogCount
+                    : item.count ? counts?.[item.count] : undefined
+                return (
+                  <button
+                    type="button"
+                    key={item.id}
+                    className={linkClass}
+                    aria-current={active ? 'page' : undefined}
+                    aria-label={label}
+                    title={label}
+                    data-testid={item.testId}
+                    onClick={() => {
+                      onOpen(item.view)
+                      if (menuOpen) {
+                        setMenuOpen(false)
+                        document.getElementById('workspace-content')?.focus()
+                      }
+                    }}
+                  >
+                    {icon}
+                    <span className={labelClass}>{label}</span>
+                    {item.special === 'callerKeys' && count !== undefined ? (
+                      <span className="rounded-md bg-emerald-400/20 px-1.5 py-0.5 text-xs tabular-nums text-emerald-100" title={String(count)}>{count}</span>
+                    ) : null}
+                    {(item.special === 'catalog' || item.count) && count !== undefined ? (
+                      <span className="rounded-md bg-white/10 px-1.5 py-0.5 text-xs tabular-nums text-slate-300" title={String(count)}>{count}</span>
+                    ) : null}
+                    {item.special === 'drafts' && unpublished ? (
+                      <span className="rounded-md bg-amber-400/20 px-1.5 py-0.5 text-xs text-amber-100">{t('nav.drafts')}</span>
+                    ) : null}
+                  </button>
+                )
+              })}
+            </div>
+          ))}
+        </nav>
+        <div className="shrink-0 border-t border-white/10 px-3 py-2">
+          <ThemeAndLocaleBar compact={collapsed} />
+          <button type="button" className={linkClass} aria-label={t('nav.signOut')} title={t('nav.signOut')} onClick={onSignOut}>
+            <LogOut size={15} aria-hidden="true" /> <span className={labelClass}>{t('nav.signOut')}</span>
+          </button>
+        </div>
       </div>
     </aside>
   )
