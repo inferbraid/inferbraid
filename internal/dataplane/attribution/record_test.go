@@ -39,3 +39,19 @@ func TestDisabledAndSaturatedAllocation(t *testing.T) {
 		}
 	}
 }
+
+func TestEngineEvidenceBounds(t *testing.T) {
+	long := strings.Repeat("x", 257)
+	trace := Trace{Buffer: New(8)}
+	invalid := []Record{{FailureKind: long}, {EndpointGeneration: long}, {SignalName: long}, {SignalSource: long}}
+	for _, r := range invalid {
+		trace.Publish(r)
+	}
+	trace.Publish(Record{Phase: "engine_lookup", SignalSource: "vllm.prom.v1", SignalAgeKnown: true})
+	if trace.Buffer.Dropped() != uint64(len(invalid)) || len(trace.Buffer.Records()) != 1 {
+		t.Fatal("unexpected publication count")
+	}
+	if r := <-trace.Buffer.Records(); r.Observed.IsZero() || !r.SignalAgeKnown || r.SignalAgeMillis != 0 {
+		t.Fatal(r)
+	}
+}

@@ -544,6 +544,11 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 				return Decision{}, err
 			}
 			if !apply {
+				reason := "empty"
+				if degraded {
+					reason = "degraded"
+				}
+				in.Trace.Stage(stage, in.Attempt+1, "score_skipped", reason)
 				continue
 			}
 			if err := aggregator.merge(endpointCandidates, result.Scores, stage.ScoreWeight); err != nil {

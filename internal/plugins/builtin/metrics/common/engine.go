@@ -29,11 +29,16 @@ func CollectEngine(ctx context.Context, in plugin.CollectSignalsInput, cfg Colle
 				body, err := ResolveBody(scrape, ep, fetch, cfg.Path)
 				cancel()
 				var out []plugin.Signal
+				replace := source == SourceVLLMProm && ep.Attrs[AttrMetricsURL] != ""
 				if err == nil && (body != nil || ep.Attrs[AttrMetricsURL] != "") {
 					if samples, parseErr := ParsePromText(body); parseErr == nil {
+						replace = true
 						out = BuildMappedSignals(samples, NormalizeOptions{Endpoint: ep, Source: source, SemanticVersion: SemanticLoadV1, SampledAt: now, TTL: ttl, Mappings: cfg.Mappings}, mappings)
-						out = withWithdrawals(out, ep, source, now, mappings)
 					}
+				}
+				// A failed vLLM scrape must not leave a previous queue vote active.
+				if replace {
+					out = withWithdrawals(out, ep, source, now, mappings)
 				}
 				out = append(out, HealthSignals(ep, now, ttl)...)
 				results[index] = append(out, KVSignals(ep, now, ttl)...)
@@ -54,7 +59,10 @@ dispatch:
 		return plugin.SignalBatch{}, err
 	}
 	batch := plugin.SignalBatch{Cursor: next}
-	for _, result := range results {
+	for index, result := range results {
+		if result == nil && source == SourceVLLMProm && page[index].Attrs[AttrMetricsURL] != "" {
+			result = withWithdrawals(nil, page[index], source, now, mappings)
+		}
 		batch.Signals = append(batch.Signals, result...)
 	}
 	return batch, nil

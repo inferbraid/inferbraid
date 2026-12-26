@@ -38,7 +38,7 @@ func TestExternalSignedCatalogMigration(t *testing.T) {
 	image, err := os.ReadFile("/proc/self/exe")
 	check(err)
 	digest := func(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
-	var catalog []map[string]any
+	catalog := make([]map[string]any, 0, 2)
 	approvals := map[string]carrier.Installation{}
 	for _, spec := range []struct {
 		name, impl, category, resource, mount, stage, config string
