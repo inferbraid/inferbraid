@@ -37,3 +37,79 @@ The [example](testdata/production_gate.example.json) is a template, not an SLO.
   model and recovery evidence under `tests/perf/out/` and `tests/upgrade/out/`.
   The PostgreSQL RTO/RPO results apply to the tested withdrawal Store reopen,
   not to database failover, backup restore, or regional recovery.
+
+## Alpha.2 measurement checks
+
+The default mock run is a closed-loop smoke test. Every planned HTTP request
+and carrier iteration must succeed. A completed run alone establishes neither
+an error budget nor a ranking. Linux A/A calibration, paired runs, independent
+anchors and signed thresholds belong to P1.
+
+The paced candidate run assigns each slot to the half-open arrival window
+by its planned offset. The concurrency limit drops individual arrivals as
+failures. Dispatch stops at the window end. Started requests drain with the
+client timeout (currently 15 seconds) measured from planned arrival. A late
+result cannot erase a timeout. The denominator for completed RPS remains the
+arrival window. Any incomplete cohort fails the performance test.
+
+Before checking the cohort, the candidate writes `ARRIVALS.json` beside its
+report, including missed slots. Array order is schedule order. Durations are
+nanoseconds from planned arrival except `PlannedOffset` (from window start).
+`Failed` is the union of failures. `Missed`, `TimedOut`, `ReadError` and
+`Truncated` can overlap. Truncation indicates a stream parser exit without
+a terminal event. A read error after the terminal event still fails.
+No request or response bodies are recorded.
+
+- First byte is the first response body byte. TTFT is the first nonempty
+  SSE content event. A valid stream requires content, a separate `[DONE]`
+  event and clean EOF. JSON requires a complete successful text response
+  (16 MiB limit). JSON has no TTFT or TPOT.
+- Use nearest rank, sorted item `ceil(p*n)`, over successful observations.
+  For two or more content frames, divide last minus first content time by
+  frame count minus one for mean gap. For frame-estimated TPOT divide the
+  same interval by reported completion tokens minus one. Fewer than two
+  frames or tokens makes TPOT inapplicable. Missing usage on multiple frames
+  is pending. Never substitute requested tokens or engine timing.
+- The mixed test process includes clients, mocks and any embedded gateway.
+  Its RSS is the lifetime high-water mark (Darwin bytes, Linux KiB converted
+  to bytes), and CPU is the interval user plus system delta. JSON uses
+  `testProcessLifetimePeakRssMiB` and `testProcessCpuSeconds` in place of
+  the ambiguous old keys. Negative self measurements are unavailable.
+- Set `INFERBRAID_PERF_PIDS` to comma-separated external PIDs. The candidate
+  includes the launched Core PID automatically. `External` contains timestamped
+  RSS bytes and cumulative CPU seconds from Linux procfs or Darwin ps. Only
+  difference counters for the same PID and start marker. Darwin ps is coarse
+  and adds subprocess overhead. Do not attribute a shared process to one stage.
+- Set `INFERBRAID_PERF_CGROUP` to a dedicated Linux cgroup v2 directory for
+  memory.current, memory.peak and cpu.stat usage_usec converted to seconds.
+  The peak includes history since creation or reset. Do not add group and
+  member costs. Null fields and absent series mean unavailable. Zero is data.
+
+### Reproduce the regression checks
+
+From the repository root, with real upstream variables unset, use an isolated
+report directory. The Linux example uses an arm64 Docker host and local Alpine
+image. PID 1 and the container cgroup only exercise collection.
+
+```sh
+d=$(mktemp -d)
+export INFERBRAID_PERF_REPORT_DIR="$d/reports"
+go test -count=1 -v ./tests/perf -run 'TestP0|TestCandidate|TestBaseline'
+make test-perf
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$d/perf" ./tests/perf
+docker run --rm --network none -v "$d/perf:/perf:ro" \
+  -v "$PWD/tests/perf/testdata:/testdata:ro" \
+  -e INFERBRAID_PERF_PIDS=1 -e INFERBRAID_PERF_CGROUP=/sys/fs/cgroup \
+  alpine:latest sh -c '/perf -test.v && grep -m1 -A6 CgroupCurrent /out/PERF_REPORT.json'
+```
+
+At base `53e5371` on Darwin arm64, the partial HTTP body passed, RSS was
+24,830,279,680 bytes for a 24,248,320-byte peak, and P95 of 1 and 2 ns
+was 1 ns. The fixtures now require failure, unscaled Darwin bytes and 2 ns.
+The two-slot cross-window fixture requires one completion and one cut,
+giving 1 completed request/s. A single failure invalidates a smoke run.
+For 200 independent zero-error trials the unadjusted one-sided 95% upper
+bound is `1 - 0.05^(1/200)` (1.4867%), above 0.1%. With ten independent
+reset blocks of twenty it is 25.8866% for zero bad blocks. Twenty failures
+in one such block count as one bad block. Without established independence
+the bound remains pending.
