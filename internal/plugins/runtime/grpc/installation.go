@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -27,7 +29,14 @@ type Installation struct {
 	ApprovedDigest                 string
 	Socket                         string
 	PeerUID                        uint32
-	Configs                        []string
+	Approvals                      []MountApproval
+}
+
+// MountApproval authorizes one exact tuple. Independent lists would allow
+// unintended combinations of namespaces, release groups and configurations.
+type MountApproval struct {
+	capabilities.MountScope
+	ConfigSHA256 string
 }
 
 // ReleaseManifest is signed over the exact bytes returned by json.Marshal.
@@ -71,8 +80,8 @@ func (f *ProtobufFactory) PlanIdentity() string {
 }
 
 // ApprovesConfig checks the deployment allowlist against compiled bytes.
-func (f *ProtobufFactory) ApprovesConfig(config []byte) bool {
-	return f.installation == nil || slices.Contains(f.installation.Configs, sum(config))
+func (f *ProtobufFactory) ApprovesConfig(scope capabilities.MountScope, config []byte) bool {
+	return f.installation == nil || slices.Contains(f.installation.Approvals, MountApproval{MountScope: scope, ConfigSHA256: sum(config)})
 }
 
 // BindInstallation freezes the verified deployment record before registration.
@@ -83,7 +92,7 @@ func (f *ProtobufFactory) BindInstallation(a Installation) error {
 	a.PublicKey = slices.Clone(a.PublicKey)
 	a.Manifest = slices.Clone(a.Manifest)
 	a.Signature = slices.Clone(a.Signature)
-	a.Configs = slices.Clone(a.Configs)
+	a.Approvals = slices.Clone(a.Approvals)
 	f.installation = &a
 	f.endpoint.verify = a.verifyPeer
 	return nil
@@ -110,17 +119,21 @@ func (a Installation) validate(f *ProtobufFactory) error {
 		r.Dependencies == nil || len(r.Dependencies) != 0 || !time.Now().Before(r.SupportedUntil) {
 		return fmt.Errorf("unsupported or mismatched signed plugin release")
 	}
-	if (m.Category == plugin.CategoryObserver || slices.Contains(m.Stages, plugin.StageRequestAdmit)) && len(a.Configs) != 1 {
+	if (m.Category == plugin.CategoryObserver || slices.Contains(m.Stages, plugin.StageRequestAdmit)) && len(a.Approvals) != 1 {
 		return fmt.Errorf("process-wide plugin requires one approved configuration")
 	}
-	for _, digest := range a.Configs {
+	for _, approval := range a.Approvals {
+		if strings.TrimSpace(approval.Resource) == "" || strings.TrimSpace(approval.MountID) == "" || strings.TrimSpace(approval.Namespace) == "" || strings.TrimSpace(approval.ReleaseGroup) == "" || !slices.Contains(m.Stages, approval.Stage) {
+			return fmt.Errorf("plugin approval requires a namespace, release group, resource, mount ID and registered stage")
+		}
+		digest := approval.ConfigSHA256
 		raw, err := hex.DecodeString(digest)
 		if err != nil || len(raw) != sha256.Size || hex.EncodeToString(raw) != digest {
 			return fmt.Errorf("invalid approved configuration digest")
 		}
 	}
 	if a.PeerUID == 0 || a.PeerUID != f.endpoint.ExpectedPeerUID || a.Socket != f.endpoint.Address ||
-		filepath.Clean(a.Socket) != a.Socket || filepath.Base(filepath.Dir(a.Socket)) != m.Key() || len(a.Configs) == 0 {
+		filepath.Clean(a.Socket) != a.Socket || filepath.Base(filepath.Dir(a.Socket)) != m.Key() || len(a.Approvals) == 0 {
 		return fmt.Errorf("installation does not match plugin endpoint or lacks approved configurations")
 	}
 	return nil

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -42,6 +43,7 @@ type BreakerLimits struct {
 
 // MountSpec fixes one plugin instance to one stage.
 type MountSpec struct {
+	Resource         string
 	Namespace        string
 	ID               string
 	PluginKey        string
@@ -64,6 +66,7 @@ type MountSpec struct {
 
 // Plan is the immutable runtime portion of one execution-plan revision.
 type Plan struct {
+	ReleaseGroup     string
 	Revision         string
 	Mounts           []MountSpec
 	HostCapabilities plugin.CapabilitySet
@@ -308,9 +311,9 @@ func (s *Snapshot) prepareMount(ctx context.Context, r *registry.Registry, spec 
 	}
 	var instance plugin.Instance
 	if scoped, ok := factory.(interface {
-		CreateInNamespace(context.Context, []byte, string) (plugin.Instance, error)
+		CreateForMount(context.Context, []byte, capabilities.MountScope) (plugin.Instance, error)
 	}); ok {
-		instance, err = scoped.CreateInNamespace(warmCtx, spec.Config, spec.Namespace)
+		instance, err = scoped.CreateForMount(warmCtx, spec.Config, capabilities.MountScope{Resource: spec.Resource, MountID: spec.ID, Namespace: spec.Namespace, ReleaseGroup: plan.ReleaseGroup, Stage: spec.Stage})
 	} else {
 		instance, err = factory.Create(warmCtx, spec.Config)
 	}

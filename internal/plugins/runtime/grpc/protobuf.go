@@ -63,12 +63,12 @@ func (f *ProtobufFactory) Manifest() plugin.Manifest {
 }
 
 func (f *ProtobufFactory) Create(ctx context.Context, config []byte) (plugin.Instance, error) {
-	return f.CreateInNamespace(ctx, config, "")
+	return f.CreateForMount(ctx, config, capabilities.MountScope{})
 }
 
-// CreateInNamespace binds validation to the compiled stage, independently of
+// CreateForMount binds validation to the compiled stage, independently of
 // plugin-controlled configuration. The metadata is scoped to ValidateConfig.
-func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, namespace string) (plugin.Instance, error) {
+func (f *ProtobufFactory) CreateForMount(ctx context.Context, config []byte, scope capabilities.MountScope) (plugin.Instance, error) {
 	ctx, cancel := context.WithTimeout(ctx, f.limits.DialTimeout)
 	defer cancel()
 	digest := sum(config)
@@ -79,7 +79,7 @@ func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, 
 		if err := protected(f.endpoint.Address, true); err != nil {
 			return nil, err
 		}
-		if !f.ApprovesConfig(config) {
+		if !f.ApprovesConfig(scope, config) {
 			return nil, fmt.Errorf("unapproved plugin configuration")
 		}
 	}
@@ -128,7 +128,7 @@ func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, 
 		}
 	}
 	validationCtx := ctx
-	if namespace != "" {
+	if namespace := scope.Namespace; namespace != "" {
 		validationCtx = metadata.AppendToOutgoingContext(ctx, "inferbraid-mount-namespace", namespace)
 	}
 	result, err := info.ValidateConfig(validationCtx, &pluginv1.ValidateConfigRequest{Config: config})

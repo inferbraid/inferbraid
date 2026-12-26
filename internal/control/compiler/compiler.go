@@ -962,9 +962,10 @@ func (s *compileState) compileMount(
 		if factory, ok := s.registry.Get(mount.Active); ok {
 			if approved, ok := factory.(interface {
 				PlanIdentity() string
-				ApprovesConfig([]byte) bool
+				ApprovesConfig(capabilities.MountScope, []byte) bool
 			}); ok {
-				if !approved.ApprovesConfig(config) {
+				scope := capabilities.MountScope{Resource: where.scope, MountID: where.mountID, Namespace: where.namespace, ReleaseGroup: s.plan.ReleaseGroup, Stage: where.stage}
+				if !approved.ApprovesConfig(scope, config) {
 					s.addIssue(IssueInvalidDeclaration, where.resource, where.field+".config", "plugin configuration is not approved")
 					return planv1.Stage{}, false
 				}

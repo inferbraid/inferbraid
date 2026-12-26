@@ -14,6 +14,6 @@ run_suite() {
         -v "$out/suite:/suite:ro" --entrypoint /suite "$PLUGIN_TEST_IMAGE" \
         -test.timeout=90s -test.v -test.run "$2"
 }
-run_suite ./internal/plugins/runtime/grpc '^Test(SignedInstallation|DeploymentApproval|ProtobufCallBound)$'
+run_suite ./internal/plugins/runtime/grpc '^Test(PinnedChannelSurvivesIdle|SignedInstallation|DeploymentApproval|ProtobufCallBound)$'
 run_suite ./tests/integration '^TestSplitExternal'
 run_suite ./tests/e2e/full '^Test(External|RestrictedSelect)'

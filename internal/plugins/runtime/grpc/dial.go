@@ -13,7 +13,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-func dial(ctx context.Context, endpoint Endpoint, tlsCfg TLSConfig, limits Limits) (*grpc.ClientConn, PeerIdentity, error) {
+func dial(ctx context.Context, endpoint Endpoint, tlsCfg TLSConfig, limits Limits, defaults ...grpc.DialOption) (*grpc.ClientConn, PeerIdentity, error) {
 	if endpoint.VersionID == "" {
 		return nil, PeerIdentity{}, fmt.Errorf("grpccarrier: endpoint versionId is required")
 	}
@@ -33,6 +33,7 @@ func dial(ctx context.Context, endpoint Endpoint, tlsCfg TLSConfig, limits Limit
 		grpc.WithAuthority(endpoint.VersionID),
 	}
 
+	opts = append(defaults, opts...)
 	switch endpoint.Transport {
 	case TransportUDS, "unix":
 		endpoint.Transport = TransportUDS
@@ -40,6 +41,11 @@ func dial(ctx context.Context, endpoint Endpoint, tlsCfg TLSConfig, limits Limit
 		var peer PeerIdentity
 		var peerReady bool
 		var connected atomic.Bool
+		// Idle teardown would strand an otherwise healthy single-use transport.
+		// Real disconnects still require a new, fully verified Prepare.
+		if endpoint.singleUse {
+			opts = append(opts, grpc.WithIdleTimeout(0))
+		}
 		opts = append(opts,
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
 			grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {

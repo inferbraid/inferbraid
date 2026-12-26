@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc"
 
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	carrier "github.com/inferbraid/inferbraid/internal/plugins/runtime/grpc"
 )
 
@@ -98,7 +99,7 @@ func TestSplitExternalSignedRevocation(t *testing.T) {
 	release := carrier.ReleaseManifest{Publisher: "example", Platform: "linux/" + runtime.GOARCH, Name: scorerName, Version: scorerVersion, ImplementationID: scorerImplementation, Category: "l2", Stages: []string{"Score"}, Contract: "inferbraid.plugin.v1", SchemaSHA256: digest(nil), ArtifactSHA256: digest(binary), Dependencies: []string{}, SupportedUntil: time.Now().Add(time.Hour)}
 	raw, err := json.Marshal(release)
 	check(err)
-	proof, err := json.Marshal(map[string]carrier.Installation{id: {Publisher: release.Publisher, PublicKey: pub, Signature: ed25519.Sign(key, raw), ApprovedDigest: digest(raw), Manifest: raw, Socket: socket, PeerUID: uid, Configs: []string{digest(nil)}}})
+	proof, err := json.Marshal(map[string]carrier.Installation{id: {Publisher: release.Publisher, PublicKey: pub, Signature: ed25519.Sign(key, raw), ApprovedDigest: digest(raw), Manifest: raw, Socket: socket, PeerUID: uid, Approvals: []carrier.MountApproval{{MountScope: capabilities.MountScope{Resource: "pool/pool-a", MountID: "pool-a-score", Namespace: "default", ReleaseGroup: integrationGroup, Stage: "Score"}, ConfigSHA256: digest(nil)}}}})
 	check(err)
 	catalog := fmt.Sprintf(`[{"name":%q,"version":%q,"implementationId":%q,"category":"l2","stages":["Score"],"socket":%q,"peerUid":%d}]`, scorerName, scorerVersion, scorerImplementation, socket, uid)
 	runSplitRevocation(t, writeFixture(t, root, "catalog", []byte(catalog)), writeFixture(t, root, "proof", proof), func() int {

@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	host "github.com/inferbraid/inferbraid/internal/plugins/runtime"
 	carrier "github.com/inferbraid/inferbraid/internal/plugins/runtime/grpc"
@@ -178,7 +179,10 @@ func TestSignedInstallation(t *testing.T) {
 	release := carrier.ReleaseManifest{Publisher: "example", Platform: "linux/" + runtime.GOARCH, Name: m.Name, Version: m.Version, ImplementationID: m.ImplementationID, Category: string(m.Category), Stages: m.Stages, Contract: m.ContractVersion, SchemaSHA256: sum(nil), ArtifactSHA256: sum(binary), Dependencies: []string{}, SupportedUntil: time.Now().Add(time.Hour)}
 	raw, err := json.Marshal(release)
 	check(err)
-	a := carrier.Installation{Publisher: "example", PublicKey: pub, Manifest: raw, Signature: ed25519.Sign(key, raw), ApprovedDigest: sum(raw), Socket: socket, PeerUID: uid, Configs: []string{sum([]byte("1")), sum([]byte("2"))}}
+	scope := capabilities.MountScope{Resource: "pool/demo", MountID: "1", Namespace: "authorized", ReleaseGroup: "local", Stage: plugin.StagePick}
+	secondScope := scope
+	secondScope.MountID = "2"
+	a := carrier.Installation{Publisher: "example", PublicKey: pub, Manifest: raw, Signature: ed25519.Sign(key, raw), ApprovedDigest: sum(raw), Socket: socket, PeerUID: uid, Approvals: []carrier.MountApproval{{MountScope: scope, ConfigSHA256: sum([]byte("1"))}, {MountScope: secondScope, ConfigSHA256: sum([]byte("2"))}}}
 	records, err := json.Marshal(map[string]carrier.Installation{m.Key(): a})
 	check(err)
 	proof := filepath.Join(root, "proof")
@@ -191,12 +195,12 @@ func TestSignedInstallation(t *testing.T) {
 	reg.MustRegister(f)
 	h := host.NewHost(reg)
 	defer h.Close(context.Background())
-	mount := host.MountSpec{ID: "1", PluginKey: m.Key(), Carrier: m.Runtime, Category: m.Category, Stage: plugin.StagePick, ImplementationID: f.PlanIdentity(), Config: []byte("1"), Required: true}
+	mount := host.MountSpec{Resource: scope.Resource, Namespace: "authorized", ID: "1", PluginKey: m.Key(), Carrier: m.Runtime, Category: m.Category, Stage: plugin.StagePick, ImplementationID: f.PlanIdentity(), Config: []byte("1"), Required: true}
 	second := mount
 	second.ID = "2"
 	second.Config = []byte("2")
 	prepare := func(specs ...host.MountSpec) error {
-		s, err := h.Prepare(ctx, host.Plan{Revision: "r", Mounts: specs})
+		s, err := h.Prepare(ctx, host.Plan{ReleaseGroup: scope.ReleaseGroup, Revision: "r", Mounts: specs})
 		if err != nil {
 			return err
 		}
@@ -209,7 +213,19 @@ func TestSignedInstallation(t *testing.T) {
 		}
 	}
 	start("good")
+	if _, err := h.Prepare(ctx, host.Plan{ReleaseGroup: "other", Revision: "r", Mounts: []host.MountSpec{mount}}); err == nil {
+		t.Fatal("cross-group approval")
+	}
 	drift := mount
+	drift.ID = "2"
+	reject(drift)
+	drift = mount
+	drift.Resource = "pool/other"
+	reject(drift)
+	drift = mount
+	drift.Namespace = "other"
+	reject(drift)
+	drift = mount
 	drift.Config = []byte("3")
 	reject(drift)
 	drift = mount

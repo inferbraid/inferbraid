@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
@@ -174,5 +175,41 @@ func TestProtobufL2PickRejectsInvalidOutputs(t *testing.T) {
 				t.Fatalf("%s: expected Pick error", tc.name)
 			}
 		})
+	}
+}
+
+func TestPinnedChannelSurvivesIdle(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux peer credentials required")
+	}
+	socket := filepath.Join(t.TempDir(), "idle.sock")
+	var lc net.ListenConfig
+	lis, err := lc.Listen(t.Context(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	pluginv1.RegisterL2Server(srv, fakeProtoPickerServer{onPick: func(*pluginv1.L2DecisionRequest) (*pluginv1.PickResponse, error) {
+		return &pluginv1.PickResponse{CandidateId: "verified"}, nil
+	}})
+	go func() { _ = srv.Serve(lis) }()
+	defer srv.Stop()
+	// Compress the gRPC default idle period to avoid a 30-minute test.
+	conn, _, err := dial(t.Context(), Endpoint{Transport: TransportUDS, Address: socket, VersionID: "demo@1", singleUse: true}, TLSConfig{}, Limits{}, grpc.WithIdleTimeout(200*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	picker := pluginv1.NewL2Client(conn)
+	for attempt := range 3 {
+		if attempt == 1 {
+			time.Sleep(time.Second)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		out, err := picker.Pick(ctx, &pluginv1.L2DecisionRequest{})
+		cancel()
+		if err != nil || out.GetCandidateId() != "verified" {
+			t.Fatalf("pick %d: %v, %v", attempt, out, err)
+		}
 	}
 }

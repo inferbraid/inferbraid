@@ -738,10 +738,17 @@ func (fakeExternalPickFactory) Create(context.Context, []byte) (plugin.Instance,
 	return nil, nil
 }
 
+type scopedPickFactory struct{ fakeExternalPickFactory }
+
+func (f scopedPickFactory) PlanIdentity() string { return "approved-pick" }
+func (f scopedPickFactory) ApprovesConfig(scope capabilities.MountScope, _ []byte) bool {
+	return scope == (capabilities.MountScope{Resource: "pool/pool-a", MountID: "pool-a-pick", Namespace: "default", ReleaseGroup: "local", Stage: plugin.StagePick})
+}
+
 func TestCompileExternalGRPCL2Pick(t *testing.T) {
 	t.Parallel()
 	reg := registry.New()
-	if err := reg.Register(fakeExternalPickFactory{manifest: plugin.Manifest{
+	if err := reg.Register(scopedPickFactory{fakeExternalPickFactory{manifest: plugin.Manifest{
 		Name:             "pd-router",
 		Version:          "v1",
 		ImplementationID: "example/pd-router/1",
@@ -750,7 +757,7 @@ func TestCompileExternalGRPCL2Pick(t *testing.T) {
 		Stages:           []string{plugin.StagePick},
 		ContractVersion:  "inferbraid.plugin.v1",
 		CarrierVersion:   "inferbraid.plugin.v1",
-	}}); err != nil {
+	}}}); err != nil {
 		t.Fatal(err)
 	}
 	in := staticChatInput()
@@ -780,6 +787,32 @@ func TestCompileExternalGRPCL2Pick(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("compiled plan missing external L2.Pick stage: %#v", plan.Stages)
+	}
+
+	// The exact same config in another release group needs its own grant.
+	in.ReleaseGroup = "other"
+	in.Entries[0].Spec.ReleaseGroup = "other"
+	_, issues = compiler.NewWithRegistry(reg).Compile(t.Context(), in)
+	assertIssueAt(t, issues, compiler.IssueInvalidDeclaration, "spec.l2Pipeline.pick[0].config")
+	in.ReleaseGroup = "local"
+	in.Entries[0].Spec.ReleaseGroup = "local"
+
+	// A second namespace cannot reuse the same declaration and mount ID.
+	in.Pools[0].Spec.L2Pipeline.Pick[0].MountID = "pool-a-pick"
+	for _, ns := range []string{"other", "default"} {
+		in.Entries[0].Meta.Namespace = ns
+		in.Routes[0].Meta.Namespace = ns
+		in.Plugins[0].Meta.Namespace = ns
+		in.Credentials[0].Meta.Namespace = ns
+		for i := range in.Pools {
+			in.Pools[i].Meta.Namespace = ns
+		}
+		_, issues = compiler.NewWithRegistry(reg).Compile(t.Context(), in)
+		if ns == "other" {
+			assertIssueAt(t, issues, compiler.IssueInvalidDeclaration, "spec.l2Pipeline.pick[0].config")
+		} else if len(issues) > 0 {
+			t.Fatal(issues)
+		}
 	}
 
 	// Pick is fail-closed and cannot declare failurePolicy=skip.

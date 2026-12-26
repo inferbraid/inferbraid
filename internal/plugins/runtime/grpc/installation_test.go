@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -25,18 +26,36 @@ func TestDeploymentApproval(t *testing.T) {
 	}
 	m := f.Manifest()
 	r := ReleaseManifest{Publisher: "example", Platform: "linux/" + runtime.GOARCH, Name: m.Name, Version: m.Version, ImplementationID: m.ImplementationID, Category: string(m.Category), Stages: m.Stages, Contract: m.ContractVersion, SchemaSHA256: sum(nil), ArtifactSHA256: sum([]byte("fixture")), Dependencies: []string{}, SupportedUntil: time.Now().Add(time.Hour)}
+	scope := capabilities.MountScope{Resource: "pool/demo", MountID: "score", Namespace: "red", ReleaseGroup: "east", Stage: plugin.StageScore}
 	sign := func(r ReleaseManifest) Installation {
 		b, err := json.Marshal(r)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Installation{Publisher: r.Publisher, PublicKey: pub, Signature: ed25519.Sign(key, b), Manifest: b, ApprovedDigest: sum(b), PeerUID: 1234, Socket: f.endpoint.Address, Configs: []string{sum(nil)}}
+		return Installation{Publisher: r.Publisher, PublicKey: pub, Signature: ed25519.Sign(key, b), Manifest: b, ApprovedDigest: sum(b), PeerUID: 1234, Socket: f.endpoint.Address, Approvals: []MountApproval{{MountScope: scope, ConfigSHA256: sum(nil)}}}
 	}
 	good := sign(r)
 	if err := f.BindInstallation(good); err != nil {
 		t.Fatal(err)
 	}
+	if !f.ApprovesConfig(scope, nil) {
+		t.Fatal("approved mount rejected")
+	}
+	for _, change := range []func(*capabilities.MountScope){
+		func(s *capabilities.MountScope) { s.Namespace = "blue" },
+		func(s *capabilities.MountScope) { s.ReleaseGroup = "west" },
+		func(s *capabilities.MountScope) { s.Stage = plugin.StagePick },
+		func(s *capabilities.MountScope) { s.MountID = "other" },
+		func(s *capabilities.MountScope) { s.Resource = "pool/other" },
+	} {
+		bad := scope
+		change(&bad)
+		if f.ApprovesConfig(bad, nil) {
+			t.Fatalf("scope escaped: %+v", bad)
+		}
+	}
 	for name, mutate := range map[string]func(*Installation){
+		"unscoped":  func(a *Installation) { a.Approvals = []MountApproval{{ConfigSHA256: sum(nil)}} },
 		"missing":   func(a *Installation) { *a = Installation{} },
 		"root":      func(a *Installation) { a.PublicKey = make([]byte, 32) },
 		"signature": func(a *Installation) { a.Signature = nil },
