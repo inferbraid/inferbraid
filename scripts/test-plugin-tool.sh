@@ -25,6 +25,20 @@ reject "$tool" init demo-score 'empty dir'
 "$tool" validate 'empty dir'
 "$tool" test 'empty dir'
 cd 'empty dir'
+cp api.sha256 ../pins
+head -n 1 ../pins > api.sha256
+reject "$tool" validate .
+cat ../pins ../pins > api.sha256
+reject "$tool" validate .
+mv api.sha256 ../invalid-pins
+reject "$tool" test .
+mv ../pins api.sha256
+for binding in api/plugin/v1/plugin{,_grpc}.pb.go; do
+  cp "$binding" ../original
+  echo '// checksum drift' >> "$binding"
+  reject "$tool" validate .
+  mv ../original "$binding"
+done
 reject grep 'replace' go.mod
 go list -mod=readonly -deps -test ./... > ../deps
 reject grep -E '^github.com/inferbraid/inferbraid/(internal|api)/' ../deps

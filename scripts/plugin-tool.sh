@@ -6,10 +6,21 @@ set -euo pipefail
 export GOWORK=off
 
 verify_api() {
-  if command -v sha256sum >/dev/null; then
-    sha256sum -c api.sha256
-  else
-    shasum -a 256 -c api.sha256
+  local files=(api/plugin/v1/plugin.pb.go api/plugin/v1/plugin_grpc.pb.go)
+  local hash=(sha256sum)
+  if ! command -v sha256sum >/dev/null; then hash=(shasum -a 256); fi
+  # Check the exact file set as well as both hashes. Never take paths from
+  # the manifest or accept a truncated list with just one valid entry.
+  local file
+  for file in api.sha256 "${files[@]}"; do
+    if [[ ! -f "$file" || -L "$file" ]]; then
+      echo "Expected a regular file: $file" >&2
+      return 1
+    fi
+  done
+  if ! "${hash[@]}" "${files[@]}" | cmp -s - api.sha256; then
+    echo "Public plugin bindings do not match api.sha256" >&2
+    return 1
   fi
 }
 
@@ -75,7 +86,7 @@ case "${CMD}" in
     (
       cd -- "${DIR}"
       echo "== build =="
-      if [[ -f api.sha256 ]]; then
+      if [[ -e api.sha256 || -L api.sha256 || -f api/plugin/v1/LICENSE ]]; then
         verify_api
       fi
       go build -mod=readonly ./...
