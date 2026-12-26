@@ -105,6 +105,7 @@ describe('Overview telemetry dashboard', () => {
     const urls: string[] = []
     renderOverview(state, urls)
     expect(await screen.findByTestId('telemetry-disabled')).toHaveTextContent(/Request volume is unknown/i)
+    expect(screen.getByTestId('lifecycle-strip')).toHaveTextContent('The total includes published resources.')
     expect(screen.getByTestId('overview-convergence')).toHaveTextContent(/Gateway Convergence/i)
     expect(screen.getByTestId('policy-guide')).toBeInTheDocument()
     expect(screen.queryByTestId('telemetry-kpis')).not.toBeInTheDocument()

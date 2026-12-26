@@ -208,7 +208,7 @@ export function OverviewPage({
         <h2>{copy.whatSavedAndLiveMean}</h2>
         <ol className="mt-3 grid gap-3 md:grid-cols-3">
           <li className="rounded-lg border border-slate-200 p-3">
-            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.drafts}</p>
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">{copy.savedConfiguration}</p>
             <p className="mt-1 font-medium">{inventoryKnown ? resources.length : '—'} {copy.declaration}{locale === 'zh-CN' || resources.length === 1 ? '' : 's'}</p>
             <p className="muted mt-1 text-xs">{copy.storedByAdminCallersStillHit}</p>
           </li>
