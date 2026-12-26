@@ -1,24 +1,19 @@
 import { useFormCopy } from '../formCopy'
 import { useState, type FormEvent } from 'react'
-import type { AdminClient } from '../../api/client'
-import { AdminAPIError } from '../../api/client'
-import type { ListedResource, ModelRouteSpec } from '../../api/types'
+import { AdminAPIError, type AdminClient } from '../../api/client'
+import type { ListedResource } from '../../api/types'
+import { isSegment } from '../../lib/createResource'
 import type { WorkspaceView } from '../SideNav'
 import { EditorDialog } from '../EditorDialog'
+import { useRouteReview, type ModelSyncDraft } from './RouteReview'
 
-/** One PUT /admin/v1/namespaces/{ns}/entries/{id}/routes/{key} draft write. */
-export interface ModelSyncDraft {
-  namespace: string
-  entryId: string
-  routeKey: string
-  spec: ModelRouteSpec
-  /** Set for updates so Admin can enforce If-Match / Revision. */
-  ifMatch?: string
-}
+export type { ModelSyncDraft } from './RouteReview'
 
 export interface ModelSyncDialogProps {
   namespace: string
   poolName: string
+  poolRevision?: string
+  upstreamModel?: string
   models: string[]
   /** Entry names in the same namespace. */
   entries: string[]
@@ -33,13 +28,16 @@ export interface ModelSyncDialogProps {
 
 /** Multi-select mapping from control-plane /v1/models to public model names. */
 export function ModelSyncDialog({
-  namespace, poolName, models, entries, routes = [], client, onSyncModels, onOpenView, onClose,
+  namespace, poolName, poolRevision, upstreamModel, models: probeModels, entries, routes = [],
+  client, onSyncModels, onOpenView, onClose,
 }: ModelSyncDialogProps) {
   const { copy } = useFormCopy()
+  const review = useRouteReview(client, routes)
+  const models = [...new Set(probeModels)]
   const [entryId, setEntryId] = useState(entries[0] ?? '')
   const [weight, setWeight] = useState(100)
   const [selected, setSelected] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(models.map((model) => [model, true])),
+    Object.fromEntries(models.map((model) => [model, !upstreamModel || model === upstreamModel])),
   )
   const [mapping, setMapping] = useState<Record<string, string>>(() =>
     Object.fromEntries(models.map((model) => [model, model])),
@@ -55,7 +53,7 @@ export function ModelSyncDialog({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy) return
+    if (busy || done) return
     setError(null)
     if (!entryId) {
       setError(copy('Select a target entry.'))
@@ -66,7 +64,7 @@ export function ModelSyncDialog({
       return
     }
     const drafts: ModelSyncDraft[] = chosen.map((model) => {
-      const key = (mapping[model] ?? model).trim() || model
+      const key = (mapping[model] ?? model).trim()
       return {
         namespace,
         entryId,
@@ -84,12 +82,33 @@ export function ModelSyncDialog({
       setError(copy('Public model names must be unique in one batch.'))
       return
     }
+    if (drafts.some((draft) => !isSegment(draft.routeKey))) {
+      setError(copy('Use public names without spaces or slashes.'))
+      return
+    }
     setBusy(true)
     try {
-      await writeDrafts(drafts)
+      const pool = await client?.getPool(namespace, poolName)
+      if (pool && (pool.meta.namespace !== namespace || pool.meta.name !== poolName ||
+          pool.spec.kind !== 'external' || (poolRevision && pool.meta.revision !== poolRevision))) {
+        throw new Error(copy('The pool changed. Refresh and probe again.'))
+      }
+      const fixed = pool ? pool.spec.upstreamModel : upstreamModel
+      if (fixed && chosen.some(model => model !== fixed)) {
+        throw new Error(copy('This pool forwards all requests to {0}. Only that model can be synced.', fixed))
+      }
+      if (!fixed && chosen.some((model, index) => model !== drafts[index].routeKey)) {
+        throw new Error(copy('Aliases require a pool already bound to that upstream model. Sync never changes the pool.'))
+      }
+      const writes = await review.prepare(drafts)
+      if (!writes) return
+      await writeDrafts(writes)
       setDone(true)
     } catch (err) {
-      setError(err instanceof Error ? err.message : copy('Route draft write failed.'))
+      review.reset()
+      setError(err instanceof AdminAPIError && err.status === 412
+        ? copy('The route changed. Review it again before writing.')
+        : err instanceof Error ? err.message : copy('Route draft write failed.'))
     } finally {
       setBusy(false)
     }
@@ -102,17 +121,7 @@ export function ModelSyncDialog({
     }
     if (!client) throw new Error(copy('Admin client is not available for model sync.'))
     for (const draft of drafts) {
-      let spec = draft.spec
-      let ifMatch: string | undefined
-      try {
-        const existing = await client.getRoute(draft.namespace, draft.entryId, draft.routeKey)
-        ifMatch = existing.meta.revision
-        spec = { ...existing.spec, model: draft.spec.model, targets: draft.spec.targets }
-      } catch (err) {
-        // A missing route is a create (PUT without If-Match); other errors must surface.
-        if (!(err instanceof AdminAPIError) || err.status !== 404 || existingListedRoute(routes, draft)) throw err
-      }
-      await client.putRoute(draft.namespace, draft.entryId, draft.routeKey, spec, ifMatch)
+      await client.putRoute(draft.namespace, draft.entryId, draft.routeKey, draft.spec, draft.ifMatch)
     }
   }
 
@@ -121,19 +130,21 @@ export function ModelSyncDialog({
       open
       wide
       busy={busy}
+      danger={Boolean(review.notice)}
       title={copy('Sync models → route drafts')}
       subtitle={copy('{0} · {1} · {2} model(s) returned by the control-plane probe.', poolName, namespace, models.length)}
       step={copy('Step 2 of 2 · map upstream models to public model names')}
       titleId="model-sync-title"
       testId="model-sync-dialog"
       onSubmit={submit}
-      primaryLabel={copy('Write route drafts')}
-      primaryDisabled={!chosen.length || !entries.length}
+      primaryLabel={review.confirmLabel ?? copy('Write route drafts')}
+      primaryDisabled={done || !chosen.length || !entries.length}
       secondaryLabel={copy('Cancel')}
       footerNote={copy('Writes use PUT /entries/{id}/routes/{key} with If-Match on existing revisions. Drafts are not live until published.')}
       onClose={onClose}
     >
-      <fieldset className="stack gap-4" disabled={busy} data-testid="model-sync-form">
+      <fieldset className="stack gap-4" disabled={busy || done} data-testid="model-sync-form" onChange={() => { review.reset(); setError(null) }}>
+        {review.notice}
         <div className="grid-2">
           <label>
             {copy('Target entry')}
@@ -148,6 +159,9 @@ export function ModelSyncDialog({
           </label>
         </div>
         <p className="hint">{copy('Upstream model → public model name. The pool is fixed to')} <code>{poolName}</code>{copy('; weight 0 is failover-only.')}</p>
+        <p className="hint">{upstreamModel
+          ? copy('This pool forwards all requests to {0}. Only that model can be synced.', upstreamModel)
+          : copy('Aliases require a pool already bound to that upstream model. Sync never changes the pool.')}</p>
         {models.length ? (
           <div className="overflow-x-auto rounded-lg border border-slate-200">
             <table className="data-table" data-testid="model-sync-mapping">
@@ -164,6 +178,7 @@ export function ModelSyncDialog({
                     <td>
                       <input
                         type="checkbox"
+                        disabled={Boolean(upstreamModel && upstreamModel !== model)}
                         checked={Boolean(selected[model])}
                         aria-label={copy('Select {0}', model)}
                         data-testid={`sync-model-${index}`}
@@ -173,6 +188,7 @@ export function ModelSyncDialog({
                     <td><code className="wrap-anywhere">{model}</code></td>
                     <td>
                       <input
+                        disabled={!selected[model]}
                         value={mapping[model] ?? model}
                         aria-label={copy('Public name for {0}', model)}
                         data-testid={`sync-model-name-${index}`}
@@ -188,24 +204,17 @@ export function ModelSyncDialog({
           <p className="warn" role="status">{copy('The probe returned no model IDs. Save the pool and try the probe again.')}</p>
         )}
         {error ? <p className="error" role="alert">{error}</p> : null}
-        {done ? (
-          <div className="ok stack gap-2" role="status" data-testid="model-sync-done">
-            <p>{copy('Drafts written. Go to Releases to preview and publish; nothing is live yet.')}</p>
-            {onOpenView ? (
-              <button type="button" className="btn" data-testid="model-sync-go-releases" onClick={() => { onClose(); onOpenView('publish') }}>
-                {copy('Go to Releases')}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
       </fieldset>
+      {done ? (
+        <div className="ok stack gap-2" role="status" data-testid="model-sync-done">
+          <p>{copy('Drafts written. Go to Releases to preview and publish; nothing is live yet.')}</p>
+          {onOpenView ? (
+            <button type="button" className="btn" data-testid="model-sync-go-releases" onClick={() => { onClose(); onOpenView('publish') }}>
+              {copy('Go to Releases')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </EditorDialog>
   )
-}
-
-function existingListedRoute(routes: ListedResource[], draft: ModelSyncDraft): ListedResource | undefined {
-  return routes.find((route) => route.kind === 'route' &&
-    route.meta.namespace === draft.namespace &&
-    route.meta.name === draft.routeKey &&
-    route.summary.includes(`entry=${draft.entryId}`))
 }
