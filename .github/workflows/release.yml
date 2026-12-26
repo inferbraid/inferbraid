@@ -10,6 +10,9 @@ permissions:
 
 jobs:
   pre-publish:
+    if: github.event.deleted == false
+    outputs:
+      publish: ${{ steps.channel.outputs.publish }}
     name: Verify the public release candidate
     runs-on: ubuntu-latest
     services:
@@ -32,6 +35,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - id: channel
+        env:
+          TAG_CREATED: ${{ github.event.created }}
+          TAG_DELETED: ${{ github.event.deleted }}
+          TAG_FORCED: ${{ github.event.forced }}
+        run: ./scripts/release-channel.sh >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-go@v5
         with:
@@ -96,6 +106,8 @@ jobs:
 
   publish:
     needs: pre-publish
+    if: needs.pre-publish.outputs.publish == 'true' && !contains(github.ref_name, '-')
+    concurrency: release-${{ github.ref }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -173,7 +185,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$VERSION" \
+          gh release create "$VERSION" --verify-tag \
             --title "InferBraid Core $VERSION" \
             --notes-file dist/RELEASE_NOTES.md \
             dist/inferbraid-"${VERSION}"-linux-amd64 \
