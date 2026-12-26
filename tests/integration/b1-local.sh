@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 case "${1:-all}" in
+  r3) pattern='r3-expired|r3-lost|r3-revoke|r3-half' ;;
+  r3-expired|r3-lost|r3-revoke|r3-half) pattern="$1" ;;
   all) pattern='continuous|forced|online|history|history-delete' ;;
   continuous|forced|online|history|history-delete) pattern="$1" ;;
   *) echo "Unknown scenario" >&2; exit 2 ;;

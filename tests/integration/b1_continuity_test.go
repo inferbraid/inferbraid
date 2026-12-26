@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -181,6 +182,7 @@ func (l *b1Log) backend(t *testing.T, name string, barrier *mockopenai.Barrier) 
 func (l *b1Log) count() int { l.Lock(); defer l.Unlock(); return len(l.calls) }
 
 type b1Flow struct {
+	tcp  *net.TCPConn
 	scan *bufio.Scanner
 	call *b1Call
 }
@@ -203,7 +205,8 @@ func (l *b1Log) request(t *testing.T, d *b1DP, path, key, token, backend string,
 		req.ContentLength = int64(len(payload))
 	}
 	var conn string
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { conn = i.Conn.LocalAddr().String() }}))
+	var tcp *net.TCPConn
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { conn = i.Conn.LocalAddr().String(); tcp, _ = i.Conn.(*net.TCPConn) }}))
 	n := l.count()
 	res, err := client.Do(req)
 	if err != nil {
@@ -225,7 +228,7 @@ func (l *b1Log) request(t *testing.T, d *b1DP, path, key, token, backend string,
 	if path == "old" && res.ProtoMajor != 2 {
 		t.Fatal("expected HTTP/2")
 	}
-	f := &b1Flow{scan: bufio.NewScanner(res.Body)}
+	f := &b1Flow{tcp: tcp, scan: bufio.NewScanner(res.Body)}
 	if stream && res.StatusCode == 200 {
 		t.Cleanup(func() { _ = res.Body.Close() })
 		for {
@@ -264,7 +267,7 @@ func TestB1Local(t *testing.T) {
 	if exe, err := os.Executable(); err != nil || exe != "/fixture/b1" {
 		t.Fatal("use the isolated B1 runner")
 	}
-	for _, name := range []string{"continuous", "forced", "online", "history", "history-delete"} {
+	for _, name := range []string{"continuous", "forced", "online", "history", "history-delete", "r3-expired", "r3-lost", "r3-revoke", "r3-half"} {
 		t.Run(name, func(t *testing.T) { b1Scenario(t, name) })
 	}
 }
@@ -290,11 +293,18 @@ func b1Scenario(t *testing.T, scenario string) {
 	data := &http.Client{Timeout: 3 * time.Second}
 	var recoverSocket func()
 	ds := []*b1DP{{id: "dp-1"}, {id: "dp-2"}}
+	var fault *r3Fault
 	for i, d := range ds {
+		pluginAddr := redisAddr
+		if i == 0 && strings.HasPrefix(scenario, "r3-") {
+			t.Setenv("IB_R3_EXPIRY", "1")
+			fault = r3Proxy(t, redisAddr, scenario)
+			pluginAddr = fault.addr
+		}
 		d.opt = dataPlaneOptions(t, d.id, integrationGroup, b1Relay(t, d, cert, control), cert)
 		d.opt.Production = false
 		d.opt.DevelopmentPlugins = true
-		d.opt.PluginCatalogFile, recoverSocket = b1Plugins(t, redisAddr, i == 1)
+		d.opt.PluginCatalogFile, recoverSocket = b1Plugins(t, pluginAddr, i == 1)
 		d.opt.WriteTimeout = 35 * time.Second
 		d.opt.RequestTimeout = 35 * time.Second
 		d.launch(t)
@@ -444,6 +454,10 @@ func b1Scenario(t *testing.T, scenario string) {
 				l.request(t, d, "old", "K1", k1.Secret, "", 401, false)
 			}
 		}
+		return
+	}
+	if fault != nil {
+		fault.exercise(t, redis, l, ds, k1.Secret, final, func() time.Time { revoke(); return deleteStart })
 		return
 	}
 	flow := l.request(t, ds[0], "old", "K1", k1.Secret, "A", 200, true)
