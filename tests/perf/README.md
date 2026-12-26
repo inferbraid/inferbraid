@@ -114,6 +114,11 @@ reset blocks of twenty it is 25.8866% for zero bad blocks. Twenty failures
 in one such block count as one bad block. Without established independence
 the bound remains pending.
 
+## Paired measurement
+
+See [P1 v1](p1/README.md) for the external replay driver, offline verdict,
+Linux smoke run and dedicated measurement requirements.
+
 ## Static gateway smoke
 
 Run these from the repository root with Go 1.26.0, Bash, OpenSSL and local Linux
