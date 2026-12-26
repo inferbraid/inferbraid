@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -35,15 +37,33 @@ func (plugin) Describe(context.Context, *pluginv1.DescribeRequest) (*pluginv1.De
 	}, nil
 }
 
-// This scorer has no options. Accept exactly one empty JSON object.
-func valid(raw []byte) bool {
-	var obj map[string]json.RawMessage
-	return json.Unmarshal(raw, &obj) == nil && obj != nil && len(obj) == 0
+// The host removes weight and optional before validation and scoring.
+// Read exactly one case-sensitive field. Reject duplicate keys and trailing JSON.
+func preferredID(raw []byte) (string, bool) {
+	if !json.Valid(raw) {
+		return "", false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	opening, err := dec.Token()
+	if err != nil || opening != json.Delim('{') {
+		return "", false
+	}
+	key, err := dec.Token()
+	if err != nil || key != "preferredId" {
+		return "", false
+	}
+	var id string
+	if dec.Decode(&id) != nil || dec.More() || strings.TrimSpace(id) == "" {
+		return "", false
+	}
+	return id, true
 }
 
+const configError = `expected {"preferredId":"endpoint-id"} with a non-blank ID and no other fields`
+
 func (plugin) ValidateConfig(_ context.Context, req *pluginv1.ValidateConfigRequest) (*pluginv1.ValidateConfigResponse, error) {
-	if !valid(req.GetConfig()) {
-		return &pluginv1.ValidateConfigResponse{Reason: "expected {}"}, nil
+	if _, ok := preferredID(req.GetConfig()); !ok {
+		return &pluginv1.ValidateConfigResponse{Reason: configError}, nil
 	}
 	return &pluginv1.ValidateConfigResponse{Ok: true}, nil
 }
@@ -52,10 +72,26 @@ func (plugin) Score(ctx context.Context, req *pluginv1.L2DecisionRequest) (*plug
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	if !valid(req.GetConfig()) || len(req.GetCandidates()) == 0 || req.Candidates[0].GetId() == "" {
-		return nil, status.Error(codes.InvalidArgument, "expected {} and a candidate")
+	id, ok := preferredID(req.GetConfig())
+	if !ok {
+		return nil, status.Error(codes.InvalidArgument, configError)
 	}
-	return &pluginv1.ScoreResponse{Scores: []*pluginv1.CandidateScore{{CandidateId: req.Candidates[0].Id, Score: 1}}}, nil
+	if len(req.GetCandidates()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "expected at least one candidate")
+	}
+	// A preference cannot introduce a candidate. A missing target gives no bonus.
+	out := &pluginv1.ScoreResponse{Scores: make([]*pluginv1.CandidateScore, 0, len(req.Candidates))}
+	for _, candidate := range req.Candidates {
+		if candidate.GetId() == "" {
+			return nil, status.Error(codes.InvalidArgument, "expected a candidate ID")
+		}
+		score := &pluginv1.CandidateScore{CandidateId: candidate.Id}
+		if candidate.Id == id {
+			score.Score = 1
+		}
+		out.Scores = append(out.Scores, score)
+	}
+	return out, nil
 }
 
 func listen(path string) (*net.UnixListener, func(), error) {

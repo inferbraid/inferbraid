@@ -57,7 +57,7 @@ if kill -0 "$pid" 2>/dev/null; then echo "Stop timed out" >&2; exit 1; fi
 wait "$pid"
 pid=""
 [[ ! -e "$socket" && ! -d "$(dirname "$socket")" ]]
-sed 's/Score: 1}/Score: -1}/' main.go > broken
+sed 's/score.Score = 1/score.Score = -1/' main.go > broken
 mv broken main.go
 reject "$tool" test .
 echo 'invalid Go' >> main.go

@@ -51,8 +51,10 @@ func connect(t *testing.T, intercept grpc.UnaryServerInterceptor) (*grpc.ClientC
 	return conn, cancel, result
 }
 
+const goodConfig = `{"preferredId":"preferred"}`
+
 func request() *pb.L2DecisionRequest {
-	return &pb.L2DecisionRequest{Config: []byte("{}"), Candidates: []*pb.Candidate{{Id: "first"}, {Id: "preferred"}}}
+	return &pb.L2DecisionRequest{Config: []byte(goodConfig), Candidates: []*pb.Candidate{{Id: "first"}, {Id: "preferred"}}}
 }
 
 // The example host supports no required extensions.
@@ -69,16 +71,16 @@ func TestContract(t *testing.T) {
 	if err != nil || d.Name != "NAMEHERE" || d.Version != "v1" || d.ImplementationId != "example/NAMEHERE/1" || d.Category != "l2" || d.Runtime != "grpc" || d.ContractVersion != "inferbraid.plugin.v1" || d.CarrierVersion != d.ContractVersion || len(d.Stages) != 1 || d.Stages[0] != "Score" || !compatible(d) {
 		t.Fatalf("Describe: %v %v", d, err)
 	}
-	for _, raw := range []string{"{}", "", "null", "[]", "{", "{} {}", `{"unknown":1}`} {
+	for _, raw := range []string{goodConfig, "{}", "", "null", "[]", "{", goodConfig + " {}", `{"unknown":1}`, `{"preferredId":" "}`, `{"preferredId":1}`, `{"PreferredId":"preferred"}`, `{"preferredId":"x","preferredId":"y"}`, `{"preferredId":"x","extra":true}`} {
 		r, err := info.ValidateConfig(ctx, &pb.ValidateConfigRequest{Config: []byte(raw)})
-		if err != nil || r.Ok != (raw == "{}") || (!r.Ok && r.Reason == "") {
+		if err != nil || r.Ok != (raw == goodConfig) || (!r.Ok && r.Reason == "") {
 			t.Fatalf("ValidateConfig(%q): %v %v", raw, r, err)
 		}
 		req := request()
 		req.Config = []byte(raw)
 		out, err := l2.Score(ctx, req)
-		if raw == "{}" {
-			if err != nil || len(out.Scores) != 1 || out.Scores[0].CandidateId != "first" || out.Scores[0].Score != 1 {
+		if raw == goodConfig {
+			if err != nil || len(out.Scores) != 2 || out.Scores[0].CandidateId != "first" || out.Scores[0].Score != 0 || out.Scores[1].CandidateId != "preferred" || out.Scores[1].Score != 1 {
 				t.Fatalf("Score: %v %v", out, err)
 			}
 		} else if status.Code(err) != codes.InvalidArgument {
@@ -86,6 +88,11 @@ func TestContract(t *testing.T) {
 		}
 	}
 	req := request()
+	req.Candidates = req.Candidates[:1]
+	out, err := l2.Score(ctx, req)
+	if err != nil || len(out.Scores) != 1 || out.Scores[0].CandidateId != "first" || out.Scores[0].Score != 0 {
+		t.Fatalf("absent preference: %v %v", out, err)
+	}
 	req.Candidates = nil
 	if _, err := l2.Score(ctx, req); status.Code(err) != codes.InvalidArgument {
 		t.Fatal("empty candidates", err)

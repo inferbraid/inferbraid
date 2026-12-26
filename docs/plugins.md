@@ -143,7 +143,23 @@ scripts/plugin-tool.sh test "$dir"
 The module includes checksum-pinned public Go bindings. It needs a Go module
 proxy or cache for gRPC and its dependencies. Keep the copied bindings in a
 separate process from Core to avoid registering the same descriptors twice.
-The example accepts only `{}` and gives the first candidate a score of 1.
+Register `demo-score@v1` with implementation ID `example/demo-score/1`.
+Use this Score mount, replacing `preferred` with an endpoint ID from your pool.
+
+```json
+{"active":"demo-score@v1","config":{"preferredId":"preferred","weight":1,"optional":false}}
+```
+
+The compiler removes `weight` and `optional` before invoking the scorer. An empty
+object becomes empty bytes. Both validation and scoring require exactly one
+non-blank string field named `preferredId`. Missing or unknown fields cause
+warmup to fail. The matching candidate scores 1 and all others score 0.
+If the target is absent, every score is 0.
+
+On Linux, run `go test -count=1 -v ./tests/e2e/full -run '^TestScaffoldScoreRelease$'`
+to generate the plugin, publish it through Admin and verify that rejected
+updates leave the previous release serving traffic.
+
 It prints its private socket path on startup. For a custom `-socket`, use an
 unused path in your own mode-0700 directory. SIGTERM allows one second for
 in-flight calls before forced stop. The example limits inbound RPCs to 1 MiB.

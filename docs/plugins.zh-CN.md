@@ -127,7 +127,22 @@ scripts/plugin-tool.sh test "$dir"
 ```
 
 独立模块内含按校验和锁定的公开 Go 绑定，gRPC 等依赖需要 Go 模块代理或缓存。
-请与 Core 分进程运行，避免重复注册描述符。示例仅接受 `{}`，给首个候选打 1 分。
+请与 Core 分进程运行，避免重复注册描述符。
+注册 `demo-score@v1` 时使用实现 ID `example/demo-score/1`。
+按以下示例挂载 Score，将 `preferred` 换成池内的端点 ID。
+
+```json
+{"active":"demo-score@v1","config":{"preferredId":"preferred","weight":1,"optional":false}}
+```
+
+编译器会剥离 `weight` 和 `optional`，剩余空对象会转为空字节。
+校验与评分都要求配置仅含一个非空白字符串字段 `preferredId`。
+缺少字段或有未知字段会导致预热失败。匹配端点评 1 分，其余评 0 分。
+目标不在候选中时，所有候选均为 0 分。
+
+在 Linux 运行 `go test -count=1 -v ./tests/e2e/full -run '^TestScaffoldScoreRelease$'`，
+可实际生成插件、通过 Admin 发布，并验证错误更新被拒后旧版仍能服务。
+
 启动时打印私有 socket 路径。自定义 `-socket` 时，请在自己拥有的 0700 目录下指定未占用的路径。
 收到 SIGTERM 后最多等待一秒，再强制停止未完成调用。示例限制入站 RPC 为 1 MiB。
 
