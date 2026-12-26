@@ -35,7 +35,7 @@ describe('external plugin guide', () => {
     expect(screen.getByLabelText('releaseGroup')).toHaveValue('blue')
     const body = screen.getByLabelText('PluginVersion JSON') as HTMLTextAreaElement
     expect(body.readOnly).toBe(true)
-    expect(JSON.parse(body.value)).toEqual({ carrier: 'grpc', category: 'l2', stages: ['Score'], implementationId: 'example/score/1' })
+    expect(JSON.parse(body.value)).toEqual({ version: 'v1', carrier: 'grpc', category: 'l2', stages: ['Score'], implementationId: 'example/score/1' })
     expect(screen.queryByText('New declaration')).toBeNull()
     expect(screen.getByText(/l2Pipeline.score/)).toBeInTheDocument()
     expect(screen.getByText('Go to mount page')).toHaveAttribute('href', expect.stringContaining('pool'))
@@ -79,5 +79,106 @@ describe('external plugin guide', () => {
     } finally {
       localStorage.removeItem(LOCALE_STORAGE_KEY)
     }
+  })
+})
+
+describe('metadata-only registration', () => {
+  const missing = () => Response.json({ code: 'not_found', message: 'not found' }, { status: 404 })
+  const spec = { version: 'v1', category: 'l2', carrier: 'grpc', implementationId: score.implementationId, stages: ['Score'] }
+  const existing = { meta: { namespace: 'demo', name: score.name, revision: 'r1', source: { kind: 'api' } }, spec }
+  const load = () => fireEvent.click(screen.getByText('Load declaration and impact'))
+  const create = 'Create metadata draft'
+
+  it.each(['missing', 'unapproved'])('checks absence and confirms a single create-only PUT for %s', async schemaStatus => {
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === 'PUT' ? Response.json(existing) : missing())
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    try {
+      const catalog = [{ ...score, schemaStatus, socket: '/tmp/private.sock', permissions: ['write'], config: 'secret' }]
+      render(<PluginDeclarations {...props} catalog={catalog} client={new AdminClient({ fetchImpl })} canMount={() => true} />)
+      expect(screen.queryByText(create)).toBeNull()
+      load()
+      fireEvent.click(await screen.findByText(create))
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      fireEvent.click(screen.getByText(create))
+      expect(await screen.findByText(/Metadata draft created/)).toBeInTheDocument()
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('demo/my-score@v1'))
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+      const [url, request] = fetchImpl.mock.calls[1]
+      expect(String(url)).toMatch(/\/admin\/v1\/namespaces\/demo\/plugins\/my-score\/versions\/v1$/)
+      expect(new Headers(request?.headers).has('If-Match')).toBe(false)
+      expect(JSON.parse(String(request?.body))).toEqual(spec)
+      expect(screen.queryByText(create)).toBeNull()
+      expect(screen.queryByLabelText('Implementation ID')).toBeNull()
+      expect(screen.getByText('Go to mount page')).toBeInTheDocument()
+    } finally {
+      confirm.mockRestore()
+    }
+  })
+
+  it.each([409, 412])('requires reload after %i and keeps the winning declaration read-only', async status => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(missing())
+      .mockResolvedValueOnce(Response.json({ code: 'conflict' }, { status }))
+      .mockResolvedValueOnce(Response.json(existing))
+      .mockResolvedValueOnce(Response.json({ inUse: false, items: [] }))
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      render(<PluginDeclarations {...props} client={new AdminClient({ fetchImpl })} />)
+      load()
+      fireEvent.click(await screen.findByText(create))
+      const reload = await screen.findByText('Reload and review')
+      expect(screen.queryByText(create)).toBeNull()
+      fireEvent.click(reload)
+      await screen.findByText(/No reported references/)
+      expect(screen.queryByText(create)).toBeNull()
+      expect(screen.queryByText('Delete draft')).toBeNull()
+      expect(screen.queryByText('Save draft')).toBeNull()
+      expect(fetchImpl.mock.calls.filter(([, init]) => init.method === 'PUT')).toHaveLength(1)
+    } finally {
+      confirm.mockRestore()
+    }
+  })
+
+  it('invalidates the checked identity on catalog, policy or scope changes', async () => {
+    const fetchImpl = vi.fn(async () => missing())
+    const client = new AdminClient({ fetchImpl })
+    const { rerender } = render(<PluginDeclarations {...props} client={client} />)
+    load()
+    await screen.findByText(create)
+    for (const catalog of [[score, score], [{ ...score, key: 'other@v1' }], [{ ...score, publishable: false }],
+      [{ ...score, schemaStatus: 'invalid' }], [{ ...score, sensitivePolicy: undefined }],
+      [{ ...score, schemaStatus: undefined }], [{ ...score, implementationId: 'different' }]]) {
+      rerender(<PluginDeclarations {...props} client={client} catalog={catalog} />)
+      expect(screen.queryByText(create)).toBeNull()
+    }
+    rerender(<PluginDeclarations {...props} client={client} />)
+    fireEvent.change(screen.getByLabelText('namespace'), { target: { value: 'next' } })
+    expect(screen.queryByText(create)).toBeNull()
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([{ schemaStatus: 'invalid' }, { sensitivePolicy: undefined }, { schemaStatus: undefined },
+    { sensitivePolicy: 'deny' }, { runtime: 'builtin' }, { key: 'other@v1' }])(
+    'refuses an ineligible entry even after a not-found response %o', async patch => {
+      const client = new AdminClient({ fetchImpl: vi.fn(async () => missing()) })
+      render(<PluginDeclarations {...props} client={client} catalog={[{ ...score, ...patch }]} />)
+      load()
+      await screen.findByText(/Declaration not found/)
+      expect(screen.queryByText(create)).toBeNull()
+      expect(screen.queryByLabelText('PluginVersion JSON')).toBeNull()
+    })
+
+  it('offers default namespace explicitly and requires a group and write access', async () => {
+    const client = new AdminClient({ fetchImpl: vi.fn(async () => missing()) })
+    vi.spyOn(client, 'can').mockImplementation(action => action !== 'plugins.write')
+    render(<PluginDeclarations {...props} client={client} namespaces={[]} groups={[]} />)
+    fireEvent.click(screen.getByText('Use namespace default'))
+    expect(screen.getByLabelText('namespace')).toHaveValue('default')
+    expect(screen.queryByText('Load declaration and impact')).toBeNull()
+    fireEvent.change(screen.getByLabelText('releaseGroup'), { target: { value: 'blue' } })
+    load()
+    await screen.findByText(/Declaration not found/)
+    expect(screen.queryByText(create)).toBeNull()
+    expect(screen.queryByLabelText('PluginVersion JSON')).toBeNull()
   })
 })
