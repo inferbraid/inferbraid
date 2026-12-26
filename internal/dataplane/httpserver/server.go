@@ -242,7 +242,7 @@ func NewWithOptions(p *pipeline.Runner, opt Options) *Server {
 // request events are delivered only to observers bound to the matched entry.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Request-ID", newHostRequestID())
+		w.Header().Set("X-Request-Id", newHostRequestID())
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			s.Mux.ServeHTTP(w, r)
 			return
@@ -336,7 +336,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.Pipeline.Run(r.Context(), &pipeline.Request{
-		ID:     w.Header().Get("X-Request-ID"),
+		ID:     w.Header().Get("X-Request-Id"),
 		Path:   r.URL.Path,
 		Method: r.Method,
 	})
@@ -368,7 +368,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "entry_not_found"})
 		return
 	}
-	requestID := w.Header().Get("X-Request-ID")
+	requestID := w.Header().Get("X-Request-Id")
 	var facts *attribution.Trace
 	if s.Attribution != nil {
 		facts = &attribution.Trace{Pins: applied.PluginVersions, Buffer: s.Attribution, Base: attribution.Record{Namespace: entry.Namespace, ReleaseGroup: applied.ReleaseGroup, Revision: applied.Revision, Digest: applied.Digest, InstanceID: pinned.InstanceID, SessionGeneration: pinned.SessionGeneration, RequestID: requestID}}
@@ -715,7 +715,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			attemptCtx, releaseAttempt = tracker.TrackUse(leaseCtx, check)
 		}
 		outbound := r.Clone(attemptCtx)
-		outbound.Header.Set("X-Request-ID", requestID)
+		outbound.Header.Set("X-Request-Id", requestID)
 		if operationID != "anthropic.messages" {
 			outbound.Header.Del("Anthropic-Version")
 		}

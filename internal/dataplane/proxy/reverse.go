@@ -115,7 +115,7 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 		out.Header.Set("Accept-Encoding", "identity")
 	}
 	if requestID := strings.TrimSpace(options.HostRequestID); requestID != "" {
-		out.Header.Set("X-Request-ID", requestID)
+		out.Header.Set("X-Request-Id", requestID)
 	}
 
 	if options.FirstContentTimeout == 0 {
