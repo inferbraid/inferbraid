@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -62,6 +63,42 @@ func TestNodeSDKSoakGate(t *testing.T) {
 	}
 }
 
+// Keep checkpoints under a private mktemp directory. Pin each directory
+// before creating files, and never reuse an earlier run's report.
+func openSoakReport(dir string) (*os.Root, error) {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return nil, fmt.Errorf("expected a clean absolute report path under a private temporary directory")
+	}
+	parent := filepath.Dir(dir)
+	base := filepath.Dir(parent)
+	if base != filepath.Clean(os.TempDir()) && base != "/tmp" {
+		return nil, fmt.Errorf("report parent must be directly under the system temporary directory")
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	name := filepath.Base(parent)
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("report parent must be a private temporary directory")
+	}
+	private, err := root.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	defer private.Close()
+	leaf := filepath.Base(dir)
+	if err := private.Mkdir(leaf, 0o700); err != nil {
+		return nil, err
+	}
+	return private.OpenRoot(leaf)
+}
+
 // One serial triplet per second. The driver and both observers share the local clock.
 func TestNodeSDKSoak(t *testing.T) {
 	raw := os.Getenv("INFERBRAID_SDK_DURATION")
@@ -72,13 +109,11 @@ func TestNodeSDKSoak(t *testing.T) {
 	if err != nil || duration <= 0 {
 		t.Fatal("invalid soak duration")
 	}
-	dir := os.Getenv("INFERBRAID_SDK_REPORT")
-	if !filepath.IsAbs(dir) {
-		t.Fatal("provide a new absolute report directory")
-	}
-	if err := os.Mkdir(dir, 0700); err != nil {
+	report, err := openSoakReport(os.Getenv("INFERBRAID_SDK_REPORT"))
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer report.Close()
 	type finish struct {
 		reason plugin.FinishReason
 		at     int64
@@ -132,9 +167,18 @@ func TestNodeSDKSoak(t *testing.T) {
 	}))
 	defer upstream.Close()
 	publish("old", "", upstream.URL)
-	ctx, cancel := context.WithTimeout(t.Context(), duration+time.Minute)
+	ctx, cancel := context.WithCancel(t.Context())
+	limit := time.AfterFunc(duration+time.Minute, cancel)
+	defer limit.Stop()
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "../../examples/node/soak.mjs", gateway.URL)
+	addr, ok := gateway.Listener.Addr().(*net.TCPAddr)
+	if !ok || !addr.IP.Equal(net.IPv4(127, 0, 0, 1)) || addr.Port < 1 || addr.Port > 65535 {
+		t.Fatal("expected a local IPv4 gateway")
+	}
+	cmd := exec.CommandContext(ctx, "node", "../../examples/node/soak.mjs")
+	// Only the kernel-assigned port varies. Never forward an arbitrary URL.
+	cmd.Args = append(cmd.Args, fmt.Sprintf("http://127.0.0.1:%d", addr.Port))
+	checkSDKNode(t, cmd)
 	cmd.Env = []string{"NO_PROXY=127.0.0.1"}
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -161,11 +205,11 @@ func TestNodeSDKSoak(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tmp := filepath.Join(dir, "summary.tmp")
-		if err := os.WriteFile(tmp, data, 0600); err != nil {
+		const tmp = "summary.tmp"
+		if err := report.WriteFile(tmp, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Rename(tmp, filepath.Join(dir, "summary.json")); err != nil {
+		if err := report.Rename(tmp, "summary.json"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -219,7 +263,8 @@ func TestNodeSDKSoak(t *testing.T) {
 				sample(mode, "missing_finish")
 				t.Fatal("missing lease finish")
 			}
-			if mode == "cancel" {
+			switch {
+			case mode == "cancel":
 				var stop int64
 				select {
 				case stop = <-stopped:
@@ -238,11 +283,11 @@ func TestNodeSDKSoak(t *testing.T) {
 					t.Fatal("cancellation failed")
 				}
 				s.CancelOK++
-			} else if !result.OK || f.reason != plugin.FinishReasonCompleted {
+			case !result.OK || f.reason != plugin.FinishReasonCompleted:
 				sample(mode, "incomplete")
-			} else if mode == "json" {
+			case mode == "json":
 				s.JSONOK++
-			} else {
+			default:
 				s.SSEOK++
 			}
 		}
@@ -256,4 +301,33 @@ func TestNodeSDKSoak(t *testing.T) {
 	if s.Status != "smoke_only" && s.Status != "passed_4h" {
 		t.Fatal(s.Status)
 	}
+}
+
+// Accept system installations and user-managed Node toolchains, never a
+// repository-local executable or a binary from a temporary PATH entry.
+func checkSDKNode(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Err != nil {
+		t.Fatal(cmd.Err)
+	}
+	resolved, err := filepath.EvalSymlinks(cmd.Path)
+	if err != nil || !filepath.IsAbs(resolved) {
+		t.Fatal("invalid Node executable")
+	}
+	for _, pattern := range []string{
+		"/usr/bin/node", "/usr/local/bin/node", "/opt/homebrew/Cellar/node*/*/bin/node", "/usr/local/Cellar/node*/*/bin/node",
+		filepath.Join(home, ".npm", "_npx", "*", "node_modules", "node", "bin", "node"),
+		filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "node"),
+		filepath.Join(home, ".local", "bin", "node"),
+	} {
+		if ok, err := filepath.Match(pattern, resolved); err == nil && ok {
+			cmd.Path = resolved
+			return
+		}
+	}
+	t.Fatal("node must resolve to a trusted installation")
 }

@@ -37,7 +37,7 @@ func TestNodeSDK(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := map[string]bool{}
-	run := func(host, key, status string, args ...string) {
+	run := func(host, key, status string, cancelStream bool) {
 		t.Helper()
 		proxy := httputil.NewSingleHostReverseProxy(target)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +48,11 @@ func TestNodeSDK(t *testing.T) {
 		defer server.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "node", append([]string{"chat.mjs"}, args...)...)
+		cmd := exec.CommandContext(ctx, "node", "chat.mjs")
+		checkSDKNode(t, cmd)
+		if cancelStream {
+			cmd.Args = append(cmd.Args, "--stream", "--cancel")
+		}
 		cmd.Dir = "../../examples/node"
 		cmd.Env = []string{"INFERBRAID_KEY=" + key, "INFERBRAID_MODEL=mock-gpt", "INFERBRAID_BASE_URL=" + server.URL + prefix + "/v1"}
 		out, err := cmd.CombinedOutput()
@@ -58,13 +62,13 @@ func TestNodeSDK(t *testing.T) {
 		}
 		ids[fields[1]] = true
 	}
-	run("wrong.example.test", configuredAPIKey, "404")
-	run(configuredHost, "invalid", "401")
+	run("wrong.example.test", configuredAPIKey, "404", false)
+	run(configuredHost, "invalid", "401", false)
 	if backend.ChatRequests.Load() != 0 {
 		t.Fatal("rejection reached upstream")
 	}
-	run(configuredHost, configuredAPIKey, "200")
-	run(configuredHost, configuredAPIKey, "200", "--stream", "--cancel")
+	run(configuredHost, configuredAPIKey, "200", false)
+	run(configuredHost, configuredAPIKey, "200", true)
 	select {
 	case event := <-backend.Cancellations():
 		if !event.Cancelled {
@@ -76,4 +80,33 @@ func TestNodeSDK(t *testing.T) {
 	if backend.ChatRequests.Load() != 2 {
 		t.Fatal("unexpected upstream count")
 	}
+}
+
+// Accept system installations and user-managed Node toolchains, never a
+// repository-local executable or a binary from a temporary PATH entry.
+func checkSDKNode(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Err != nil {
+		t.Fatal(cmd.Err)
+	}
+	resolved, err := filepath.EvalSymlinks(cmd.Path)
+	if err != nil || !filepath.IsAbs(resolved) {
+		t.Fatal("invalid Node executable")
+	}
+	for _, pattern := range []string{
+		"/usr/bin/node", "/usr/local/bin/node", "/opt/homebrew/Cellar/node*/*/bin/node", "/usr/local/Cellar/node*/*/bin/node",
+		filepath.Join(home, ".npm", "_npx", "*", "node_modules", "node", "bin", "node"),
+		filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "node"),
+		filepath.Join(home, ".local", "bin", "node"),
+	} {
+		if ok, err := filepath.Match(pattern, resolved); err == nil && ok {
+			cmd.Path = resolved
+			return
+		}
+	}
+	t.Fatal("node must resolve to a trusted installation")
 }
