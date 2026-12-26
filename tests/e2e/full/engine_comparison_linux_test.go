@@ -26,7 +26,7 @@ func TestEngineScoreComparison(t *testing.T) {
 		t.Skip("run bash scripts/test-a4-engine.sh")
 	}
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mode := os.Getenv("IB_A4_MODE")
@@ -35,7 +35,7 @@ func TestEngineScoreComparison(t *testing.T) {
 	}
 	receipt := filepath.Join(dir, "receipts")
 	if mode == "receipts" {
-		if err := os.WriteFile(receipt, nil, 0600); err != nil {
+		if err := os.WriteFile(receipt, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("IB_A4_RECEIPTS", receipt)
@@ -51,7 +51,7 @@ func TestEngineScoreComparison(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(catalog, data, 0600); err != nil {
+	if err := os.WriteFile(catalog, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	facts := attribution.New(512)
@@ -63,7 +63,7 @@ func TestEngineScoreComparison(t *testing.T) {
 	defer host.stop(t)
 	client := &http.Client{Timeout: 5 * time.Second}
 	mocks := []*mockopenai.Server{mockopenai.New(), mockopenai.New()}
-	var endpoints []adminv1.Endpoint
+	endpoints := make([]adminv1.Endpoint, 0, len(mocks))
 	var scrapes [2]atomic.Int32
 	for i, mock := range mocks {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
