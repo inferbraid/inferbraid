@@ -138,7 +138,7 @@ def package_manifest(image, identity, *, preparing):
     require(checksum.read_bytes() == f"{hashes[binary.name]}  {binary.name}\n".encode(),
             "Binary checksum mismatch")
     require(re.fullmatch(
-        f"version={re.escape(version)}\ngo=go1\\.26\\.0\nplatform=linux/amd64\n"
+        f"version={re.escape(version)}\ngo=go1\\.26\\.12\nplatform=linux/amd64\n"
         f"commit={env['GITHUB_SHA']}\n" + r"node=v22\.\d+\.\d+\nnpm=\d+\.\d+\.\d+\n",
         info.read_bytes().decode("ascii")), "Unexpected build metadata")
     return json.dumps(dict(commit=env["GITHUB_SHA"], version=version, image=image,
