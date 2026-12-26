@@ -312,23 +312,23 @@ func verifyMachineInventory(t *testing.T, s *admin.Server, call func(string, str
 	req.BaseRevision = "stale"
 	post(409)
 	req.BaseRevision = inv.BaseRevision
-	var release adminv1.Release
-	if json.Unmarshal([]byte(post(202)), &release) != nil || release.ID == "" {
+	var result adminv1.Release
+	if json.Unmarshal([]byte(post(202)), &result) != nil || result.ID == "" {
 		t.Fatal("no release")
 	}
-	if !strings.Contains(call("writer", "GET", lookup, nil, "", 200), release.CandidateRevision) {
+	if !strings.Contains(call("writer", "GET", lookup, nil, "", 200), result.CandidateRevision) {
 		t.Fatal("lost response")
 	}
 	post(202)
 	req.Inventory.Removed = nil
 	post(409)
 	req.Inventory.Removed = inv.Objects[1:]
-	if after := read(); after.BaseRevision != release.CandidateRevision || !reflect.DeepEqual(after.Objects, inv.Objects) {
+	if after := read(); after.BaseRevision != result.CandidateRevision || !reflect.DeepEqual(after.Objects, inv.Objects) {
 		t.Fatal("replacement mutated protected drafts")
 	}
 	call("writer", "GET", entries+"spare", nil, "", 200)
 	actor := admin.TokenGrant{Subject: "transfer", Permissions: map[string]bool{admin.PermissionTransfer: true}}
-	if err := s.TransferOperator(t.Context(), actor, admin.TransferRequest{Group: "default", Namespace: "default", BaseRevision: release.CandidateRevision, NextWriter: "next", ExpectedGeneration: 1}); err != nil {
+	if err := s.TransferOperator(t.Context(), actor, admin.TransferRequest{Group: "default", Namespace: "default", BaseRevision: result.CandidateRevision, NextWriter: "next", ExpectedGeneration: 1}); err != nil {
 		t.Fatal(err)
 	}
 	post(403)
