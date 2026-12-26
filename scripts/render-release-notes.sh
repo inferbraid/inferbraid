@@ -18,6 +18,10 @@ if [[ -z "$digest" || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
 fi
 
 mkdir -p "$(dirname "$output")"
+template=deploy/core/RELEASE_NOTES.md
+if [[ "$version" == v1.0.0 ]]; then
+  template=deploy/core/RELEASE_NOTES.v1.0.0.md
+fi
 VERSION="$version" IMAGE_DIGEST="$digest" awk '
   {
     line = $0
@@ -25,7 +29,7 @@ VERSION="$version" IMAGE_DIGEST="$digest" awk '
     gsub(/\{\{IMAGE_DIGEST\}\}/, ENVIRON["IMAGE_DIGEST"], line)
     print line
   }
-' deploy/core/RELEASE_NOTES.md >"$output"
+' "$template" >"$output"
 
 if grep -q '{{' "$output"; then
   echo "ERROR: unresolved release-note placeholders in $output" >&2

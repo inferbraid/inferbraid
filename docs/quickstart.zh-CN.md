@@ -54,6 +54,11 @@ base="https://github.com/inferbraid/inferbraid/releases/download/${VERSION}"
 
 ## 方式 B：运行 Docker 容器
 
+**v1.0.0** 已获批免签，GHCR 需要授权。无权限时请将全部 11 个发行附件下载到
+空目录，独立核对 `SHA256SUMS` 摘要后，在干净 Docker 环境执行
+`sha256sum -c SHA256SUMS && docker load -i core.tar`，设置
+`IMAGE=ghcr.io/inferbraid/inferbraid/core:v1.0.0`，跳过下方拉取和构建命令。
+
 使用 [Releases](https://github.com/inferbraid/inferbraid/releases) 中同一标签的 Core 镜像。需要固定镜像内容时，把 `:<标签>` 换成 `@<core-image-标签.digest 文件中的摘要>`。
 
 ```bash

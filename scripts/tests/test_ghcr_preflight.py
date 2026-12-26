@@ -60,8 +60,17 @@ class Preflight(unittest.TestCase):
             self.assertEqual(calls[i].args, ("/v2/inferbraid/inferbraid/core/manifests/v1.0.0",
                                              "Bearer fake-session"))
 
+    def test_restricted_registry(self):
+        restricted = [(401, b"server-text")]
+        self.run_case(OK + restricted, 0)
+        self.run_case(OK + restricted, 1, VERSION="v1.0.1")
+        self.run_case(OK + [(403, b"server-text")], 1)
+        self.run_case(OK + OK[:1] + restricted, 1)
+        self.run_case(restricted + restricted, 1)
+        self.run_case(restricted + OK, 1)
+
     def test_uncertainty_and_conflicts(self):
-        for failure in ([(401, b"server-text")], [RuntimeError("server-text")],
+        for failure in ([RuntimeError("server-text")],
                         [(200, b'{"token":"bad\\nheader"}')],
                         OK[:1] + [(403, b"server-text")],
                         OK[:1] + [(200, b'{"name":"wrong","tags":[]}')],

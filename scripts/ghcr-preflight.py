@@ -35,6 +35,9 @@ def probe(label, version, credentials):
     try:
         status, body = get(TOKEN, credentials)
         print(f"{label} token HTTP {status}")
+        if status == 401 and credentials is None and version == "v1.0.0":
+            print("v1.0.0 restricted registry: use the public offline archive")
+            return True
         if status != 200:
             return False
         token = json.loads(body)["token"]

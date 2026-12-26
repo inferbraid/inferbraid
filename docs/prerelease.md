@@ -17,13 +17,30 @@ fixed `ghcr.io/inferbraid/inferbraid/core` package with the Actions token
 and independently without credentials. Inspect both results. A skipped job
 provides no evidence.
 
-Both paths require a readable tag listing and an explicit
+Except as described below, both paths require a readable tag listing and an explicit
 `MANIFEST_UNKNOWN` for the requested version. A conflict or inconclusive
 result stops the check. A 401, 403 or generic 404 cannot establish that the
 package is missing. Have the owner check package existence, public visibility
 and Actions access before considering separate provisioning. Success proves
 neither push access nor independent signing and does not reserve the tag.
 Run `python3 -B scripts/tests/test_ghcr_preflight.py` offline.
+
+## v1.0.0 exception
+
+The owner approved an unsigned release for this version only. Only an anonymous
+**token** HTTP 401 may substitute for anonymous GHCR access in preflight.
+Authenticated package listing and explicit version absence remain mandatory.
+The publisher uses its existing login to pull the pushed digest and compare
+the image ID and executable before creating the release. The clean verifier
+anonymously downloads all eleven assets, checks them against the publishing
+job's checksum output, loads the archive and repeats the binary comparison
+and mock drill. Other versions keep anonymous GHCR verification.
+
+Only the SHA-256 pinned public Beta.2 third-party source bundle is reused.
+The package job checks both Alpine package inventories, Go dependencies,
+Dashboard lockfile and recipes before sealing. Stop on drift and review
+updated corresponding sources before issuing a tag. See the
+[installation and verification steps](../deploy/core/RELEASE_NOTES.v1.0.0.md).
 
 ## Final tag permissions and race limits
 
@@ -54,7 +71,7 @@ file set and matching bytes before loading. It repeats the stopped-container
 comparison and checks the tag's image ID with the push configuration immediately
 before pushing. Use fresh isolated runners and an exclusive Docker daemon.
 This protects the handoff within one trusted workflow. A compromised builder
-can change both outputs and files. Independent signing remains required.
+can change both outputs and files. Independent signing remains required except for v1.0.0.
 
 These checks cannot lock GitHub and GHCR together. Concurrent external writes
 between checks can still race. On any uncertain push, partial draft or late
