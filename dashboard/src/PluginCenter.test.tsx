@@ -8,6 +8,7 @@ const plugins: BuiltinPluginInfo[] = [
   {
     name: 'healthy', version: 'builtin', category: 'l2', runtime: 'builtin', key: 'healthy@builtin',
     stages: ['Filter'], publishable: true, state: 'executable', displayName: 'Healthy endpoints',
+    sensitivePolicy: 'deny', schemaStatus: 'approved',
     configSchema: { type: 'object', properties: { minimum: { type: 'integer', description: 'Minimum health' } } },
   },
   {

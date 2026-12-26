@@ -281,6 +281,11 @@ func putConfiguredDeclarations(
 	adminURL, poolAURL, disabledURL, poolBURL string,
 ) declarationRevisions {
 	t.Helper()
+	return putConfiguredAtPrefix(t, client, adminURL, poolAURL, disabledURL, poolBURL, "/")
+}
+
+func putConfiguredAtPrefix(t *testing.T, client *http.Client, adminURL, poolAURL, disabledURL, poolBURL, prefix string) declarationRevisions {
+	t.Helper()
 	authConfig := json.RawMessage(fmt.Sprintf(`{"keys":{%q:"configured-user"}}`, configuredAPIKey))
 	entry := struct {
 		adminv1.EntrySpec
@@ -290,7 +295,7 @@ func putConfiguredDeclarations(
 			ReleaseGroup: "configured-e2e",
 			Listener:     "data",
 			Host:         configuredHost,
-			PathPrefix:   "/",
+			PathPrefix:   prefix,
 			MatchMode:    "by_model",
 			Protocol:     adminv1.PluginMount{Active: "openai-chat@builtin"},
 			PrimaryAuth:  &adminv1.PluginMount{Active: "api-key@builtin", Config: authConfig},

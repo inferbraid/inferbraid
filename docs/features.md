@@ -56,6 +56,8 @@ The wire numbers and plan format are unchanged. Before rolling out a new DP, inv
 
 Inference responses include a random host-generated `X-Request-ID` before the first write, including errors, unmatched routes and SSE. IDs grant no lookup rights. An optional internal host buffer records pinned execution, receiver and transport evidence separately. Dispatch can time out before a worker returns. Missing records or versions remain unknown. The buffer drops excess data and provides no durable delivery.
 
+[Node SDK and proxy checks](../examples/node/README.md) cover a local published Chat Entry. Dashboard execution and impact lookups require compatible Admin support.
+
 ### Admin release visibility
 
 `GET /admin/v1/capabilities` returns a short-lived, non-cacheable view of the caller's grants. The feature keys are action names except for `telemetry.overview`, `telemetry.logs`, `telemetry.executions`, `telemetry.callerKeyStats` and `observer.export`. A missing key grants nothing. Check the explicit all-scope flags before interpreting empty lists. Query availability describes the built-in reader. Application, time coverage, watermark and drops remain unknown (null) without evidence. The source version identifies the reader contract. Export is unsupported. Recheck access on every operation.

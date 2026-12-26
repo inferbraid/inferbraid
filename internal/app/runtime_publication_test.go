@@ -28,6 +28,15 @@ import (
 )
 
 func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.T) {
+	testPublicationStream(t, false)
+}
+
+func TestCancelledStreamFinishesPinnedLease(t *testing.T) {
+	testPublicationStream(t, true)
+}
+
+func publicationGateway(t *testing.T, old, newVersion *publicationLease) (*mergedRuntime, *httptest.Server, func(string, string, string)) {
+	t.Helper()
 	st, err := sqlite.Open(filepath.Join(t.TempDir(), "publication.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -44,9 +53,6 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 	hub := ctrlsync.NewHub(st, []string{"sync/v1"})
 	hub.SetRevocations(revocationAuthority)
 	reg := registry.New()
-	finishGate := make(chan struct{})
-	old := &publicationLease{tag: "old", renew: make(chan struct{}, 10), finish: make(chan string, 1), finishGate: finishGate}
-	newVersion := &publicationLease{tag: "new", renew: make(chan struct{}, 10), finish: make(chan string, 1)}
 	reg.MustRegister(publicationLeaseFactory{versions: map[string]*publicationLease{`"old"`: old, `"new"`: newVersion}})
 	client := transport.NewHTTPClientWithOptions(transport.Options{AllowLoopback: true, RequestTimeout: 4 * time.Second})
 	rt, err := newMergedRuntime(t.Context(), "publication", hub,
@@ -57,41 +63,7 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 	t.Cleanup(func() { _ = rt.close(context.Background()) })
 	input := httpserver.NewWithOptions(nil, httpserver.Options{Pin: rt.dp.PinHTTP, PlanRequired: true, Client: client})
 	gateway := httptest.NewServer(mergedDataHandler(input.Handler(), rt, false))
-	defer gateway.Close()
-
-	received := make(chan string, 4)
-	endStream := make(chan struct{})
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		received <- auth
-		if auth != "Bearer local-fake-old" {
-			_, _ = io.WriteString(w, `{"model":"new"}`)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"old\":true}\n\n")
-		_ = http.NewResponseController(w).Flush()
-		select {
-		case <-endStream:
-			_, _ = io.WriteString(w, "data: [DONE]\n\n")
-		case <-r.Context().Done():
-		}
-	}))
-	defer upstream.Close()
-	// Release the upstream before closing the test listeners on any failure.
-	defer func() {
-		select {
-		case <-endStream:
-		default:
-			close(endStream)
-		}
-		select {
-		case <-finishGate:
-		default:
-			close(finishGate)
-		}
-	}()
-
+	t.Cleanup(gateway.Close)
 	credential := func(name string) string {
 		t.Helper()
 		out, err := credentialStore.PutCredential(t.Context(), "test", name, "", adminv1.CredentialWrite{
@@ -137,6 +109,50 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 			t.Fatal(err)
 		}
 	}
+	return rt, gateway, publish
+}
+
+func testPublicationStream(t *testing.T, cancelStream bool) {
+	t.Helper()
+	finishGate := make(chan struct{})
+	old := &publicationLease{tag: "old", renew: make(chan struct{}, 10), finish: make(chan string, 1), finishGate: finishGate}
+	newVersion := &publicationLease{tag: "new", renew: make(chan struct{}, 10), finish: make(chan string, 1)}
+	rt, gateway, publish := publicationGateway(t, old, newVersion)
+	received := make(chan string, 4)
+	endStream := make(chan struct{})
+	stopped := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		received <- auth
+		if auth != "Bearer local-fake-old" {
+			_, _ = io.WriteString(w, `{"model":"new"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"old\":true}\n\n")
+		_ = http.NewResponseController(w).Flush()
+		select {
+		case <-endStream:
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		case <-r.Context().Done():
+			close(stopped)
+		}
+	}))
+	defer upstream.Close()
+	// Release the upstream before closing the test listeners on any failure.
+	defer func() {
+		select {
+		case <-endStream:
+		default:
+			close(endStream)
+		}
+		select {
+		case <-finishGate:
+		default:
+			close(finishGate)
+		}
+	}()
+
 	send := func(id string) *http.Response {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, gateway.URL+"/v1/chat/completions",
@@ -183,7 +199,7 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 	}
 
 	member := rt.coordinator.Snapshot().Members[mergedInstanceID]
-	_, err = rt.withdrawals.Create(t.Context(), withdrawal.CreateRequest{
+	_, err := rt.withdrawals.Create(t.Context(), withdrawal.CreateRequest{
 		ID: "stream-drain", ReleaseGroup: "publication", InstanceID: mergedInstanceID,
 		AdmissionGeneration: member.AdmissionGeneration, SessionGeneration: member.SessionGeneration,
 		IngressCoverage: []string{"trusted-test-ingress"}, CoverageVersion: "1",
@@ -210,7 +226,16 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 	if op := tick(); !op.DataPlaneDraining || op.InstanceDrained {
 		t.Fatalf("stream did not hold instance drain open: %+v", op)
 	}
-	close(endStream)
+	if cancelStream {
+		stream.Body.Close()
+		select {
+		case <-stopped:
+		case <-time.After(2 * time.Second):
+			t.Fatal("upstream did not stop on cancellation")
+		}
+	} else {
+		close(endStream)
+	}
 	select {
 	case id := <-old.finish:
 		if id != "old" {
@@ -223,9 +248,16 @@ func TestRuntimePublicationPinsCredentialsAndLeaseOwnerThroughStream(t *testing.
 		t.Fatalf("blocked lease finish did not hold drain and old plugin open: %+v", op)
 	}
 	close(finishGate)
-	body, err := io.ReadAll(stream.Body)
-	if err != nil || !strings.Contains(string(body), "[DONE]") {
-		t.Fatalf("old SSE = %s, error = %v", body, err)
+	if !cancelStream {
+		body, err := io.ReadAll(stream.Body)
+		if err != nil || !strings.Contains(string(body), "[DONE]") {
+			t.Fatalf("old SSE = %s, error = %v", body, err)
+		}
+	} else {
+		deadline := time.Now().Add(time.Second)
+		for !rt.coordinator.PlanDrained("old") && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	if op := tick(); !op.InstanceDrained {
 		t.Fatalf("drain did not complete after lease finish: %+v", op)
@@ -256,6 +288,8 @@ func (f publicationLeaseFactory) Create(_ context.Context, config []byte) (plugi
 }
 
 type publicationLease struct {
+	observe func(plugin.FinishReason)
+
 	tag        string
 	closed     atomic.Int32
 	renew      chan struct{}
@@ -265,13 +299,17 @@ type publicationLease struct {
 
 func (p *publicationLease) Close(context.Context) error { p.closed.Add(1); return nil }
 func (p *publicationLease) RequestAdmit(_ context.Context, in plugin.RequestAdmitInput) (plugin.AdmitResult, error) {
+	id := p.tag
+	if p.observe != nil {
+		id = in.IdempotencyKey
+	}
 	return plugin.AdmitResult{Lease: &plugin.Lease{
-		ID: p.tag, Scope: plugin.LeaseScopeRequest, ExpiresAt: time.Now().Add(1500 * time.Millisecond),
+		ID: id, Scope: plugin.LeaseScopeRequest, ExpiresAt: time.Now().Add(1500 * time.Millisecond),
 		IdempotencyKey: in.IdempotencyKey,
 	}}, nil
 }
 func (p *publicationLease) RenewLease(_ context.Context, lease plugin.Lease, _ string) (plugin.Lease, error) {
-	if lease.ID != p.tag {
+	if p.observe == nil && lease.ID != p.tag {
 		return plugin.Lease{}, fmt.Errorf("wrong lease owner: %s", p.tag)
 	}
 	select {
@@ -282,7 +320,11 @@ func (p *publicationLease) RenewLease(_ context.Context, lease plugin.Lease, _ s
 	return lease, nil
 }
 func (*publicationLease) ReleaseLease(context.Context, plugin.Lease, string) error { return nil }
-func (p *publicationLease) OnFinish(ctx context.Context, lease plugin.Lease, _ plugin.FinishReason) error {
+func (p *publicationLease) OnFinish(ctx context.Context, lease plugin.Lease, reason plugin.FinishReason) error {
+	if p.observe != nil {
+		p.observe(reason)
+		return nil
+	}
 	p.finish <- lease.ID
 	if p.finishGate != nil {
 		select {

@@ -1,0 +1,79 @@
+package e2e_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/inferbraid/inferbraid/internal/testutil/mockopenai"
+)
+
+func TestNodeSDK(t *testing.T) {
+	if os.Getenv("INFERBRAID_NODE_E2E") != "1" {
+		t.Skip("install examples/node dependencies and set INFERBRAID_NODE_E2E=1")
+	}
+	barrier := mockopenai.NewBarrier()
+	backend := mockopenai.New(mockopenai.WithStreamFrames(mockopenai.StreamFrame{Content: "first"}), mockopenai.WithFinalFrameBarrier(barrier))
+	addr := startMock(t, backend)
+	process := startConfiguredProcess(t, filepath.Join(t.TempDir(), "node.db"))
+	defer process.stop(t)
+	defer barrier.Release()
+	client := &http.Client{Timeout: 5 * time.Second}
+	const prefix = "/sdk"
+	rev := putConfiguredAtPrefix(t, client, process.adminURL, addr, addr, addr, prefix)
+	release := publishPlan(t, client, process.adminURL, "node", "", rev)
+	waitAdmitted(t, client, process.adminURL, release.CandidateRevision)
+	target, err := url.Parse(process.dataURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	run := func(host, key, status string, args ...string) {
+		t.Helper()
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Host = host
+			r.Header.Set("X-Request-ID", strings.Repeat("a", 32))
+			proxy.ServeHTTP(w, r)
+		}))
+		defer server.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "node", append([]string{"chat.mjs"}, args...)...)
+		cmd.Dir = "../../examples/node"
+		cmd.Env = []string{"INFERBRAID_KEY=" + key, "INFERBRAID_MODEL=mock-gpt", "INFERBRAID_BASE_URL=" + server.URL + prefix + "/v1"}
+		out, err := cmd.CombinedOutput()
+		fields := strings.Fields(string(out))
+		if (err == nil) != (status == "200") || len(fields) != 2 || fields[0] != status || !regexp.MustCompile("^[a-f0-9]{32}$").MatchString(fields[1]) || fields[1] == strings.Repeat("a", 32) || ids[fields[1]] {
+			t.Fatalf("SDK want %s: %s %v", status, out, err)
+		}
+		ids[fields[1]] = true
+	}
+	run("wrong.example.test", configuredAPIKey, "404")
+	run(configuredHost, "invalid", "401")
+	if backend.ChatRequests.Load() != 0 {
+		t.Fatal("rejection reached upstream")
+	}
+	run(configuredHost, configuredAPIKey, "200")
+	run(configuredHost, configuredAPIKey, "200", "--stream", "--cancel")
+	select {
+	case event := <-backend.Cancellations():
+		if !event.Cancelled {
+			t.Fatal("stream not cancelled")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream still running")
+	}
+	if backend.ChatRequests.Load() != 2 {
+		t.Fatal("unexpected upstream count")
+	}
+}

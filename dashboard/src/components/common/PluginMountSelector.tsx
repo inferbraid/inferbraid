@@ -50,6 +50,20 @@ export function PluginMountSelector({
       {!options.length ? (
         <p className="hint">No publishable {category} plugin for stages {stages.join(' / ')} in the current Admin catalog.</p>
       ) : null}
+      {mounts.length > 1 && <ol>{mounts.map((mount, index) => {
+        const movable = (i: number) => options.some(option => !option.retained && option.active === mounts[i]?.active &&
+          schemaForPlugin(catalog, option.active))
+        if (!movable(index)) return null
+        return <li key={index}>{index + 1}. {mount.active}
+          {[-1, 1].map(offset => movable(index + offset) && <button type="button" className="btn" key={offset}
+            onClick={() => {
+              const ordered = mounts.slice()
+              ordered.splice(index, 1)
+              ordered.splice(index + offset, 0, mount)
+              onChange(ordered)
+            }}>{offset < 0 ? 'Move up' : 'Move down'}</button>)}
+        </li>
+      })}</ol>}
       <div className="stack gap-2">
         {options.map((option) => {
           const mount = mounts.find((item) => item.active === option.active)
@@ -59,7 +73,8 @@ export function PluginMountSelector({
                 <input
                   type="checkbox"
                   checked={Boolean(mount)}
-                  disabled={disabled || option.retained}
+                  disabled={disabled || option.retained || !schemaForPlugin(catalog, option.active) ||
+                    (Boolean(mount) && stages.includes('RequestAdmit'))}
                   data-testid={`mount-${option.active}`}
                   onChange={(event) => toggle(option.active, event.target.checked)}
                 />
@@ -69,7 +84,7 @@ export function PluginMountSelector({
                   {option.retained ? <span className="muted block text-[11px]">Existing mount (not offered by the current catalog)</span> : null}
                 </span>
               </label>
-              {mount && !option.retained && (option.catalogPlugin || schemaForPlugin(catalog, option.active) || mount.config !== undefined) ? (
+              {mount && !option.retained && schemaForPlugin(catalog, option.active) ? (
                 <div className="rounded-lg border border-slate-200 p-3" data-testid={`mount-config-${option.active}`}>
                   <SchemaConfigEditor
                     schema={schemaForPlugin(catalog, option.active)}

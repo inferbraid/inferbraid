@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { formatCanonicalHashRoute } from '../lib/hashRoute'
 import { Copy } from 'lucide-react'
 import type { TelemetryRequestLog } from '../api/types'
 import { Drawer } from './Drawer'
@@ -62,6 +63,10 @@ export function RequestLogDrawer({
                 >
                   <Copy size={14} aria-hidden="true" /> {copied ? 'Copied' : 'Copy'}
                 </button>
+                {row.requestId && row.namespace && row.releaseGroup &&
+                  <a onClick={onClose} href={formatCanonicalHashRoute({ view: 'logs', logsFilter: {
+                    requestId: row.requestId, namespace: row.namespace, releaseGroup: row.releaseGroup,
+                  } })}>Execution evidence</a>}
               </dd>
             </div>
             <Row label="Time" value={formatTimestamp(row.tsUnixMs)} />

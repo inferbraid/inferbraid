@@ -48,6 +48,7 @@ export function RouteForm({
   const locked = disabled || busy || readOnlySource || invalidSelect
   const entryOptions = withCurrent(entries ?? [], [route.entryId])
 
+  const [baseline, setBaseline] = useState(route.spec)
   const [extraL1, setExtraL1] = useState<StagePipeline>({})
 
   function patchL1(patch: StagePipeline) {
@@ -58,7 +59,7 @@ export function RouteForm({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    if (locked) return
+    if (locked || conflict) return
     if (l1Preset === 'weights-failover' &&
         (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > maxEditableL1FailoverAttempts)) {
       setFormError(`Failover attempts must be an integer from 1 to ${maxEditableL1FailoverAttempts}.`)
@@ -93,6 +94,8 @@ export function RouteForm({
       const savedRoute = await onSave(next, revision)
       setRevision(savedRoute.meta.revision)
       setDraft({ ...savedRoute.spec })
+      setBaseline(savedRoute.spec)
+      setExtraL1({})
       setL1Preset(l1PresetForPipeline(savedRoute.spec.l1Pipeline, savedRoute.spec.targets ?? []))
       setMaxAttempts(failoverMaxAttempts(savedRoute.spec.l1Pipeline))
       setConflict(null)
@@ -246,13 +249,23 @@ export function RouteForm({
       {invalidSelect ? <p role="alert">Read-only. Expected at most one explicit L1 Select mount.</p>
         : select.length ? <p>L1 Select · {select[0].active} (preserved)</p> : null}
       <PluginMountSelector
+        label="Request admission"
+        catalog={builtinPlugins}
+        category="l1"
+        stages={['RequestAdmit']}
+        mounts={draft.requestAdmitPipeline ?? []}
+        onChange={requestAdmitPipeline => { setDraft({ ...draft, requestAdmitPipeline }); setSaved(false) }}
+        disabled={locked}
+        testId="request-admission"
+      />
+      <PluginMountSelector
         label="L1 Filter plugins (catalog-driven)"
         catalog={builtinPlugins}
         category="l1"
         stages={['Filter']}
         mounts={draft.l1Pipeline?.filter ?? []}
         onChange={(mounts) => patchL1({ filter: mounts })}
-        disabled={locked || l1Preset === 'custom'}
+        disabled={locked}
         description="Only publishable L1 plugins declaring the Filter stage appear here; configuration uses the same Schema editor as the plugin center."
         testId="route-l1-mounts"
       />
@@ -289,7 +302,16 @@ export function RouteForm({
       {formError && !conflict ? <p className="error" role="alert">{formError}</p> : null}
       {saved ? <p className="ok" role="status">Draft saved. Publish a release to apply the change.</p> : null}
       <div className="border-t border-slate-200 pt-3">
-        <button type="submit" className="btn btn-primary" disabled={locked}>
+        <button type="button" className="btn" disabled={locked || Boolean(conflict)} onClick={() => {
+          setDraft(baseline)
+          setExtraL1({})
+          setL1Preset(l1PresetForPipeline(baseline.l1Pipeline, baseline.targets ?? []))
+          setMaxAttempts(failoverMaxAttempts(baseline.l1Pipeline))
+          setFormError(null)
+          setSaved(false)
+        }}>Discard edits</button>
+        {conflict && <button className="btn" type="button" onClick={() => window.location.reload()}>Reload and review</button>}
+        <button type="submit" className="btn btn-primary" disabled={locked || Boolean(conflict)}>
           {busy ? 'Saving…' : 'Save draft'}
         </button>
       </div>

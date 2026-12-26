@@ -53,6 +53,8 @@
 
 推理响应在首次写入前附带宿主随机生成的 `X-Request-ID`，覆盖错误、未匹配路由和 SSE。ID 不授予查询权限。宿主可选的内部缓冲区分别记录固定版本的执行、接收者和传输证据。调度可能在工作线程返回前超时。缺失的记录或版本保持未知。缓冲区超限即丢弃，不保证持久交付。
 
+[Node SDK 与代理验证](../examples/node/README.zh-CN.md)覆盖本地已发布 Chat 入口。Dashboard 执行与影响查询需兼容的 Admin 支持。
+
 ### Admin 发布可见范围
 
 `GET /admin/v1/capabilities` 返回短时有效、不可缓存的当前授权视图。除 `telemetry.overview`、`telemetry.logs`、`telemetry.executions`、`telemetry.callerKeyStats`、`observer.export` 外，功能键使用动作名。缺少功能键不授予权限，空范围列表需配合全域标志判断。查询能力指内置读取接口，来源版本标识该接口的契约版本。缺少证据时，实际应用、时间覆盖、水位和丢弃数返回 null。暂不支持导出。每次请求均重新鉴权。
