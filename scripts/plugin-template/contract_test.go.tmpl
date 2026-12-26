@@ -1,0 +1,239 @@
+package main
+
+import (
+	"context"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	pb "MODULEPATH/api/plugin/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+)
+
+func socket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ib-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return filepath.Join(dir, "rpc")
+}
+
+func connect(t *testing.T, intercept grpc.UnaryServerInterceptor) (*grpc.ClientConn, context.CancelFunc, <-chan error) {
+	t.Helper()
+	path := socket(t)
+	ln, cleanup, err := listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	srv := newServer(intercept)
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() { result <- serve(ctx, srv, ln); close(result) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-result; err != nil {
+			t.Error(err)
+		}
+	})
+	conn, err := grpc.NewClient("unix://"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn, cancel, result
+}
+
+func request() *pb.L2DecisionRequest {
+	return &pb.L2DecisionRequest{Config: []byte("{}"), Candidates: []*pb.Candidate{{Id: "first"}, {Id: "preferred"}}}
+}
+
+// The example host supports no required extensions.
+func compatible(d *pb.DescribeResponse) bool {
+	return d != nil && len(d.RequiredCapabilities) == 0
+}
+
+func TestContract(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, _ := connect(t, nil)
+	info, l2 := pb.NewPluginInfoClient(conn), pb.NewL2Client(conn)
+	d, err := info.Describe(ctx, &pb.DescribeRequest{})
+	if err != nil || d.Name != "NAMEHERE" || d.Version != "v1" || d.ImplementationId != "example/NAMEHERE/1" || d.Category != "l2" || d.Runtime != "grpc" || d.ContractVersion != "inferbraid.plugin.v1" || d.CarrierVersion != d.ContractVersion || len(d.Stages) != 1 || d.Stages[0] != "Score" || !compatible(d) {
+		t.Fatalf("Describe: %v %v", d, err)
+	}
+	for _, raw := range []string{"{}", "", "null", "[]", "{", "{} {}", `{"unknown":1}`} {
+		r, err := info.ValidateConfig(ctx, &pb.ValidateConfigRequest{Config: []byte(raw)})
+		if err != nil || r.Ok != (raw == "{}") || (!r.Ok && r.Reason == "") {
+			t.Fatalf("ValidateConfig(%q): %v %v", raw, r, err)
+		}
+		req := request()
+		req.Config = []byte(raw)
+		out, err := l2.Score(ctx, req)
+		if raw == "{}" {
+			if err != nil || len(out.Scores) != 1 || out.Scores[0].CandidateId != "first" || out.Scores[0].Score != 1 {
+				t.Fatalf("Score: %v %v", out, err)
+			}
+		} else if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("Score(%q): %v", raw, err)
+		}
+	}
+	req := request()
+	req.Candidates = nil
+	if _, err := l2.Score(ctx, req); status.Code(err) != codes.InvalidArgument {
+		t.Fatal("empty candidates", err)
+	}
+	req.Config = make([]byte, 1<<20)
+	if _, err := l2.Score(ctx, req); status.Code(err) != codes.ResourceExhausted {
+		t.Fatal("message limit", err)
+	}
+}
+
+// These fixtures are linked only into the test binary.
+func batch(mode string) []*pb.CandidateScore {
+	score := func(id string, v float64) *pb.CandidateScore { return &pb.CandidateScore{CandidateId: id, Score: v} }
+	switch mode {
+	case "nan":
+		return []*pb.CandidateScore{score("first", math.NaN())}
+	case "positive_inf":
+		return []*pb.CandidateScore{score("first", math.Inf(1))}
+	case "negative_inf":
+		return []*pb.CandidateScore{score("first", math.Inf(-1))}
+	case "below":
+		return []*pb.CandidateScore{score("first", -0.1)}
+	case "above":
+		return []*pb.CandidateScore{score("first", 1.1)}
+	case "duplicate":
+		return []*pb.CandidateScore{score("first", 0), score("first", 1)}
+	case "unknown":
+		return []*pb.CandidateScore{score("unknown", 1)}
+	case "empty_required":
+		return nil
+	case "zero":
+		return []*pb.CandidateScore{score("first", 0), score("preferred", 1)}
+	case "partial":
+		return []*pb.CandidateScore{score("preferred", 0.5)}
+	case "normal":
+		return []*pb.CandidateScore{score("first", 0.25), score("preferred", 0.75)}
+	default:
+		panic("unknown fixture")
+	}
+}
+
+func TestWireFixtures(t *testing.T) {
+	for _, mode := range []string{"nan", "positive_inf", "negative_inf", "below", "above", "duplicate", "unknown", "empty_required", "zero", "partial", "normal", "capability"} {
+		t.Run(mode, func(t *testing.T) {
+			conn, _, _ := connect(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+				if mode == "capability" {
+					d, _ := (plugin{}).Describe(ctx, &pb.DescribeRequest{})
+					d.RequiredCapabilities = []string{"unknown.required"}
+					return d, nil
+				}
+				return &pb.ScoreResponse{Scores: batch(mode)}, nil
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if mode == "capability" {
+				d, err := pb.NewPluginInfoClient(conn).Describe(ctx, &pb.DescribeRequest{})
+				if err != nil || compatible(d) {
+					t.Fatal("missing required capability", err)
+				}
+				return
+			}
+			out, err := pb.NewL2Client(conn).Score(ctx, request())
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]bool{}
+			valid := len(out.Scores) > 0
+			for _, s := range out.Scores {
+				valid = valid && !seen[s.CandidateId] && (s.CandidateId == "first" || s.CandidateId == "preferred") && s.Score >= 0 && s.Score <= 1
+				seen[s.CandidateId] = true
+			}
+			if valid != (mode == "zero" || mode == "partial" || mode == "normal") {
+				t.Fatalf("unexpected batch %v", out)
+			}
+		})
+	}
+}
+
+func TestCancellation(t *testing.T) {
+	for _, mode := range []string{"cancel", "timeout", "stop"} {
+		t.Run(mode, func(t *testing.T) {
+			started, ended := make(chan struct{}), make(chan struct{})
+			conn, stop, done := connect(t, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+				close(started)
+				<-ctx.Done()
+				defer close(ended)
+				return next(ctx, req)
+			})
+			timeout := 5 * time.Second
+			if mode == "timeout" {
+				timeout = 500 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			result := make(chan codes.Code, 1)
+			go func() { _, err := pb.NewL2Client(conn).Score(ctx, request()); result <- status.Code(err) }()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("RPC never started")
+			}
+			want := codes.DeadlineExceeded
+			switch mode {
+			case "cancel":
+				cancel()
+				want = codes.Canceled
+			case "stop":
+				stop()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("unbounded stop")
+				}
+				want = codes.Unavailable
+			}
+			if code := <-result; code != want {
+				t.Fatalf("got %v, want %v", code, want)
+			}
+			select {
+			case <-ended:
+			case <-time.After(time.Second):
+				t.Fatal("handler did not exit")
+			}
+		})
+	}
+}
+
+func TestListener(t *testing.T) {
+	path := socket(t)
+	ln, cleanup, err := listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+	if err := serve(t.Context(), grpc.NewServer(), ln); err == nil {
+		t.Fatal("lost Serve error")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	if b, err := os.ReadFile(path); err != nil || string(b) != "keep" {
+		t.Fatal("replacement removed")
+	}
+}

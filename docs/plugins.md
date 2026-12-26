@@ -127,3 +127,27 @@ Run `bash examples/plugins/redis-rate-limit/run.sh` to exercise two real example
 ## 6. Compare pool policies
 
 Run `go test -v ./tests/e2e/full -run 'TestPolicyBaseline|TestRestrictedSelect'` on Linux. The second test runs a local gRPC test plugin. Two concurrent gateways use different configurations to filter two positive-weight pools. With no cost hint the test selector chooses its only remaining candidate. Zero-weight, filtered, unknown and empty IDs, timeouts and a disconnect during Select produce zero upstream calls. The reduced hint projection applies only to Select, not Match or Filter. The first compares offline policy decisions on 3,000 synthetic requests with equal weights. Every tenth request uses the weighted result to simulate missing hints. Mean (cost units, latency hint in ms, capacity units) was (2.01, 49.80, 46.57) for weighted, (1.10, 77.00, 22.88) for minimum cost, (2.90, 23.00, 31.88) for minimum latency and (2.00, 50.00, 85.88) for maximum capacity. These are declared pool hints, not measured performance or billing. The selector owns any fallback on missing hints. The host rejects invalid results.
+
+## Try the standalone Score scaffold
+
+Run from the repository root in an isolated Unix environment with Go 1.26.0 and
+`sha256sum` or `shasum`. Only run third-party builds and tests in isolation.
+
+```bash
+dir="$(mktemp -d)/my scorer"
+scripts/plugin-tool.sh init demo-score "$dir"
+scripts/plugin-tool.sh test "$dir"
+(cd "$dir" && GOWORK=off go run .)
+```
+
+The module includes checksum-pinned public Go bindings. It needs a Go module
+proxy or cache for gRPC and its dependencies. Keep the copied bindings in a
+separate process from Core to avoid registering the same descriptors twice.
+The example accepts only `{}` and gives the first candidate a score of 1.
+It prints its private socket path on startup. For a custom `-socket`, use an
+unused path in your own mode-0700 directory. SIGTERM allows one second for
+in-flight calls before forced stop. The example limits inbound RPCs to 1 MiB.
+
+Run `scripts/test-plugin-tool.sh` to exercise the CLI with fresh caches and the
+race detector. The generated tests check local RPC behavior and malformed wire
+fixtures. Gateway rejection and upstream counts require separate Linux E2E tests.

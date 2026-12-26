@@ -113,3 +113,23 @@ go test -v -count=1 ./tests/e2e/full -run '^TestExternalGovernanceThroughGateway
 ## 6. 对比选池策略
 
 Linux 下执行 `go test -v ./tests/e2e/full -run 'TestPolicyBaseline|TestRestrictedSelect'`。后者用本地 gRPC 测试插件，让两个网关并发使用不同配置过滤两个正权池。缺少成本提示时，测试选择器回退到唯一剩余候选。零权重池、已过滤池、未知或空 ID、超时及 Select 中途断连均验证零上游调用。提示字段收窄仅适用于 Select，不能推广到 Match 或 Filter。前者离线模拟 3,000 个等权请求，每十次用一次加权结果模拟提示缺失。平均值按成本单位、延迟提示毫秒数、容量单位排列。加权为（2.01，49.80，46.57），最低成本为（1.10，77.00，22.88），最低延迟为（2.90，23.00，31.88），最大容量为（2.00，50.00，85.88）。这些值来自池声明，不代表实测性能或账单。提示缺失时由选择插件决定回退策略，宿主拒绝非法结果。
+
+## 试用独立 Score 脚手架
+
+在隔离的 Unix 环境中，从仓库根目录执行以下命令。需要 Go 1.26.0 及
+`sha256sum` 或 `shasum`。第三方构建与测试只能在隔离环境执行。
+
+```bash
+dir="$(mktemp -d)/my scorer"
+scripts/plugin-tool.sh init demo-score "$dir"
+scripts/plugin-tool.sh test "$dir"
+(cd "$dir" && GOWORK=off go run .)
+```
+
+独立模块内含按校验和锁定的公开 Go 绑定，gRPC 等依赖需要 Go 模块代理或缓存。
+请与 Core 分进程运行，避免重复注册描述符。示例仅接受 `{}`，给首个候选打 1 分。
+启动时打印私有 socket 路径。自定义 `-socket` 时，请在自己拥有的 0700 目录下指定未占用的路径。
+收到 SIGTERM 后最多等待一秒，再强制停止未完成调用。示例限制入站 RPC 为 1 MiB。
+
+运行 `scripts/test-plugin-tool.sh` 可用空缓存和竞态检测器验证 CLI。
+生成的测试覆盖本地 RPC 和非法返回夹具。网关拒绝行为及上游调用次数需另跑 Linux E2E。
