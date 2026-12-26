@@ -65,7 +65,7 @@ func TestSplitTelemetryIngestAndControlPlaneOutage(t *testing.T) {
 	release := publish(t, writer, cpAdminURL, "split-telemetry-release", "", revisions)
 	waitAdminJSON(t, adminClient, cpAdminURL+"/admin/v1/status", "telemetry DP admitted the release", func(status controlStatus) bool {
 		return status.CommittedRevision == release.CandidateRevision && status.Converged &&
-			status.member(splitTelemetryDPID).admitted(release.CandidateRevision)
+			status.Summary.Registered == 1 && status.Summary.Admitted == 1 && status.Summary.Applied == 1
 	})
 	waitProcessStatus(t, dataClient, dpURL+"/readyz", dp, http.StatusOK)
 

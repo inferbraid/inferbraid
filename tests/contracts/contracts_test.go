@@ -261,6 +261,7 @@ func TestAdminPathsDeclarePermissions(t *testing.T) {
 		"/admin/v1/snapshot",
 		"/admin/v1/diagnostics/explain",
 		"/admin/v1/namespaces/{ns}/diagnostics/probe-upstream",
+		"/admin/v1/capabilities",
 		"/admin/v1/telemetry/status",
 		"/admin/v1/telemetry/overview",
 		"/admin/v1/telemetry/logs",

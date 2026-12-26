@@ -78,11 +78,11 @@ paths:
                   store: { type: string, description: Control-plane Store driver. }
   /admin/v1/status:
     get:
-      summary: Aggregate release-group and instance status
+      summary: Read release-group progress
       description: >
         Both modes return releaseGroups. The merged control plane also exposes
         local apply, readiness, and admission state. The split control plane
-        reports coordinator state and its known data-plane members.
+        reports coordinator state and aggregate member counts.
       x-inferbraid-permission: status.read
       responses:
         "200":
@@ -103,8 +103,8 @@ paths:
                 $ref: "#/components/schemas/ListenerError"
   /admin/v1/release-groups/{group}/status:
     get:
-      summary: Read the coordinator snapshot for a release group
-      description: This is the detailed group snapshot, not an item from the aggregate status response.
+      summary: Read the status summary for a release group
+      description: Use memberSummary for aggregate progress and authorized release operations for history. The Operator receives a separate limited membership projection.
       x-inferbraid-permission: status.read
       parameters:
         - in: path
@@ -113,7 +113,7 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: Coordinator snapshot for the served release group
+          description: Status summary for the served release group
           content:
             application/json:
               schema:
@@ -341,9 +341,48 @@ paths:
                 $ref: "#/components/schemas/APIError"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /admin/v1/capabilities:
+    get:
+      summary: Read only the authenticated caller's authorized feature scopes
+      x-inferbraid-permission: authenticated
+      responses:
+        "200":
+          description: Absent features are unauthorized. Null facts are unknown. The view grants no rights.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asOf, expiresAt, features]
+                properties:
+                  asOf: {type: string, format: date-time}
+                  expiresAt: {type: string, format: date-time}
+                  features:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [actions, namespaces, releaseGroups, allNamespaces, allReleaseGroups, filters, supported, enabled, applied, queryable, sourceVersion, coverage, watermark, dropped, reason]
+                      properties:
+                        actions: {type: array, items: {type: string}}
+                        namespaces: {type: array, items: {type: string}}
+                        releaseGroups: {type: array, items: {type: string}}
+                        allNamespaces: {type: boolean}
+                        allReleaseGroups: {type: boolean}
+                        filters: {type: array, items: {type: string}}
+                        supported: {type: boolean, nullable: true}
+                        enabled: {type: boolean, nullable: true}
+                        applied: {type: boolean, nullable: true}
+                        queryable: {type: boolean, nullable: true}
+                        sourceVersion: {type: string, nullable: true}
+                        coverage: {type: object, nullable: true}
+                        watermark: {type: string, nullable: true}
+                        dropped: {type: integer, nullable: true}
+                        reason: {type: string, nullable: true}
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /admin/v1/telemetry/status:
     get:
       summary: Read built-in telemetry persistence status
+      description: Also requires status.read.
       x-inferbraid-permission: telemetry.read
       responses:
         "200":
@@ -974,7 +1013,7 @@ paths:
               $ref: "#/components/schemas/PreviewRequest"
       responses:
         "200":
-          description: Candidate plan and diff
+          description: Candidate identity, declaration references, route keys and capability requirements. Execution data is omitted. The digest identifies the internal plan.
           content:
             application/json:
               schema:
@@ -1012,6 +1051,7 @@ paths:
           $ref: "#/components/responses/Unavailable"
     post:
       summary: Create an idempotent release
+      description: Requires read access to all involved resources and whole-group replacement authority. Historical targets also require release.rollback and an exact committed selection set. Revoked dependencies return HTTP 422 with issue code dependency_revoked and omit version identifiers.
       security: *adminWriteSecurity
       x-inferbraid-permission: releases.create
       requestBody:
@@ -1281,7 +1321,7 @@ components:
         error: { type: string, description: Last local runtime error when present. }
     SplitStatus:
       type: object
-      required: [serviceIdentity, releaseGroup, candidate, committedRevision, committedPlanDigest, committedAt, converged, unconvergedSeconds, releaseGroups, dataPlanes, endpointWatermarks, observationWatermarks, revocationWatermark, drainProgress]
+      required: [serviceIdentity, releaseGroup, candidate, committedRevision, committedPlanDigest, committedAt, converged, unconvergedSeconds, releaseGroups, memberSummary, endpointWatermarks, observationWatermarks, revocationWatermark]
       properties:
         serviceIdentity: { type: string }
         releaseGroup: { type: string }
@@ -1299,10 +1339,8 @@ components:
         unconvergedSeconds: { type: number, minimum: 0 }
         releaseGroups:
           $ref: "#/components/schemas/StatusReleaseGroups"
-        dataPlanes:
-          type: array
-          items:
-            $ref: "#/components/schemas/ReleaseGroupMember"
+        memberSummary:
+          $ref: "#/components/schemas/MemberSummary"
         endpointWatermarks:
           type: array
           description: Currently empty; this field does not report endpoint freshness.
@@ -1312,12 +1350,14 @@ components:
           description: Currently empty; this field does not report observation freshness.
           items: {}
         revocationWatermark: { type: integer, minimum: 0 }
-        drainProgress:
-          type: object
-          description: Retained plan references keyed by revision; not proof of traffic isolation or completed drain.
-          additionalProperties:
-            type: array
-            items: { type: string }
+    MemberSummary:
+      type: object
+      description: Snapshot counts for the committed revision and digest. A registered session alone does not prove application or admission.
+      required: [registered, applied, admitted]
+      properties:
+        registered: {type: integer, minimum: 0}
+        applied: {type: integer, minimum: 0}
+        admitted: {type: integer, minimum: 0}
     ControlPlaneDiagnostics:
       type: object
       required: [status, limits, sideEffects]
@@ -2284,10 +2324,6 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Issue"
-        members:
-          type: array
-          items:
-            $ref: "#/components/schemas/ReleaseMemberStatus"
         committedAt: { type: string, format: date-time, description: Persistent coordinator commit time; omitted for uncommitted releases. }
         history:
           type: array
@@ -2306,151 +2342,42 @@ components:
         status: { type: string }
         at: { type: string, format: date-time }
         reason: { type: string }
-    ReleaseMemberStatus:
-      type: object
-      required: [instanceId, sessionGeneration, prepared]
-      properties:
-        instanceId: { type: string }
-        sessionGeneration: { type: string }
-        prepared: { type: boolean }
-        appliedRevision: { type: string }
     ReleaseGroupSnapshot:
       type: object
-      required: [releaseGroup, committedRevision, committedPlanDigest, revocationWatermark, members, releases, commitRecords, planReferences]
+      required: [releaseGroup, committedRevision, committedPlanDigest, revocationWatermark, memberSummary, releases, commitRecords, planReferences]
       properties:
         releaseGroup: { type: string }
         committedRevision: { type: string }
         committedPlanDigest: { type: string }
         revocationWatermark: { type: integer, minimum: 0 }
+        memberSummary:
+          $ref: "#/components/schemas/MemberSummary"
         members:
           type: object
+          description: Only for a bound Operator. Keys are response-local, and admission receipts cannot authorize control operations.
           additionalProperties:
             $ref: "#/components/schemas/ReleaseGroupMember"
-        releases:
-          type: object
-          description: Durable coordinator records keyed by release ID. These are not the public Release response objects.
-          additionalProperties:
-            $ref: "#/components/schemas/ReleaseGroupRecord"
-        commitRecords:
-          type: array
-          nullable: true
-          items:
-            $ref: "#/components/schemas/ReleaseGroupCommit"
-        planReferences:
-          type: object
-          additionalProperties:
-            type: array
-            items: { type: string }
-        warming:
-          $ref: "#/components/schemas/ReleaseGroupWarming"
-        error:
-          type: string
-          description: Last coordinator snapshot load error, when present.
+        releases: {type: object, maxProperties: 0}
+        commitRecords: {type: array, maxItems: 0, items: {type: object}}
+        planReferences: {type: object, maxProperties: 0}
     ReleaseGroupMember:
       type: object
-      required: [instanceId, sessionGeneration, appliedRevision, appliedPlanDigest, admissionGeneration, admissionRevision, state, selectedSyncVersion]
+      additionalProperties: false
+      required: [appliedRevision, appliedPlanDigest, admissionRevision, state]
       properties:
-        instanceId: { type: string }
-        sessionGeneration: { type: string }
-        appliedRevision: { type: string }
-        appliedPlanDigest: { type: string }
-        awaitingApply:
-          type: boolean
-          description: This session has not confirmed the last recorded applied plan.
-        admissionGeneration: { type: string }
-        admissionRevision: { type: string }
-        state: { type: string }
-        selectedSyncVersion: { type: string }
-        planVersions:
-          type: array
-          items: { type: string }
-        capabilities:
-          type: array
-          items: { type: string }
+        state: {type: string}
+        appliedRevision: {type: string}
+        appliedPlanDigest: {type: string}
+        admissionRevision: {type: string}
+        admissionGeneration: {type: string, description: Process-local opaque proof of admission for the v1 Operator.}
     ReleaseGroupPrepare:
       type: object
-      required: [releaseId, releaseGroup, candidateRevision, planDigest, admissionGeneration, sessionGeneration]
+      required: [releaseId, releaseGroup, candidateRevision, planDigest]
       properties:
         releaseId: { type: string }
         releaseGroup: { type: string }
         candidateRevision: { type: string }
         planDigest: { type: string }
-        admissionGeneration: { type: string }
-        sessionGeneration: { type: string }
-    ReleaseGroupPrepared:
-      type: object
-      required: [releaseId, candidateRevision, planDigest, admissionGeneration, sessionGeneration]
-      properties:
-        releaseId: { type: string }
-        candidateRevision: { type: string }
-        planDigest: { type: string }
-        admissionGeneration: { type: string }
-        sessionGeneration: { type: string }
-    ReleaseGroupWarming:
-      type: object
-      description: Coordinator view of the current in-flight candidate, when present.
-      required: [prepare, gateMembers, preparedAcks, committed]
-      properties:
-        prepare:
-          $ref: "#/components/schemas/ReleaseGroupPrepare"
-        gateMembers:
-          type: array
-          items: { type: string }
-        preparedAcks:
-          type: object
-          additionalProperties:
-            $ref: "#/components/schemas/ReleaseGroupPrepared"
-        committed: { type: boolean }
-    ReleaseGroupRecord:
-      type: object
-      required: [releaseId, releaseGroup, baseRevision, candidateRevision, planDigest, warmDeadline, revocationWatermark, status, gate, preparedAcks, history]
-      properties:
-        releaseId: { type: string }
-        requestId: { type: string }
-        inputFingerprint: { type: string }
-        releaseGroup: { type: string }
-        baseRevision: { type: string }
-        candidateRevision: { type: string }
-        planDigest: { type: string }
-        plan: { type: string, format: byte, description: "Base64-encoded stored plan bytes, when present. Unlike the preview plan, this field is not a JSON object." }
-        warmDeadline: { type: string, format: date-time }
-        revocationWatermark: { type: integer, minimum: 0 }
-        status: { type: string }
-        failureReason: { type: string }
-        gate:
-          type: object
-          additionalProperties:
-            type: object
-            required: [instanceId, sessionGeneration, admissionGeneration]
-            properties:
-              instanceId: { type: string }
-              sessionGeneration: { type: string }
-              admissionGeneration: { type: string }
-        preparedAcks:
-          type: object
-          additionalProperties:
-            $ref: "#/components/schemas/ReleaseGroupPrepared"
-        history:
-          type: array
-          nullable: true
-          items:
-            type: object
-            required: [status, at]
-            properties:
-              status: { type: string }
-              at: { type: string, format: date-time }
-              reason: { type: string }
-        committedAt: { type: string, format: date-time }
-    ReleaseGroupCommit:
-      type: object
-      required: [releaseId, baseRevision, desiredRevision, planDigest, committedAt, revocationWatermark]
-      properties:
-        releaseId: { type: string }
-        baseRevision: { type: string }
-        desiredRevision: { type: string }
-        planDigest: { type: string }
-        committedAt: { type: string, format: date-time }
-        revocationWatermark: { type: integer, minimum: 0 }
     Issue:
       type: object
       required: [code, message]

@@ -269,8 +269,31 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 		{Namespace: "default", Kind: "BackendPool", Name: "pool-a", Revision: set.poolA},
 		{Namespace: "default", Kind: "BackendPool", Name: "pool-b", Revision: set.poolB},
 	}
+	var committedV1 []adminv1.ResourceSelection
+	reject := func(id, base string, selected []adminv1.ResourceSelection) {
+		t.Helper()
+		for _, path := range []string{"/admin/v1/releases/preview", "/admin/v1/releases"} {
+			var body any = adminv1.PreviewRequest{ReleaseGroup: fullGroup, BaseRevision: base, Selections: selected}
+			if path == "/admin/v1/releases" {
+				body = adminv1.ReleaseRequest{RequestID: id, ReleaseGroup: fullGroup, BaseRevision: base, Selections: selected}
+			}
+			res := adminRequest(t, client, http.MethodPost, process.admin+path, "", body)
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusForbidden {
+				t.Fatalf("%s %s status=%d, want forbidden", path, id, res.StatusCode)
+			}
+		}
+		waitAdmitted(t, client, process.admin, base)
+	}
 	publish := func(id, base string) string {
 		t.Helper()
+		preview := adminRequest(t, client, http.MethodPost, process.admin+"/admin/v1/releases/preview", "", adminv1.PreviewRequest{ReleaseGroup: fullGroup, BaseRevision: base, Selections: governanceSelections})
+		var candidate adminv1.PreviewResponse
+		previewErr := json.NewDecoder(preview.Body).Decode(&candidate)
+		_ = preview.Body.Close()
+		if previewErr != nil || preview.StatusCode != 200 || candidate.Plan.Revision == "" || candidate.Plan.Digest == "" {
+			t.Fatalf("%s preview %d: %v", id, preview.StatusCode, previewErr)
+		}
 		baselineResponse := adminRequest(t, client, http.MethodPost, process.admin+"/admin/v1/releases", "",
 			adminv1.ReleaseRequest{
 				RequestID: id, BaseRevision: base, ReleaseGroup: fullGroup,
@@ -285,7 +308,20 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 		if baselineResponse.StatusCode != http.StatusAccepted {
 			t.Fatalf("publish status=%d body=%s", baselineResponse.StatusCode, baselineBody)
 		}
+		if baseline.CandidateRevision != candidate.Plan.Revision || baseline.PlanDigest != candidate.Plan.Digest {
+			t.Fatalf("%s diverged from preview", id)
+		}
 		waitAdmitted(t, client, process.admin, baseline.CandidateRevision)
+		if id == "baseline" {
+			detail := adminRequest(t, client, http.MethodGet, process.admin+"/admin/v1/releases/"+baseline.ID, "", nil)
+			var record adminv1.Release
+			err := json.NewDecoder(detail.Body).Decode(&record)
+			_ = detail.Body.Close()
+			if err != nil || detail.StatusCode != 200 || record.CandidateRevision != baseline.CandidateRevision || len(record.Selections) != 5 {
+				t.Fatalf("unexpected committed selection set: %v %+v", err, record)
+			}
+			committedV1 = record.Selections
+		}
 
 		return baseline.CandidateRevision
 	}
@@ -412,8 +448,12 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	route.Targets = append(route.Targets, adminv1.RouteTarget{Pool: "pool-b", Weight: 0})
 	route.L1Pipeline = adminv1.StagePipeline{Failover: []adminv1.PluginMount{{Active: "failover@builtin", Config: json.RawMessage(`{"order":["pool-a","pool-b"],"maxAttempts":2,"retryOn":["*"]}`)}}}
 	governanceSelections[3].Revision = putDeclaration(t, client, routeURL, set.route, route)
+	originalAdmit := governanceSelections[0]
 	governanceSelections[0].Name = "admit@v2"
 	governanceSelections[0].Revision = v2Rev
+	// The v1 declaration is still live while its stream drains.
+	reject("cropped-upgrade", v1, governanceSelections)
+	governanceSelections = append(governanceSelections, originalAdmit)
 	v2 := publish("upgrade", v1)
 	send(200)
 	terminal(reported(1, 2, 3), 2)
@@ -438,8 +478,11 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	awaitGovernance(t, func() bool { return strings.Contains(read(admitSocket), "release v1-6\n") })
 	governanceSelections[4] = originalPool
 	governanceSelections[3] = original
-	governanceSelections[0].Name = "admit@v1"
-	governanceSelections[0].Revision = admitRev
+	governanceSelections[0] = originalAdmit
+	// The original input included unused pool-b. Only the exact committed
+	// selection set is a rollback target, even for a fully authorized caller.
+	reject("overselected-rollback", v2, governanceSelections[:len(governanceSelections)-1])
+	governanceSelections = committedV1
 	rollback := publish("rollback", v2)
 	if rollback == v1 || rollback == v2 {
 		t.Fatal("rollback reused revision")

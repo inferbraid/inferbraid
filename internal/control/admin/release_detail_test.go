@@ -33,11 +33,11 @@ func newReleaseDetailServer(t *testing.T, coordinator any) *admin.Server {
 	server.Tokens = map[string]admin.TokenGrant{
 		"full": {
 			Subject:     "full",
-			Permissions: map[string]bool{adminv1.PermissionReleaseRead: true},
+			Permissions: map[string]bool{adminv1.PermissionReleaseRead: true, adminv1.PermissionPoolRead: true, adminv1.PermissionEntryRead: true},
 		},
 		"scoped": {
 			Subject:       "scoped",
-			Permissions:   map[string]bool{adminv1.PermissionReleaseRead: true},
+			Permissions:   map[string]bool{adminv1.PermissionReleaseRead: true, adminv1.PermissionPoolRead: true, adminv1.PermissionEntryRead: true},
 			Namespaces:    map[string]bool{"default": true},
 			ReleaseGroups: map[string]bool{"local": true},
 		},
@@ -93,7 +93,7 @@ func TestHandleGetReleaseProjectsCommittedHistoryAndSelections(t *testing.T) {
 	}
 	if len(detail.History) != 2 || detail.History[0].Status != "Warming" ||
 		detail.History[0].At != eventAt.Format(time.RFC3339Nano) ||
-		detail.History[1].Reason != "gate satisfied" {
+		detail.History[1].Reason != "" {
 		t.Fatalf("history = %+v", detail.History)
 	}
 	if len(detail.Selections) != 2 {

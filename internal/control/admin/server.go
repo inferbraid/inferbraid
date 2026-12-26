@@ -12,7 +12,6 @@ import (
 	"github.com/inferbraid/inferbraid/internal/control/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/control/compiler"
 	"github.com/inferbraid/inferbraid/internal/control/discovery"
-	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/control/telemetry"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
@@ -77,6 +76,7 @@ func New(st store.Store, reg *registry.Registry) *Server {
 func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.Mux.HandleFunc("GET /readyz", s.handleReadyz)
+	s.Mux.HandleFunc("GET /admin/v1/capabilities", s.handleCapabilities)
 	s.Mux.HandleFunc("GET /admin/v1/version", s.handleVersion)
 	s.Mux.HandleFunc("GET /admin/v1/plugins", s.handlePlugins)
 	s.Mux.HandleFunc("GET /admin/v1/status", s.handleStatus)
@@ -277,19 +277,29 @@ func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "release_group_not_found"})
 		return
 	}
-	snap := reader.Snapshot()
+	snap, err := groupSnapshot(r.Context(), reader)
+	if err != nil {
+		writeAPIError(w, unavailableError("release status unavailable"))
+		return
+	}
 	if group == "" || snap.ReleaseGroup != group {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "release_group_not_found"})
 		return
 	}
-	if grant.AllowCRDSource || len(grant.Namespaces)+len(grant.ReleaseGroups) > 0 {
-		snap.Releases = map[string]release.ReleaseRecord{}
-		snap.CommitRecords = []release.CommitRecord{}
-		snap.PlanReferences = map[string][]string{}
-		snap.Warming = nil
-		snap.Error = ""
+	if snap.Error != "" {
+		writeAPIError(w, unavailableError("release status unavailable"))
+		return
 	}
-	writeJSON(w, http.StatusOK, snap)
+	out := map[string]any{
+		"releaseGroup": group, "committedRevision": snap.CommittedRevision,
+		"committedPlanDigest": snap.CommittedPlanDigest, "revocationWatermark": snap.RevocationWatermark,
+		"memberSummary": GroupProgress(snap),
+		"releases":      map[string]any{}, "commitRecords": []any{}, "planReferences": map[string]any{},
+	}
+	if grant.AllowCRDSource {
+		out["members"] = operatorProgress(snap)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func allPermissions() map[string]bool {

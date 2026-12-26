@@ -454,3 +454,10 @@ func jsonValue(t *testing.T, raw string) any {
 	}
 	return value
 }
+
+func TestAdminCapabilityView(t *testing.T) {
+	doc := loadAdminOpenAPI(t)
+	const path = "/admin/v1/capabilities"
+	res := adminCall(t, newAdminContractServer(t).Handler(), http.MethodGet, path, "", http.StatusOK)
+	checkAdminResponse(t, doc.Paths.Find(path).Get, res)
+}

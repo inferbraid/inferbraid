@@ -11,7 +11,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -164,7 +163,7 @@ func (s *releaseSubmitter) Submit(
 		Plan:              raw,
 		WarmDeadline:      time.Now().UTC().Add(30 * time.Second),
 		WriterGeneration:  admin.PublicationGeneration(ctx),
-		Authorize:         func(ctx context.Context, tx store.Txn) error { return admin.GuardPublication(ctx, tx, request) },
+		Authorize:         func(ctx context.Context, tx store.Txn) error { return admin.GuardCandidate(ctx, tx, request, plan) },
 		FenceBindings: func(ctx context.Context, tx store.Txn) error {
 			return ctrldiscovery.FenceReleaseBindings(ctx, tx, plan)
 		},
@@ -220,21 +219,6 @@ func (s *releaseSubmitter) planForRelease(id string) (planv1.Plan, bool) {
 }
 
 func (s *releaseSubmitter) adminRelease(record release.ReleaseRecord) adminv1.Release {
-	snapshot, err := s.snapshot()
-	if err != nil {
-		snapshot = s.coordinator.Snapshot()
-	}
-	members := make([]adminv1.ReleaseMemberStatus, 0, len(snapshot.Members))
-	for id, member := range snapshot.Members {
-		_, prepared := record.PreparedACKs[id]
-		members = append(members, adminv1.ReleaseMemberStatus{
-			InstanceID: id, SessionGeneration: member.SessionGeneration,
-			Prepared: prepared, AppliedRevision: member.AppliedRevision,
-		})
-	}
-	sort.Slice(members, func(i, j int) bool {
-		return members[i].InstanceID < members[j].InstanceID
-	})
 	return adminv1.Release{
 		ID:                record.ReleaseID,
 		RequestID:         record.ReleaseID,
@@ -243,7 +227,6 @@ func (s *releaseSubmitter) adminRelease(record release.ReleaseRecord) adminv1.Re
 		CandidateRevision: record.CandidateRevision,
 		PlanDigest:        record.PlanDigest,
 		State:             string(record.Status),
-		Members:           members,
 	}
 }
 
@@ -1132,7 +1115,7 @@ func (m *mergedRuntime) status() map[string]any {
 		status["appliedRevision"] = applied.Revision
 	}
 	if lastErr != nil {
-		status["error"] = lastErr.Error()
+		status["error"] = "runtime unavailable"
 	}
 	return status
 }

@@ -14,14 +14,27 @@ import (
 var errTelemetryWindow = errors.New("from must be before to and span at most 30 days")
 
 func (s *Server) handleTelemetryStatus(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", ""); !ok {
+	g, ok := s.authorize(w, r, adminv1.PermissionStatusRead, "", "")
+	if !ok {
+		return
+	}
+	if !g.Allows(adminv1.PermissionTelemetryRead, "", "") {
+		denied(w)
 		return
 	}
 	if s.TelemetryStore == nil {
 		writeJSON(w, http.StatusOK, telemetry.Status{Enabled: false, Reason: "telemetry_disabled"})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.TelemetryStore.Status())
+	status := s.TelemetryStore.Status()
+	if status.Driver != "sqlite" && status.Driver != "postgres" {
+		status.Driver = ""
+	}
+	status.Reason = ""
+	if !status.Enabled {
+		status.Reason = "telemetry_disabled"
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 // authorizeTelemetry applies the namespace and releaseGroup grant scopes. A

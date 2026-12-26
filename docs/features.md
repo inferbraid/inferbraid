@@ -54,6 +54,12 @@ The wire numbers and plan format are unchanged. Before rolling out a new DP, inv
 
 Inference responses include a random host-generated `X-Request-ID` before the first write, including errors, unmatched routes and SSE. IDs grant no lookup rights. An optional internal host buffer records pinned execution, receiver and transport evidence separately. Dispatch can time out before a worker returns. Missing records or versions remain unknown. The buffer drops excess data and provides no durable delivery.
 
+### Admin release visibility
+
+`GET /admin/v1/capabilities` returns a short-lived, non-cacheable view of the caller's grants. The feature keys are action names except for `telemetry.overview`, `telemetry.logs`, `telemetry.callerKeyStats` and `observer.export`. A missing key grants nothing. Check the explicit all-scope flags before interpreting empty lists. Query availability describes the built-in reader. Application, time coverage, watermark and drops remain unknown (null) without evidence. The source version identifies the reader contract. Export is unsupported. Recheck access on every operation.
+
+Release detail, creation and replay omit per-instance records. Split status, diagnostics and group status report `memberSummary` counts. Applied members must match the committed revision and digest. Admitted members must also be ready and admitted for that revision. Missing evidence is never a count of zero. Only the bound Operator receives the compatibility map on group status, with response-local keys and opaque admission receipts. Raw session evidence stays in controlled acceptance tests. History and detail expose only permitted selection references. Preview keeps the v1 plan shape with execution data removed. Its digest identifies the internal candidate. Neither a projection nor a history page proves completeness. The server checks the durable baseline, the new compilation and any historical target, including implicit dependencies. A rollback requires both `releases.create` and `release.rollback` and must reproduce a committed plan under a new revision. A missing immutable copy blocks replacement. Machine credentials cannot use the capability view, preview, history list or rollback.
+
 ## Roadmap
 
 The [iteration plan](iterations.md) lists dependencies and acceptance cases. The table above defines current support.

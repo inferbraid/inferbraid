@@ -268,7 +268,7 @@ func runScorerMigration(t *testing.T, upgrade func(*app.ServeOptions)) {
 	assertReleaseIssue(t, client, process.admin, adminv1.ReleaseRequest{
 		RequestID: "grpc-score-privilege", ReleaseGroup: fullGroup,
 		BaseRevision: baseline.CandidateRevision, Selections: selected(),
-	}, "spec.l2Pipeline.filter[0]", "unsupported_capability")
+	}, "", "unsupported_capability")
 	rev = putDeclaration(t, client, pluginURL, rev, adminv1.PluginVersionSpec{
 		Category: "l2", Carrier: "grpc", ImplementationID: "example/scorer/1", Stages: []string{"Filter", "Score"},
 	})

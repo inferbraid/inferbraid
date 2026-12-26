@@ -137,6 +137,7 @@ func runSplitDeploymentMTLSFailoverAndGate(
 	assertStoreDriver(t, adminClient, cp1AdminURL, wantStore)
 	assertStoreDriver(t, adminClient, cp2AdminURL, wantStore)
 	assertManagementRoles(t, certificates, adminClient, probeClient, cp1AdminURL, cp1ControlURL)
+	readEvidence := sessionEvidenceReader(t, storeDSN)
 
 	controlURLs := cp1ControlURL + "," + cp2ControlURL
 	dp1Options := dataPlaneOptions(t, "dp-1", integrationGroup, controlURLs, certificates)
@@ -163,7 +164,7 @@ func runSplitDeploymentMTLSFailoverAndGate(
 		t.Fatalf("protected pool overwrite: HTTP %d, model calls %d", rejected.StatusCode, mock.ChatRequests.Load())
 	}
 	releaseA := publish(t, writer, cp1AdminURL, "release-a", "", revisions)
-	waitControlStatus(t, adminClient, cp1AdminURL, "release A committed but stalled DP has not applied", func(status controlStatus) bool {
+	waitControlStatus(t, readEvidence, adminClient, cp1AdminURL, "release A committed but stalled DP has not applied", func(status controlStatus) bool {
 		return status.CommittedRevision == releaseA.CandidateRevision &&
 			!status.Converged &&
 			status.member("dp-1").admitted(releaseA.CandidateRevision) &&
@@ -172,7 +173,7 @@ func runSplitDeploymentMTLSFailoverAndGate(
 	})
 
 	dp2, dp2URL := startDataProcess(t, dp2Options)
-	aStatus := waitControlStatus(t, adminClient, cp1AdminURL, "both DPs admitted release A", func(status controlStatus) bool {
+	aStatus := waitControlStatus(t, readEvidence, adminClient, cp1AdminURL, "both DPs admitted release A", func(status controlStatus) bool {
 		return status.admitted(releaseA.CandidateRevision) &&
 			status.member("dp-2").SessionGeneration != stalledGeneration
 	})
@@ -183,6 +184,7 @@ func runSplitDeploymentMTLSFailoverAndGate(
 	assertHTTPStatus(t, dp1Client, cp1AdminURL+"/admin/v1/status", adminToken, http.StatusForbidden)
 	assertCredentialReject(t, dp1Client, cp1ControlURL)
 	assertDiagnostics(t, adminClient, cp1AdminURL)
+	assertMachineProgress(t, writer, cp1AdminURL, releaseA)
 	assertInference(t, dataClient, dp1URL, mock, "", "")
 	assertInference(t, dataClient, dp1URL, mock, callerToken, upstreamModelA)
 
@@ -195,18 +197,15 @@ func runSplitDeploymentMTLSFailoverAndGate(
 	}
 	waitAdminJSON(t, adminClient, cp2AdminURL+"/admin/v1/releases/"+url.PathEscape(releaseB.ID),
 		"CP2 sees DP1 prepared and the offline DP2 still blocking the release", func(record adminv1.Release) bool {
-			var dp1Prepared, dp2Waiting bool
-			for _, member := range record.Members {
-				switch member.InstanceID {
-				case "dp-1":
-					dp1Prepared = member.Prepared && member.SessionGeneration == aStatus.member("dp-1").SessionGeneration
-				case "dp-2":
-					dp2Waiting = !member.Prepared && member.SessionGeneration == aStatus.member("dp-2").SessionGeneration
-				}
-			}
-			return record.State == "Warming" && dp1Prepared && dp2Waiting
+			ledger := readEvidence()
+			evidence := ledger.Releases[releaseB.ID]
+			prepared, dp1Prepared := evidence.PreparedACKs["dp-1"]
+			_, dp2Prepared := evidence.PreparedACKs["dp-2"]
+			return record.State == "Warming" && len(record.Members) == 0 && dp1Prepared && !dp2Prepared &&
+				prepared.SessionGeneration == aStatus.member("dp-1").SessionGeneration &&
+				evidence.Gate["dp-2"].SessionGeneration == aStatus.member("dp-2").SessionGeneration
 		})
-	waitControlStatus(t, adminClient, cp2AdminURL, "CP2 sees the shared pending release while DP2 is down", func(status controlStatus) bool {
+	waitControlStatus(t, readEvidence, adminClient, cp2AdminURL, "CP2 sees the shared pending release while DP2 is down", func(status controlStatus) bool {
 		return status.ServiceIdentity == "cp-2" && status.CommittedRevision == releaseA.CandidateRevision &&
 			status.Candidate != nil &&
 			status.Candidate.ReleaseID == releaseB.ID &&
@@ -216,7 +215,7 @@ func runSplitDeploymentMTLSFailoverAndGate(
 
 	stopProcess(t, cp1)
 	dp2, dp2URL = startDataProcess(t, dp2Options)
-	bStatus := waitControlStatus(t, adminClient, cp2AdminURL, "both DPs renew their sessions and are admitted after failover", func(status controlStatus) bool {
+	bStatus := waitControlStatus(t, readEvidence, adminClient, cp2AdminURL, "both DPs renew their sessions and are admitted after failover", func(status controlStatus) bool {
 		return status.admitted(releaseB.CandidateRevision) && status.sessionsChangedSince(aStatus)
 	})
 	waitProcessStatus(t, dataClient, dp1URL+"/readyz", dp1, http.StatusOK)
@@ -245,7 +244,7 @@ func runSplitDeploymentMTLSFailoverAndGate(
 		replaceFixture(t, options.TLSKeyFile, key)
 	}
 	rotatedAdmin := mtlsClient(rotated.ClientTLSConfigWithURIs(t, peerURI+"admin"))
-	waitControlStatus(t, rotatedAdmin, cp2AdminURL, "both live DPs rejoin after the CA and leaf rotation", func(status controlStatus) bool {
+	waitControlStatus(t, readEvidence, rotatedAdmin, cp2AdminURL, "both live DPs rejoin after the CA and leaf rotation", func(status controlStatus) bool {
 		return status.admitted(releaseB.CandidateRevision) && status.sessionsChangedSince(bStatus)
 	})
 	waitProcessStatus(t, dataClient, dp1URL+"/readyz", dp1, http.StatusOK)
@@ -460,6 +459,7 @@ func publish(
 	if response.StatusCode != http.StatusAccepted {
 		t.Fatalf("publish returned %d: %s", response.StatusCode, body)
 	}
+	checkPublicProjection(t, body)
 	var result adminv1.Release
 	if err := json.Unmarshal(body, &result); err != nil {
 		t.Fatal(err)
@@ -505,9 +505,10 @@ type controlStatus struct {
 	Candidate       *struct {
 		ReleaseID string `json:"releaseId"`
 	} `json:"candidate"`
-	CommittedRevision string         `json:"committedRevision"`
-	Converged         bool           `json:"converged"`
-	DataPlanes        []memberStatus `json:"dataPlanes"`
+	CommittedRevision string                                      `json:"committedRevision"`
+	Converged         bool                                        `json:"converged"`
+	Summary           struct{ Registered, Applied, Admitted int } `json:"memberSummary"`
+	members           map[string]memberStatus
 }
 
 type memberStatus struct {
@@ -525,7 +526,7 @@ func (member memberStatus) admitted(revision string) bool {
 }
 
 func (status controlStatus) admitted(revision string) bool {
-	return status.CommittedRevision == revision && status.Converged && len(status.DataPlanes) == 2 &&
+	return status.CommittedRevision == revision && status.Converged && status.Summary.Registered == 2 && status.Summary.Applied == 2 && status.Summary.Admitted == 2 && len(status.members) == 2 &&
 		status.member("dp-1").admitted(revision) && status.member("dp-2").admitted(revision)
 }
 
@@ -535,22 +536,69 @@ func (status controlStatus) sessionsChangedSince(previous controlStatus) bool {
 }
 
 func (status controlStatus) member(instanceID string) memberStatus {
-	for _, member := range status.DataPlanes {
-		if member.InstanceID == instanceID {
-			return member
+	return status.members[instanceID]
+}
+
+// Session evidence is read only from the disposable test store. The
+// production Admin listener has no switch for requesting raw generations.
+type sessionEvidence struct {
+	Members  map[string]memberStatus
+	Releases map[string]struct {
+		Gate         map[string]memberStatus
+		PreparedACKs map[string]syncv1.Prepared
+	}
+}
+
+func sessionEvidenceReader(t *testing.T, dsn string) func() sessionEvidence {
+	t.Helper()
+	driver := "pgx"
+	if path, ok := strings.CutPrefix(dsn, "sqlite://"); ok {
+		driver = "sqlite"
+		dsn = (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}).String()
+	}
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return func() sessionEvidence {
+		t.Helper()
+		var raw []byte
+		err := db.QueryRowContext(t.Context(), `SELECT payload FROM objects WHERE namespace='_system' AND kind='release_group_state' AND name=$1`, integrationGroup).Scan(&raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var evidence sessionEvidence
+		if err := json.Unmarshal(raw, &evidence); err != nil {
+			t.Fatal(err)
+		}
+		return evidence
+	}
+}
+
+func checkPublicProjection(t *testing.T, body []byte) {
+	t.Helper()
+	for _, key := range []string{"sessionGeneration", "admissionGeneration", "connectionGeneration", "instanceId", "dataPlanes", "preparedAcks", "drainProgress", "members"} {
+		if bytes.Contains(body, []byte(`"`+key+`"`)) {
+			t.Fatalf("private field %s returned by Admin", key)
 		}
 	}
-	return memberStatus{}
 }
 
 func waitControlStatus(
-	t *testing.T,
+	t *testing.T, readEvidence func() sessionEvidence,
 	client *http.Client,
 	adminURL, description string,
 	accept func(controlStatus) bool,
 ) controlStatus {
 	t.Helper()
-	return waitAdminJSON(t, client, adminURL+"/admin/v1/status", description, accept)
+	var observed controlStatus
+	waitAdminJSON(t, client, adminURL+"/admin/v1/status", description, func(status controlStatus) bool {
+		status.members = readEvidence().Members
+		observed = status
+		return status.Summary.Registered == len(status.members) && accept(status)
+	})
+	return observed
 }
 
 func waitAdminJSON[T any](t *testing.T, client *http.Client, target, description string, accept func(T) bool) T {
@@ -570,6 +618,7 @@ func waitAdminJSON[T any](t *testing.T, client *http.Client, target, description
 			var status T
 			latestBody, _ = io.ReadAll(response.Body)
 			_ = response.Body.Close()
+			checkPublicProjection(t, latestBody)
 			if response.StatusCode == http.StatusOK &&
 				json.Unmarshal(latestBody, &status) == nil &&
 				accept(status) {
@@ -742,6 +791,31 @@ func assertTLSRejected(t *testing.T, client *http.Client, target string, rejectS
 	}
 }
 
+// The existing Operator falls back to group status when /status has no
+// dataPlanes collection. Verify the actual machine listener with two DPs.
+func assertMachineProgress(t *testing.T, writer *http.Client, adminURL string, published adminv1.Release) {
+	t.Helper()
+	res := adminRequest(t, writer, http.MethodGet, adminURL+"/admin/v1/release-groups/"+integrationGroup+"/status", "", nil)
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	var view struct {
+		Members map[string]struct{ State, AdmissionGeneration, AdmissionRevision, AppliedRevision, AppliedPlanDigest string }
+	}
+	if err != nil || res.StatusCode != 200 || json.Unmarshal(body, &view) != nil || len(view.Members) != 2 {
+		t.Fatalf("unexpected machine progress status=%d err=%v", res.StatusCode, err)
+	}
+	for _, marker := range []string{"dp-1", "dp-2", "sessionGeneration", "instanceId", "preparedAcks"} {
+		if bytes.Contains(body, []byte(marker)) {
+			t.Fatalf("machine response included %q", marker)
+		}
+	}
+	for _, m := range view.Members {
+		if m.State != "Ready" || !strings.HasPrefix(m.AdmissionGeneration, "receipt-") || m.AdmissionRevision != published.CandidateRevision || m.AppliedRevision != published.CandidateRevision || m.AppliedPlanDigest != published.PlanDigest {
+			t.Fatal("machine projection lost admission or application evidence")
+		}
+	}
+}
+
 func assertDiagnostics(t *testing.T, client *http.Client, adminURL string) {
 	t.Helper()
 	assertHTTPStatus(t, client, adminURL+"/admin/v1/diagnostics", "", http.StatusUnauthorized)
@@ -756,6 +830,7 @@ func assertDiagnostics(t *testing.T, client *http.Client, adminURL string) {
 	if response.StatusCode != http.StatusOK || len(body) > 1<<20 {
 		t.Fatalf("diagnostics status=%d bytes=%d", response.StatusCode, len(body))
 	}
+	checkPublicProjection(t, body)
 	normalized := strings.ToLower(string(body))
 	for _, forbidden := range []string{"authorization:", adminToken, operatorToken, callerToken, "ciphertext"} {
 		if strings.Contains(normalized, strings.ToLower(forbidden)) {

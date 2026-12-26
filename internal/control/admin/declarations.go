@@ -745,11 +745,7 @@ func (s *Server) ensurePlanDiscoveryBindings(ctx context.Context, plan planv1.Pl
 			PoolUID:   pool.UID,
 			BindingID: pool.DiscoveryBindingID,
 		}
-		if binding, err := s.DiscoveryAuthority.Snapshot(ctx, key); errors.Is(err, store.ErrNotFound) {
-			if err := s.DiscoveryAuthority.CreateBinding(ctx, key, discovery.Definition{Source: "dynamic"}); err != nil {
-				return err
-			}
-		} else if err != nil {
+		if binding, err := s.DiscoveryAuthority.Snapshot(ctx, key); err != nil {
 			return err
 		} else if binding.Retired {
 			return discovery.ErrRetired
