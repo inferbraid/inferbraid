@@ -1,3 +1,4 @@
+import { mountView } from './components/plugins/pluginMountView'
 import { PluginDeclarations } from './components/PluginDeclarations'
 import { ExecutionEvidence } from './components/ExecutionEvidence'
 import { ReleaseDetail } from './components/releases/ReleaseLink'
@@ -669,14 +670,11 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
     if (match) void selectResource(match)
   }
 
-  function mountViewForPlugin(plugin: BuiltinPluginInfo): WorkspaceView {
-    switch ((plugin.category ?? '').toLowerCase()) {
-      case 'l1': return 'route'
-      case 'l2':
-      case 'metrics_collector': return 'pool'
-      case 'upstream_executor': return 'plugin'
-      default: return 'entry'
-    }
+  const [pluginSelection, setPluginSelection] = useState<BuiltinPluginInfo>()
+  const pluginGrant = access.features['plugins.read']
+  function canMountPlugin(plugin: BuiltinPluginInfo) {
+    const target = mountView(plugin)
+    return isResourceView(target) && target !== 'plugin' && client.can(`${nouns[target]}.read`)
   }
 
   async function saveCallerKey(
@@ -843,15 +841,20 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
           />
         ) : null}
 
-        {view === 'plugins' && client.canReadScoped('plugins.read') &&
-          <a className="btn" href={formatCanonicalHashRoute({ view: 'plugin' })}>Manage declarations</a>}
-        {view === 'plugin' && <PluginDeclarations client={client} versions={snapshot.plugins} catalog={builtinPlugins} refresh={refreshAfterWrite} />}
-        {view === 'plugins' && !catalogLocked ? (
+        {view === 'plugin' && <PluginDeclarations client={client} versions={snapshot.plugins} catalog={builtinPlugins}
+          selected={pluginSelection} refresh={refreshAfterWrite} canMount={canMountPlugin}
+          previewReady={canPreview && completeInventory && Boolean(statusCard.value)}
+          namespaces={pluginGrant?.allNamespaces ? resources.map(row => row.meta.namespace) : pluginGrant?.namespaces}
+          groups={pluginGrant?.allReleaseGroups ? groupNames : pluginGrant?.releaseGroups}
+          currentNamespace={namespace} />}
+        {view === 'plugins' ? (
           <PluginCenterPage
             plugins={builtinPlugins}
             registeredCount={resources.filter((resource) => resource.kind === 'plugin').length}
             onOpenView={openView}
-            onMountView={mountViewForPlugin}
+            canRead={client.canReadScoped('plugins.read')}
+            canMount={canMountPlugin}
+            onSelect={plugin => { setPluginSelection(plugin); openView('plugin') }}
           />
         ) : null}
 

@@ -3,17 +3,38 @@ import { AdminAPIError, type AdminClient } from '../api/client'
 import type { BuiltinPluginInfo, PluginImpact, PluginVersion } from '../api/types'
 import { queryFailure } from '../lib/availability'
 import { formatCanonicalHashRoute } from '../lib/hashRoute'
-import { approvedSchema } from '../lib/pluginSchema'
+import { usePluginCopy } from './plugins/pluginCopy'
+import { mountView } from './plugins/pluginMountView'
+import { approvedSchema, pluginState, pluginKey } from '../lib/pluginSchema'
 
 type Props = {
   client: AdminClient
   versions: PluginVersion[]
   catalog: BuiltinPluginInfo[]
+  selected?: BuiltinPluginInfo
+  namespaces?: string[]
+  groups?: string[]
+  currentNamespace?: string
+  previewReady?: boolean
+  canMount?: (plugin: BuiltinPluginInfo) => boolean
   refresh: () => Promise<void>
 }
 
-export function PluginDeclarations({ client, versions, catalog, refresh }: Props) {
-  const [identity, setIdentity] = useState({ namespace: '', name: '', version: '', releaseGroup: '' })
+function only(values: string[]) {
+  const options = [...new Set(values.filter(Boolean))]
+  return options.length === 1 ? options[0] : ''
+}
+
+export function PluginDeclarations({ client, versions, catalog, refresh, selected, namespaces = [], groups = [],
+  currentNamespace, previewReady, canMount }: Props) {
+  const t = usePluginCopy()
+  const available = catalog.filter(item => pluginState(item) === 'Publishable')
+  const defaults = {
+    namespace: currentNamespace && client.canReadScoped('plugins.read', currentNamespace) ? currentNamespace : only(namespaces),
+    name: selected?.name ?? '', version: selected?.version ?? '', releaseGroup: only(groups),
+  }
+  const [selection, setIdentity] = useState<typeof defaults>()
+  const identity = selection ?? defaults
   const { namespace, name, version, releaseGroup } = identity
   const [saved, setSaved] = useState<PluginVersion>()
   const [draft, setDraft] = useState<PluginVersion['spec']>()
@@ -24,7 +45,19 @@ export function PluginDeclarations({ client, versions, catalog, refresh }: Props
   const canRead = client.can('plugins.read', namespace, releaseGroup)
   const editable = !conflict && (!saved || ['admin', 'api'].includes(saved.meta.source?.kind))
   const canWrite = editable && client.can('plugins.write', namespace, releaseGroup)
-  const candidate = catalog.find(item => item.name === name && item.version === version && item.publishable && approvedSchema(item))
+  const item = catalog.find(row => row.name === name && row.version === version)
+  const eligible = item && pluginState(item) === 'Publishable' ? item : undefined
+  const candidate = approvedSchema(eligible) ? eligible : undefined
+  const listed = versions.find(row => row.meta.namespace === namespace && row.meta.name === name && row.spec?.version === version)
+  const owned = saved ?? listed
+  const externalOwner = owned && !['admin', 'api'].includes(owned.meta.source?.kind)
+  const score = eligible?.category === 'l2' && eligible.stages?.includes('Score')
+  const example = eligible?.runtime === 'grpc' && eligible.schemaStatus === 'missing' &&
+    eligible.implementationId && /^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(eligible.implementationId) &&
+    eligible.stages?.length && eligible.stages.every(stage => /^[a-zA-Z]+$/.test(stage)) &&
+    /^[a-z_0-9]+$/.test(eligible.category)
+    ? { category: eligible.category, carrier: 'grpc', implementationId: eligible.implementationId, stages: eligible.stages }
+    : undefined
   const valid = Object.values(identity).every(value => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(value))
 
   function reset(next: typeof identity) {
@@ -38,6 +71,9 @@ export function PluginDeclarations({ client, versions, catalog, refresh }: Props
 
   async function run(action: 'load' | 'save' | 'delete') {
     if (busy || !valid || !canRead) return
+    if (action === 'save' && (!candidate || !canWrite || !draft || (!saved && listed))) return
+    if (action === 'delete' && (!saved || !candidate || !editable || impact?.inUse !== false ||
+      !client.can('plugins.delete', namespace, releaseGroup))) return
     setBusy(true)
     setNote('')
     setImpact(undefined)
@@ -45,7 +81,7 @@ export function PluginDeclarations({ client, versions, catalog, refresh }: Props
       if (action === 'delete' && saved) {
         await client.deletePluginVersion(namespace, name, version, saved.meta.revision, releaseGroup)
         reset(identity)
-        setNote('Draft deleted. Active releases are unchanged.')
+        setNote(t.deleted)
         await refresh()
         return
       }
@@ -54,66 +90,109 @@ export function PluginDeclarations({ client, versions, catalog, refresh }: Props
         await refresh()
       }
       const current = await client.getPluginVersion(namespace, name, version, releaseGroup)
-      if (current.meta.namespace !== namespace || current.meta.name !== name || current.spec.version !== version || !current.meta.revision) throw Error('Invalid declaration')
+      if (current.meta.namespace !== namespace || current.meta.name !== name || current.spec.version !== version || !current.meta.revision) throw Error(t.failure)
       setSaved(current)
       setDraft(current.spec)
       setConflict(false)
       if (client.can('releases.read', namespace, releaseGroup)) {
-        setImpact(await client.pluginImpact(namespace, name, version, releaseGroup))
+        try {
+          setImpact(await client.pluginImpact(namespace, name, version, releaseGroup))
+        } catch (error) {
+          setNote(queryFailure(error))
+          return
+        }
       } else {
-        setNote('Impact requires permission to read the release and its dependencies.')
+        setNote(t.impactDenied)
       }
-      if (action === 'save' && client.can('releases.read', namespace, releaseGroup)) setNote('Draft saved. Ask an authorized publisher to review the preview.')
+      if (action === 'save' && client.can('releases.read', namespace, releaseGroup)) setNote(t.saved)
     } catch (err) {
       setSaved(undefined)
       setDraft(undefined)
       if (err instanceof AdminAPIError && [409, 412].includes(err.status)) {
         setConflict(true)
-        setNote('Conflict. Reload and review the current declaration and dependencies.')
+        setNote(t.conflict)
+      } else if (action === 'load' && err instanceof AdminAPIError && err.status === 404) {
+        setNote(t.notFound)
       } else setNote(queryFailure(err))
     } finally { setBusy(false) }
   }
 
-  return <section className="panel panel-body stack gap-3">
-    <h2>Plugin version declarations</h2>
-    <p>Catalog entries describe local capabilities. Preparation and installation are unknown without release evidence.</p>
-    <fieldset disabled={busy} className="stack gap-2">
+  if (!client.canReadScoped('plugins.read')) return <p role="status">{t.denied}</p>
+  return <section className="panel panel-body stack gap-3 min-w-0 [overflow-wrap:anywhere]">
+    <h2>{t.title}</h2>
+    <p>{t.catalog}</p>
+    <fieldset disabled={busy} className="stack gap-2 min-w-0">
+      <label>{t.choose}
+        <select className="max-w-full" value={eligible ? pluginKey(eligible) : ''} onChange={event => {
+          const next = available.find(row => pluginKey(row) === event.target.value)
+          reset({ ...identity, name: next?.name ?? '', version: next?.version ?? '' })
+        }}>
+          <option value="">—</option>
+          {available.map(row => <option key={pluginKey(row)}>{pluginKey(row)}</option>)}
+        </select>
+      </label>
       <div className="flex flex-wrap gap-2">{versions.map(({ meta, spec }) =>
         client.canReadScoped('plugins.read', meta.namespace, releaseGroup) && spec?.version &&
         <button className="btn" key={meta.namespace + '/' + meta.name + '@' + spec.version}
           onClick={() => reset({ namespace: meta.namespace, name: meta.name, version: spec.version, releaseGroup })}>
           {meta.namespace}/{meta.name}@{spec.version}</button>)}</div>
+      <datalist id="plugin-namespace">{[...new Set(namespaces)].map(value => <option key={value} value={value} />)}</datalist>
+      <datalist id="plugin-releaseGroup">{[...new Set(groups)].map(value => <option key={value} value={value} />)}</datalist>
       <div className="flex flex-wrap gap-2">
         {(Object.keys(identity) as Array<keyof typeof identity>).map(key =>
-          <label key={key}>{key}<input className="input" value={identity[key]} required pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*"
+          <label className="min-w-0" key={key}>{t[key]}<input className="input max-w-full"
+            list={key === 'namespace' || key === 'releaseGroup' ? 'plugin-' + key : undefined}
+            value={identity[key]} required pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*"
             onChange={event => reset({ ...identity, [key]: event.target.value.trim() })} /></label>)}
       </div>
-      {valid && !canRead && <p>Request permission for this scope.</p>}
-      {valid && canRead && <div className="flex gap-2">
-        <button className="btn" onClick={() => void run('load')}>{conflict ? 'Reload and review' : 'Load declaration and impact'}</button>
-        {candidate && canWrite && !saved && !draft && <button className="btn" onClick={() => setDraft({
+      {!valid && <p>{t.scope}</p>}
+      {valid && !canRead && <p>{t.denied}</p>}
+      {valid && canRead && <>
+        <p>{!item ? t.absent : !eligible ? t.blocked : t.Publishable} · {saved ? saved.meta.revision : listed ? t.listed : t.unchecked}{!impact && ' · ' + t.pending}</p>
+        {externalOwner && <p>{owned.meta.source?.kind} · {t.owner}</p>}
+        {!externalOwner && !client.can('plugins.write', namespace, releaseGroup) && <p>{t.write}</p>}
+        {item && !candidate && <p>{t.locked} Schema {item.schemaStatus ?? t.unknown} · {t.policy} {item.sensitivePolicy ?? t.unknown}</p>}
+        {example && canWrite && !owned && <div className="stack gap-2">
+          <p>{t.example}</p>
+          <code>PUT /admin/v1/namespaces/{namespace}/plugins/{name}/versions/{version}</code>
+          <textarea readOnly aria-label="PluginVersion JSON" rows={9} className="w-full font-mono text-sm"
+            value={JSON.stringify(example, null, 2)} onFocus={event => event.target.select()} />
+        </div>}
+      </>}
+      {valid && canRead && <div className="flex flex-wrap gap-2">
+        <button className="btn" onClick={() => void run('load')}>{conflict ? t.reload : t.load}</button>
+        {candidate && canWrite && !owned && !draft && <button className="btn" onClick={() => setDraft({
           version, carrier: candidate.runtime, category: candidate.category, stages: candidate.stages ?? [],
           implementationId: candidate.implementationId ?? '', carrierProtocol: candidate.carrierProtocol,
-        })}>New declaration</button>}
+        })}>{t.create}</button>}
       </div>}
       {draft && canRead && <>
-        <p>Revision {saved?.meta.revision ?? 'new'} · {saved?.meta.source?.kind ?? 'api'} · {draft.category} · {draft.carrier} · {draft.stages?.join(', ')}</p>
+        <p>{t.revision} {saved?.meta.revision ?? t.fresh} · {saved?.meta.source?.kind ?? 'api'} · {draft.category} · {draft.carrier} · {draft.stages?.join(', ')}</p>
         {candidate && canWrite ? <form className="stack gap-2" onSubmit={event => { event.preventDefault(); void run('save') }}>
-          <label>Implementation ID<input className="input" required pattern="[A-Za-z0-9_.:/\-]+" value={draft.implementationId ?? ''}
+          <label>{t.implementation}<input className="input" required pattern="[A-Za-z0-9_.:/\-]+" value={draft.implementationId ?? ''}
             onChange={event => setDraft({ ...draft, implementationId: event.target.value })} /></label>
-          <label>Permissions (comma separated)<input className="input" value={draft.permissions?.join(',') ?? ''}
+          <label>{t.permissions}<input className="input" value={draft.permissions?.join(',') ?? ''}
             onChange={event => setDraft({ ...draft, permissions: event.target.value ? event.target.value.split(',') : [] })} /></label>
-          <button className="btn" disabled={draft === saved?.spec || Boolean(draft.permissions?.some(value => !value.trim()))}>Save draft</button>
-          <button type="button" className="btn" onClick={() => setDraft(saved?.spec)}>Discard edits</button>
-        </form> : <p>Read-only. Check ownership, permissions and approved schema policy.</p>}
+          <button className="btn" disabled={Boolean(!saved && listed) || draft === saved?.spec || Boolean(draft.permissions?.some(value => !value.trim()))}>{t.save}</button>
+          <button type="button" className="btn" onClick={() => setDraft(saved?.spec)}>{t.discard}</button>
+        </form> : null}
         {impact && <>
-          <p>Baseline {impact.baseline ?? 'unknown'} · {impact.inUse ? 'Referenced' : 'No reported references'}</p>
+          <p>{t.baseline} {impact.baseline ?? t.unknown} · {impact.inUse === true ? t.used : impact.inUse === false ? t.unused : t.pending}</p>
           <ul>{impact.items?.map((item, i) => <li key={i}>{item.kind} {item.name}{item.name.endsWith('@' + item.version) ? '' : '@' + item.version} · {item.path} · {item.change}</li>)}</ul>
           {saved && candidate && editable && impact.inUse === false && client.can('plugins.delete', namespace, releaseGroup) &&
-            <button className="btn" onClick={() => { if (window.confirm('Delete this declaration revision?')) void run('delete') }}>Delete draft</button>}
+            <button className="btn" onClick={() => { if (window.confirm(t.confirm)) void run('delete') }}>{t.remove}</button>}
         </>}
-        {client.can('releases.read', namespace, releaseGroup) && <a href={formatCanonicalHashRoute({ view: 'releases', releaseGroup })}>Release history</a>}
       </>}
+      {valid && canRead && eligible && <ol className="stack gap-3 list-decimal pl-5">
+        <li>{t.path} <code>{name}@{version} · {score ? t.score : eligible.stages?.join(', ')}</code>{' '}
+          {canMount?.(eligible) ? <a className="btn" href={formatCanonicalHashRoute({ view: mountView(eligible) })}>{t.mount}</a> : t.ask}</li>
+        <li>{t.check} {previewReady && client.can('releases.preview') ?
+          <a className="btn" href={formatCanonicalHashRoute({ view: 'publish' })}>{t.preview}</a> : t.ask}</li>
+      </ol>}
+      {valid && canRead && <div className="flex flex-wrap gap-2">
+        {client.can('releases.read', namespace, releaseGroup) && <a className="btn" href={formatCanonicalHashRoute({ view: 'releases', releaseGroup })}>{t.history}</a>}
+        {client.canReadScoped('status.read', namespace, releaseGroup) && <a className="btn" href={formatCanonicalHashRoute({ view: 'overview', releaseGroup })}>{t.verify}</a>}
+      </div>}
     </fieldset>
     <p role="status">{note}</p>
   </section>
