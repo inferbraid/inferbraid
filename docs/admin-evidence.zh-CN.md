@@ -10,6 +10,8 @@ merged 和 CP 启动时可读取 `--admin-grants-file`。按根令牌等级保�
 
 merged 开启 `--enable-telemetry`，分离部署在 CP、DP 两端开启。先检查能力视图中的 `telemetry.executions`。使用宿主响应 ID 查询 `GET /admin/v1/telemetry/executions?namespace=demo&releaseGroup=blue&requestId=example`，可加精确的 `attemptId`。日志按请求 ID 搜索也必须同时指定域和组。Host 未匹配时没有域内事件，不能凭 ID 或当前发布推断版本。
 
+分页查询 `GET /admin/v1/telemetry/logs` 时，固定时间窗口和过滤条件。将 `nextCursor` 作为下一次的 `cursor`，读取 ID 严格小于本页最后一条记录的日志。末页省略 `nextCursor`。旧版曾返回首条未展示记录的 ID，保存的游标没有版本标记，无法安全区分，沿用可能漏行。升级后请从首页重新查询。
+
 进程内环形存储保留 4096 条记录，最多查询十分钟内最近 256 条匹配事实。重启、覆盖、队列饱和、时钟偏差和 mTLS 批次失败均可能造成缺失。时间取自宿主，水位为匹配记录的最新观测时间。丢弃数为 null 表示无法确定范围内损失，截断标记表示超过查询上限。只有配对成功的 dispatch 结果有微秒耗时。事件或实现缺失时保留未知。宿主使用 1024 条非阻塞队列，分离部署每批最多 64 条，指标标签不写请求 ID。
 
 插件版本 GET 路径加 `/impact?releaseGroup=blue`。需要插件、发布及相关依赖读取权限。以组内已提交版本和固定声明为基线，缺基线时显示未知。存在隐藏依赖时阻断披露。删除事务检查当前草稿引用，删除声明保留不可变发布记录。目录仅说明 CP 本机能力，只核对已挂载版本的 Prepare 回执，未报告的版本安装情况未知。

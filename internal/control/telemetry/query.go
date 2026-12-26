@@ -362,6 +362,12 @@ FROM ` + detailTable + ` WHERE 1=1`)
 	items := make([]RequestLogRow, 0, limit)
 	var nextCursor int64
 	for rows.Next() {
+		// The extra match proves there is another page. The exclusive
+		// cursor must still point to the last row returned to the caller.
+		if len(items) == limit {
+			nextCursor = items[len(items)-1].ID
+			break
+		}
 		var id int64
 		var stream int
 		var input, output, total sql.NullInt64
@@ -381,14 +387,7 @@ FROM ` + detailTable + ` WHERE 1=1`)
 		row.TotalTokens = nullInt64(total)
 		row.ID = id
 		row.AttemptsSummary = attemptsSummary(row)
-		if len(items) >= limit {
-			nextCursor = id
-			continue
-		}
 		items = append(items, row)
-	}
-	if nextCursor == 0 && len(items) == limit {
-		nextCursor = items[len(items)-1].ID
 	}
 	return LogPage{Items: items, NextCursor: nextCursor}, rows.Err()
 }

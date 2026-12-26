@@ -2,10 +2,13 @@ package admin_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -203,5 +206,114 @@ func TestFeatureVisibilityAndUnknownEvidence(t *testing.T) {
 	s.Tokens["test-token"] = admin.TokenGrant{Subject: "status", Permissions: map[string]bool{adminv1.PermissionStatusRead: true}}
 	if res := telemetryCall(t, s.Handler(), "/admin/v1/telemetry/status"); res.Code != 403 {
 		t.Fatal(res.Body)
+	}
+}
+
+func TestTelemetryLogPagination(t *testing.T) {
+	for _, driver := range []string{"sqlite", "postgres"} {
+		t.Run(driver, func(t *testing.T) {
+			ctx := t.Context()
+			var st telemetry.Store
+			var dsn string
+			var err error
+			if driver == "postgres" {
+				dsn = os.Getenv("INFERBRAID_TELEMETRY_EMPTY_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("requires a disposable empty PostgreSQL database")
+				}
+				st, err = telemetry.OpenPostgres(ctx, telemetry.PostgresOptions{DSN: dsn})
+			} else {
+				st, err = telemetry.OpenSQLite(telemetry.SQLiteOptions{Path: filepath.Join(t.TempDir(), "logs.db")})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close(context.Background())
+			if page, err := st.QueryLogs(ctx, telemetry.LogFilter{Limit: 1}); err != nil || len(page.Items) != 0 {
+				t.Fatal("expected an empty telemetry store", err)
+			}
+			now := time.Now().UTC().Truncate(time.Second)
+			if driver == "postgres" {
+				// Seed only the detail table to isolate paging from the independent
+				// PostgreSQL minute-rollup upsert.
+				db, err := sql.Open("pgx", dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if _, err = db.ExecContext(ctx, `INSERT INTO telemetry_request_logs
+ (ts_unix_ms, request_id, namespace, release_group, route_key, status_code)
+ SELECT $1, i::text, 'default', 'group-a', CASE WHEN i % 2 = 1 THEN 'odd' ELSE '' END, 200
+ FROM generate_series(1,51) AS series(i) ORDER BY series.i`, now.UnixMilli()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				rows := make([]telemetry.RequestLogRow, 51)
+				for i := range rows {
+					rows[i] = telemetry.RequestLogRow{TSUnixMs: now.UnixMilli(), RequestID: strconv.Itoa(i + 1), Namespace: "default", ReleaseGroup: "group-a", StatusCode: 200}
+					if i%2 == 0 {
+						rows[i].RouteKey = "odd"
+					}
+				}
+				if err := st.InsertBatch(ctx, rows); err != nil {
+					t.Fatal(err)
+				}
+			}
+			srv := admin.New(nil, registry.New())
+			srv.TelemetryStore = st
+			checkLogPages(t, srv.Handler(), now)
+		})
+	}
+}
+
+func checkLogPages(t *testing.T, handler http.Handler, now time.Time) {
+	t.Helper()
+	base := "/admin/v1/telemetry/logs?namespace=default&releaseGroup=group-a&from=" + now.Add(-time.Minute).Format(time.RFC3339) + "&to=" + now.Format(time.RFC3339)
+	for _, tc := range []struct {
+		name, filter       string
+		limit, count, step int
+	}{
+		{"boundary", "", 50, 51, 1},
+		{"full", "", 51, 51, 1},
+		{"multiple-full", "", 17, 51, 1},
+		{"sparse", "&routeKey=odd", 1, 26, 2},
+		{"empty", "&cursor=1", 50, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := base + tc.filter + "&limit=" + strconv.Itoa(tc.limit)
+			next := path
+			seen := 0
+			for {
+				res := telemetryCall(t, handler, next)
+				var page struct {
+					Items      []telemetry.RequestLogRow
+					NextCursor json.RawMessage
+				}
+				if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &page) != nil || page.Items == nil {
+					t.Fatalf("invalid page: HTTP %d %s", res.Code, res.Body)
+				}
+				if len(page.Items) != min(tc.limit, tc.count-seen) {
+					t.Fatalf("after %d rows got %d items", seen, len(page.Items))
+				}
+				for _, row := range page.Items {
+					want := 51 - seen*tc.step
+					if row.ID != int64(want) || row.RequestID != strconv.Itoa(want) {
+						t.Fatalf("row %d: ID %d request %q, want %d", seen, row.ID, row.RequestID, want)
+					}
+					seen++
+				}
+				if seen == tc.count {
+					if page.NextCursor != nil {
+						t.Fatalf("terminal page emitted nextCursor=%s", page.NextCursor)
+					}
+					break
+				}
+				last := page.Items[len(page.Items)-1].ID
+				if string(page.NextCursor) != strconv.FormatInt(last, 10) {
+					t.Fatalf("nextCursor=%s, want last visible ID %d", page.NextCursor, last)
+				}
+				next = path + "&cursor=" + string(page.NextCursor)
+			}
+		})
 	}
 }
