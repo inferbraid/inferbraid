@@ -28,6 +28,17 @@ final tag. Missing authorization disables publishing.
   create-only publication with `--verify-tag --latest=false`. Latest remains
   a separate owner decision. Never replay the job.
 
+The read-only package job checks the build commit and compares the executable
+copied from a stopped Linux amd64 container against the tested binary. It
+passes the artifact ID and manifest SHA256 through job outputs. The manifest
+binds the run, attempt, commit, version, platform, image name and ID, binary,
+checksum, build metadata and image archive. The writer requires an exact
+file set and matching bytes before loading. It repeats the stopped-container
+comparison and checks the tag's image ID with the push configuration immediately
+before pushing. Use fresh isolated runners and an exclusive Docker daemon.
+This protects the handoff within one trusted workflow. A compromised builder
+can change both outputs and files. Independent signing remains required.
+
 These checks cannot lock GitHub and GHCR together. Concurrent external writes
 between checks can still race. On any uncertain push, partial draft or late
 conflict, stop and have the owner reconcile the tag, digest, assets and Latest.

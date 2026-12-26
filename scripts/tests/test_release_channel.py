@@ -1,7 +1,8 @@
 """Offline push and replay tests. No GitHub credentials or Docker required."""
 import hashlib
+import io
 import importlib.util
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
 from unittest.mock import patch
 import json
 import os
@@ -43,6 +44,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("github.run_attempt == 1", write)
         self.assertIn("github.actor_id == vars.RELEASE_OWNER_ID", write)
         self.assertIn("github.ref_protected", write)
+        self.assertIn("python3 scripts/publish-core.py --prepare", read)
+        self.assertIn("manifest: ${{ steps.seal.outputs.manifest }}", read)
+        self.assertIn("artifact-ids: ${{ needs.package.outputs.artifact }}", write)
+        self.assertIn("PACKAGE_SHA256: ${{ needs.package.outputs.manifest }}", write)
         self.assertIn("python3 scripts/publish-core.py", write)
         self.assertNotRegex(write, r"npm ci|docker build|push: true|make artifacts")
         self.assertIn("persist-credentials: false", write)
@@ -91,13 +96,17 @@ class PublishTests(unittest.TestCase):
         manifest = b'{"schemaVersion":2}'
         digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
         env = dict(GITHUB_REF_NAME=version, GITHUB_REF="refs/tags/" + version,
-                   GITHUB_SHA=sha, GITHUB_REPOSITORY="example/core-test",
+                   GITHUB_SHA=sha, GITHUB_RUN_ID="1234", IMAGE="ghcr.io/example/core-test/core",
+                   GITHUB_REPOSITORY="example/core-test",
                    GITHUB_ACTOR="owner", GITHUB_ACTOR_ID="42", GITHUB_EVENT_NAME="push",
                    GITHUB_TRIGGERING_ACTOR="owner", GITHUB_RUN_ATTEMPT="1",
                    GITHUB_REF_PROTECTED="true", RELEASE_OWNER_ID="42", GH_TOKEN="fixture",
                    TAG_CREATED="true", TAG_FORCED="false", TAG_DELETED="false")
         env.update(overrides)
         self.pushes, self.releases = [], []
+        self.loads, self.logins = 0, 0
+        building = True
+        identity = "sha256:" + "e" * 64
 
         def registry(path, auth):
             if path.startswith("/token?"):
@@ -115,7 +124,7 @@ class PublishTests(unittest.TestCase):
             if args[0] == "./scripts/release-channel.sh":
                 return subprocess.check_output([SCRIPTS / "release-channel.sh"], text=True).strip()
             if args[0] == "git":
-                return "d" * 40 if fault == "checkout" else sha
+                return "d" * 40 if fault == "checkout" and not building else sha
             if args[:2] == ("gh", "api"):
                 if "releases?" in args[2]:
                     if fault == "api failure":
@@ -131,6 +140,26 @@ class PublishTests(unittest.TestCase):
                 moved = fault == "moved" or (fault == "late move" and self.pushes)
                 return json.dumps(dict(sha="b" * 40, object=dict(
                     type="commit", sha="c" * 40 if moved else sha)))
+            if args[0] == "docker" and args[-3:-1] == ("image", "inspect"):
+                if self.logins:
+                    self.assertEqual(args[1], "--config")
+                self.assertEqual(args[-1], "ghcr.io/example/core-test/core:v1.2.3")
+                mismatch = not building and (fault == "wrong image" or
+                                             (fault == "retagged" and self.logins))
+                arch = "arm64" if not building and fault == "wrong arch" else "amd64"
+                return json.dumps([dict(Os="linux", Architecture=arch,
+                                        Id="sha256:" + "f" * 64 if mismatch else identity)])
+            if args[:2] == ("docker", "load"):
+                self.loads += 1
+            if args[:2] == ("docker", "create"):
+                self.assertEqual(args[-1], identity)
+                self.assertIn("--pull=never", args)
+                return "stopped"
+            if args[:2] == ("docker", "cp"):
+                Path(args[-1]).write_bytes(b"other" if not building and fault == "wrong program"
+                                           else b"program")
+            if args[0] == "docker" and "login" in args:
+                self.logins += 1
             if args[0] == "docker" and "push" in args:
                 self.pushes.append(args[-1])
                 return version + ": digest: " + digest + " size: 123"
@@ -142,8 +171,61 @@ class PublishTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.dict(os.environ, env, clear=True), \
                 patch.object(publisher, "run", command), patch.object(publisher, "registry_get", registry):
-            Path("dist").mkdir()
+            dist = Path("dist")
+            dist.mkdir()
+            binary = dist / "inferbraid-v1.2.3-linux-amd64"
+            info = dist / (binary.name + ".buildinfo")
+            checksum = dist / (binary.name + ".sha256")
+            archive = dist / "core.tar"
+            seal = dist / "package.json"
+            binary.write_bytes(b"program")
+            archive.write_bytes(b"archive")
+            info.write_text(f"version=v1.2.3\ngo=go1.26.0\nplatform=linux/amd64\ncommit={sha}\n"
+                            "node=v22.22.0\nnpm=10.9.4\n")
+            checksum.write_text(publisher.file_hash(binary) + "  " + binary.name + "\n")
+            out = io.StringIO()
+            with patch.dict(os.environ, GITHUB_REF_NAME="v1.2.3", GITHUB_RUN_ATTEMPT="1"), \
+                    redirect_stdout(out):
+                publisher.prepare()
+            building = False
+            os.environ["PACKAGE_SHA256"] = out.getvalue().strip().split("=")[1]
+            if fault == "missing":
+                archive.unlink()
+            elif fault == "extra":
+                (dist / "unexpected").touch()
+            elif fault == "symlink":
+                archive.unlink()
+                archive.symlink_to(binary.name)
+            elif fault == "other run":
+                os.environ["GITHUB_RUN_ID"] = "4321"
+            elif fault == "no output":
+                del os.environ["PACKAGE_SHA256"]
+            elif fault == "archive":
+                archive.write_bytes(b"other")
+            elif fault == "binary":
+                binary.write_bytes(b"other")
+            elif fault == "checksum":
+                checksum.write_text("0" * 64 + "  " + binary.name + "\n")
+            elif fault == "recomputed manifest":
+                binary.write_bytes(b"other")
+                checksum.write_text(publisher.file_hash(binary) + "  " + binary.name + "\n")
+                seal.write_bytes(publisher.package_manifest(env["IMAGE"] + ":" + version,
+                                                            identity, preparing=False))
+            elif fault in ("commit", "platform", "version"):
+                info.write_text(info.read_text().replace(fault + "=", fault + "=wrong"))
             publisher.publish()
+
+    def test_package_rejection(self):
+        for fault in ("missing", "extra", "symlink", "other run", "no output", "archive",
+                      "binary", "checksum", "recomputed manifest", "commit", "platform", "version",
+                      "wrong image", "wrong arch", "wrong program", "retagged"):
+            with self.subTest(fault=fault):
+                with self.assertRaises(RuntimeError):
+                    self.simulate(fault)
+                self.assertEqual((self.pushes, self.releases), ([], []))
+                self.assertEqual(self.logins, int(fault == "retagged"))
+                self.assertEqual(self.loads, int(fault in ("wrong image", "wrong arch",
+                                                           "wrong program", "retagged")))
 
     def test_no_push(self):
         cases = [dict(fault=f) for f in ("existing image", "existing release", "denied",

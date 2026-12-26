@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 
@@ -89,6 +90,89 @@ def check_image(name, version, expected=None):
                 "Pushed manifest unavailable or changed")
 
 
+def file_hash(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def image_id(image, docker=("docker",)):
+    info, = json.loads(run(*docker, "image", "inspect", image))
+    require(info["Os"] == "linux" and info["Architecture"] == "amd64"
+            and re.fullmatch("sha256:[0-9a-f]{64}", info["Id"]), "Invalid image identity")
+    return info["Id"]
+
+
+def compare_program(identity, binary):
+    # Copy from a stopped container. Never execute downloaded code in the write job.
+    container = run("docker", "create", "--pull=never", "--network=none",
+                    "--platform=linux/amd64", identity)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "core"
+            run("docker", "cp", container + ":/usr/local/bin/inferbraid", str(target))
+            require(not target.is_symlink() and target.is_file()
+                    and file_hash(target) == file_hash(binary), "Image program mismatch")
+    finally:
+        run("docker", "rm", "-v", container)
+
+
+def package_manifest(image, identity, *, preparing):
+    env = os.environ
+    version = env["GITHUB_REF_NAME"]
+    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version)
+            and re.fullmatch("[0-9a-f]{40}", env["GITHUB_SHA"])
+            and env["GITHUB_RUN_ID"].isdigit() and env["GITHUB_RUN_ATTEMPT"].isdigit(),
+            "Invalid package context")
+    dist = Path("dist")
+    binary = dist / f"inferbraid-{version}-linux-amd64"
+    info = dist / (binary.name + ".buildinfo")
+    checksum = dist / (binary.name + ".sha256")
+    files = [binary, info, checksum, dist / "core.tar"]
+    expected = set(files)
+    if not preparing:
+        expected.add(dist / "package.json")
+    require(not dist.is_symlink() and set(dist.iterdir()) == expected
+            and all(not p.is_symlink() and p.is_file() and p.stat().st_size for p in expected),
+            "Invalid package contents")
+    hashes = {p.name: file_hash(p) for p in files}
+    require(checksum.read_bytes() == f"{hashes[binary.name]}  {binary.name}\n".encode(),
+            "Binary checksum mismatch")
+    require(re.fullmatch(
+        f"version={re.escape(version)}\ngo=go1\\.26\\.0\nplatform=linux/amd64\n"
+        f"commit={env['GITHUB_SHA']}\n" + r"node=v22\.\d+\.\d+\nnpm=\d+\.\d+\.\d+\n",
+        info.read_bytes().decode("ascii")), "Unexpected build metadata")
+    return json.dumps(dict(commit=env["GITHUB_SHA"], version=version, image=image,
+                           image_id=identity, platform="linux/amd64", files=hashes,
+                           run=env["GITHUB_RUN_ID"], attempt=env["GITHUB_RUN_ATTEMPT"]),
+                      sort_keys=True).encode()
+
+
+def prepare():
+    env = os.environ
+    require(run("git", "rev-parse", "HEAD") == env["GITHUB_SHA"], "Build checkout mismatch")
+    image = env["IMAGE"] + ":" + env["GITHUB_REF_NAME"]
+    identity = image_id(image)
+    manifest = package_manifest(image, identity, preparing=True)
+    compare_program(identity, Path(f"dist/inferbraid-{env['GITHUB_REF_NAME']}-linux-amd64"))
+    Path("dist/package.json").write_bytes(manifest)
+    print("manifest=" + hashlib.sha256(manifest).hexdigest())
+
+
+def verify_package(image, binary):
+    path = Path("dist/package.json")
+    require(not path.is_symlink() and path.is_file(), "Missing package manifest")
+    manifest = path.read_bytes()
+    require(hashlib.sha256(manifest).hexdigest() == os.environ.get("PACKAGE_SHA256"),
+            "Untrusted package manifest")
+    identity = json.loads(manifest)["image_id"]
+    require(manifest == package_manifest(image, identity, preparing=False),
+            "Package differs from verified build")
+    run("docker", "load", "-i", "dist/core.tar")
+    require(image_id(image) == identity, "Loaded image mismatch")
+    compare_program(identity, Path(binary))
+    return identity
+
+
 def publish():
     env = os.environ
     version = env["GITHUB_REF_NAME"]
@@ -103,13 +187,14 @@ def publish():
     name = env["GITHUB_REPOSITORY"].lower() + "/core"
     image = "ghcr.io/" + name + ":" + version
     binary = "dist/inferbraid-" + version + "-linux-amd64"
-    run("docker", "load", "-i", "dist/core.tar")
+    identity = verify_package(image, binary)
     with tempfile.TemporaryDirectory() as config:
         docker = ("docker", "--config", config)
         run(*docker, "login", "ghcr.io", "-u", env["GITHUB_ACTOR"], "--password-stdin",
             stdin=env["GH_TOKEN"])
         check_image(name, version)
         check_github(version, sha)
+        require(image_id(image, docker) == identity, "Push target changed")
         output = run(*docker, "push", image)
     digest, = re.findall(r"\bdigest: (sha256:[0-9a-f]{64})\b", output)
     asset = Path("dist/core-image-" + version + ".digest")
@@ -126,4 +211,8 @@ def publish():
 
 
 if __name__ == "__main__":
-    publish()
+    if sys.argv[1:] == ["--prepare"]:
+        prepare()
+    else:
+        require(len(sys.argv) == 1, "Invalid arguments")
+        publish()

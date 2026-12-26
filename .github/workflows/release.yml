@@ -106,6 +106,9 @@ jobs:
           git diff --check
 
   package:
+    outputs:
+      manifest: ${{ steps.seal.outputs.manifest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     needs: pre-publish
     if: needs.pre-publish.outputs.publish == 'true' && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
@@ -146,12 +149,16 @@ jobs:
 
       - name: Build the versioned image without registry credentials
         run: |
-          docker build --file deploy/core/Dockerfile --build-arg "VERSION=$VERSION" \
+          docker build --platform linux/amd64 --file deploy/core/Dockerfile --build-arg "VERSION=$VERSION" \
             --build-arg "BINARY=dist/inferbraid-$VERSION-linux-amd64" \
             --tag "$IMAGE:$VERSION" .
           docker save "$IMAGE:$VERSION" -o dist/core.tar
 
-      - uses: actions/upload-artifact@v4
+      - id: seal
+        run: python3 scripts/publish-core.py --prepare >> "$GITHUB_OUTPUT"
+
+      - id: upload
+        uses: actions/upload-artifact@v4
         with:
           name: core-${{ github.run_id }}-${{ github.run_attempt }}
           path: dist/
@@ -161,6 +168,7 @@ jobs:
   publish:
     needs: [pre-publish, package]
     if: >-
+      needs.package.outputs.artifact != '' && needs.package.outputs.manifest != '' &&
       needs.pre-publish.outputs.publish == 'true' && github.run_attempt == 1 &&
       github.event.created && !github.event.deleted && !github.event.forced &&
       github.ref_protected && !contains(github.ref_name, '-') &&
@@ -179,12 +187,14 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: core-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          merge-multiple: true
           path: dist
 
       - name: Verify live state and publish once
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_SHA256: ${{ needs.package.outputs.manifest }}
           RELEASE_OWNER_ID: ${{ vars.RELEASE_OWNER_ID }}
           TAG_CREATED: ${{ github.event.created }}
           TAG_DELETED: ${{ github.event.deleted }}
