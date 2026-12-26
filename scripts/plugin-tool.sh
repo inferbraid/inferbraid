@@ -41,9 +41,9 @@ module github.com/inferbraid/inferbraid-examples/${NAME}
 go 1.26.12
 
 require (
-\tgithub.com/inferbraid/inferbraid v0.0.0
-\tgoogle.golang.org/grpc v1.76.0
-\tgoogle.golang.org/protobuf v1.36.10
+	github.com/inferbraid/inferbraid v0.0.0
+	google.golang.org/grpc v1.83.2
+	google.golang.org/protobuf v1.36.11
 )
 
 replace github.com/inferbraid/inferbraid => ${ROOT}
