@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -102,7 +103,11 @@ func TestConfiguredGatewayHardRevocation(t *testing.T) {
 			case <-time.After(4 * time.Second):
 				t.Fatal("hard revocation did not cancel its in-flight upstream")
 			}
+			tail, readErr := io.ReadAll(stream.reader)
 			_ = stream.response.Body.Close()
+			if !errors.Is(readErr, io.ErrUnexpectedEOF) || strings.Contains(string(tail), "[DONE]") || affected.ChatRequests.Load() != 1 {
+				t.Fatalf("revoked stream tail=%q err=%v calls=%d", tail, readErr, affected.ChatRequests.Load())
+			}
 			checkServing := func() {
 				t.Helper()
 				request := chat(t.Context(), t, client, process.dataURL, configuredAPIKey, false)

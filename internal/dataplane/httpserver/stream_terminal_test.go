@@ -16,30 +16,45 @@ import (
 	"time"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/dataplane/attempt"
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
 	"github.com/inferbraid/inferbraid/internal/dataplane/pipeline"
 	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
+	"github.com/inferbraid/inferbraid/internal/dataplane/revocations"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
 type leaseRecorder struct {
-	mu       sync.Mutex
-	releases int
-	reasons  []plugin.FinishReason
+	mu        sync.Mutex
+	releases  int
+	reasons   []plugin.FinishReason
+	loseLease chan struct{}
 }
 
 func (r *leaseRecorder) Close(context.Context) error { return nil }
 
 func (r *leaseRecorder) RequestAdmit(_ context.Context, in plugin.RequestAdmitInput) (plugin.AdmitResult, error) {
+	ttl := time.Minute
+	if r.loseLease != nil {
+		ttl = 2 * time.Second
+	}
 	return plugin.AdmitResult{Lease: &plugin.Lease{
 		ID: "req-lease", Scope: plugin.LeaseScopeRequest,
-		IdempotencyKey: in.IdempotencyKey, ExpiresAt: time.Now().Add(time.Minute),
+		IdempotencyKey: in.IdempotencyKey, ExpiresAt: time.Now().Add(ttl),
 	}}, nil
 }
 
-func (r *leaseRecorder) RenewLease(_ context.Context, lease plugin.Lease, _ string) (plugin.Lease, error) {
+func (r *leaseRecorder) RenewLease(ctx context.Context, lease plugin.Lease, _ string) (plugin.Lease, error) {
+	if r.loseLease != nil {
+		select {
+		case <-r.loseLease:
+			return plugin.Lease{}, errors.New("renewal rejected")
+		case <-ctx.Done():
+			return plugin.Lease{}, ctx.Err()
+		}
+	}
 	return lease, nil
 }
 
@@ -141,6 +156,7 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 		wantFailure  string
 		wantVisible  bool
 		wantUsageStr string
+		hostCause    error
 	}{
 		{
 			name: "client_cancel", mode: "client_cancel", stream: true,
@@ -149,6 +165,18 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 			wantUsageStr: "partial",
 		},
 		{
+			name: "hard_revocation", mode: "host_cancel", stream: true, hostCause: revocations.ErrRevoked,
+			wantReason: plugin.FinishReasonCanceled, wantType: "request.failed",
+			wantFailure: "version_revoked", wantUsageStr: "partial",
+		}, {
+			name: "authorization_expiry", mode: "host_cancel", stream: true, hostCause: attempt.ErrAuthorizationExpired,
+			wantReason: plugin.FinishReasonCanceled, wantType: "request.failed",
+			wantFailure: "authorization_expired", wantUsageStr: "partial",
+		}, {
+			name: "lost_lease", mode: "lease", stream: true,
+			wantReason: plugin.FinishReasonTimeout, wantType: "request.failed",
+			wantFailure: "lease_unavailable", wantUsageStr: "partial",
+		}, {
 			name: "upstream_abort", mode: "abort", stream: true,
 			wantReason: plugin.FinishReasonFailed, wantType: "request.failed",
 			wantFailure: "stream_aborted", wantVisible: false,
@@ -250,7 +278,7 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 					flusher.Flush()
 				}
 				switch tc.mode {
-				case "client_cancel", "timeout":
+				case "client_cancel", "timeout", "host_cancel", "lease":
 					<-r.Context().Done()
 					canceled <- struct{}{}
 				case "error":
@@ -270,6 +298,9 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 			}))
 			t.Cleanup(upstream.Close)
 			admit := &leaseRecorder{}
+			if tc.mode == "lease" {
+				admit.loseLease = make(chan struct{})
+			}
 			observer := &recordingObserver{events: make(chan plugin.Event, 8)}
 			server := sseTerminalServer(t, upstream.URL, admit, observer)
 			if tc.mode == "timeout" {
@@ -278,7 +309,18 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 			if tc.mode == "heartbeat" {
 				server.FirstContentTimeout = 150 * time.Millisecond
 			}
-			gateway := httptest.NewServer(server.Handler())
+			handler := server.Handler()
+			stop := make(chan context.CancelCauseFunc, 1)
+			if tc.hostCause != nil {
+				handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					ctx, cancel := context.WithCancelCause(r.Context())
+					defer cancel(nil)
+					stop <- cancel
+					ctx = attempt.WithSendWindow(ctx, time.Millisecond, func() bool { return true })
+					server.Handler().ServeHTTP(w, r.WithContext(ctx))
+				})
+			}
+			gateway := httptest.NewServer(handler)
 			t.Cleanup(gateway.Close)
 
 			ctx, cancel := context.WithCancel(context.Background())
@@ -294,20 +336,32 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.mode == "client_cancel" {
-				reader := bufio.NewReader(resp.Body)
-				if _, err := reader.ReadString('\n'); err != nil {
-					t.Fatal(err)
+			reader := bufio.NewReader(resp.Body)
+			hostAbort := tc.hostCause != nil || tc.mode == "lease"
+			if tc.mode == "client_cancel" || hostAbort {
+				if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "data: ") {
+					t.Fatalf("first chunk=%q err=%v", line, err)
 				}
-				cancel()
+				switch {
+				case tc.hostCause != nil:
+					(<-stop)(tc.hostCause)
+				case tc.mode == "lease":
+					close(admit.loseLease)
+				default:
+					cancel()
+				}
 			}
-			data, readErr := io.ReadAll(resp.Body)
+			data, readErr := io.ReadAll(reader)
 			_ = resp.Body.Close()
 			if tc.stream {
 				switch {
 				case tc.mode == "client_cancel":
 					if !errors.Is(readErr, context.Canceled) {
 						t.Fatalf("cancel read error = %v", readErr)
+					}
+				case hostAbort:
+					if !errors.Is(readErr, io.ErrUnexpectedEOF) || strings.TrimSpace(string(data)) != "" {
+						t.Fatalf("host interrupted stream tail=%q err=%v", data, readErr)
 					}
 				case tc.wantFailure == "stream_aborted" || tc.mode == "timeout":
 					if !errors.Is(readErr, io.ErrUnexpectedEOF) || !strings.HasPrefix(string(data), "data: ") ||
@@ -322,7 +376,7 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 					t.Fatalf("missing terminal: %s", data)
 				}
 			}
-			if tc.mode == "client_cancel" || tc.mode == "timeout" || tc.mode == "heartbeat" {
+			if tc.mode == "client_cancel" || tc.mode == "timeout" || tc.mode == "heartbeat" || hostAbort {
 				select {
 				case <-canceled:
 				case <-time.After(2 * time.Second):
@@ -333,7 +387,11 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			events := awaitTerminalEvents(t, observer, tc.wantType, "usage")
+			wantEvents := []string{tc.wantType, "usage"}
+			if hostAbort {
+				wantEvents = append(wantEvents, "stream.aborted")
+			}
+			events := awaitTerminalEvents(t, observer, wantEvents...)
 			terminal := events[tc.wantType]
 			wantStatus := tc.status
 			if wantStatus == 0 {
