@@ -328,17 +328,17 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
   const canProbe = client.can('diagnostics.probe')
   const canSync = client.can('routes.write') && client.can('routes.read')
   const completeInventory = Boolean(inventory.value) && Object.values(nouns).every((noun) => client.can(`${noun}.read`))
-  const canSetup = !catalogLocked && completeInventory && canProbe && canSync &&
-    ['entries.write', 'pools.write', 'credentials.write'].every((action) => client.can(action))
+  const setupActions = [...Object.values(nouns).map(noun => `${noun}.read`),
+    'diagnostics.probe', 'routes.write', 'entries.write', 'pools.write', 'credentials.write']
+  const setupIssues = setupActions.map(action => actionIssue(access, action)).filter(Boolean)
+  const canSetup = !catalogLocked && Boolean(inventory.value) && !setupIssues.length
   function setupHint() {
+    if (setupIssues.includes(expired)) return issueText(expired)
+    if (setupIssues.includes(denied)) return t('workspace.setupGrants')
+    if (setupIssues.length) return t('workspace.setupUnsupported')
     if (catalogIssue) return t('workspace.setupCatalog')
     if (inventory.issue) return t('workspace.setupInventory')
-    if (catalog.loading || inventory.loading) return t('workspace.setupData')
-    const actions = [...Object.values(nouns).map(noun => `${noun}.read`),
-      'diagnostics.probe', 'routes.write', 'entries.write', 'pools.write', 'credentials.write']
-    const issues = actions.map(action => actionIssue(access, action))
-    if (issues.includes(expired)) return issueText(expired)
-    return t(issues.includes(denied) ? 'workspace.setupGrants' : 'workspace.setupUnsupported')
+    return t('workspace.setupData')
   }
   const canReadKeys = client.can('callerKeys.read')
   const canReadHistory = client.canReadScoped('releases.read', undefined, initialGroup)
