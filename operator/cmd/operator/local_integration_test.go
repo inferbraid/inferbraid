@@ -328,11 +328,34 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 	}); err != nil {
 		t.Fatalf("new Secret did not reach the mock upstream: %v", err)
 	}
-	if simulated {
-		checkRejectedChanges(t, ctx, admin, entry, namespace)
+	previous, err := admin.GetReleaseGroup(ctx, namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugins := kube.Resource(v1alpha1.GroupVersion.WithResource("pluginversions")).Namespace(namespace)
+	if err := plugins.Delete(ctx, "unused", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		view, err := admin.GetReleaseGroup(ctx, namespace)
+		return err == nil && view.CommittedRevision != "" && view.CommittedRevision != previous.CommittedRevision && control.Ready()
+	})
+	if _, err := admin.GetPluginVersion(ctx, namespace, "unused", "v1"); err != nil {
+		t.Fatalf("removed draft was not retained: %v", err)
 	}
 	stop()
 	<-done
+	if simulated {
+		restarted := newController(config{watchNamespace: namespace, releaseGroup: namespace}, operatorKube, admin, 100*time.Millisecond)
+		restartCtx, halt := context.WithCancel(ctx)
+		stopped := make(chan struct{})
+		go func() { defer close(stopped); restarted.Run(restartCtx) }()
+		defer func() { halt(); <-stopped }()
+		waitFor(t, restarted.Ready)
+		checkRejectedChanges(t, ctx, admin, entry, namespace)
+		halt()
+		<-stopped
+	}
 	before := upstreamCalls.Load()
 	if callGateway(ctx, callerToken, http.StatusOK) != "new" || upstreamCalls.Load() != before+1 {
 		t.Fatal("stopping reconciliation disrupted the committed plan")
@@ -357,9 +380,15 @@ func checkRejectedChanges(t *testing.T, ctx context.Context, admin *adminclient.
 			t.Fatalf("%s: expected HTTP 403, got %v", operation, err)
 		}
 	}
-	_, err = admin.CreateRelease(ctx, adminv1.ReleaseRequest{RequestID: "partial", ReleaseGroup: ns, BaseRevision: view.CommittedRevision, Selections: []adminv1.ResourceSelection{{Kind: "Entry", Namespace: ns, Name: "chat", Revision: draft.Meta.Revision}}})
+	inventory, err := admin.GetReleaseInventory(ctx, ns)
+	if err != nil || len(inventory.Objects) != 5 {
+		t.Fatalf("expected all five registered drafts after restart: %v", err)
+	}
+	_, err = admin.CreateInventoryRelease(ctx, adminclient.InventoryReleaseRequest{
+		ReleaseRequest: adminv1.ReleaseRequest{RequestID: "partial", ReleaseGroup: ns, BaseRevision: view.CommittedRevision, Selections: []adminv1.ResourceSelection{{Kind: "Entry", Namespace: ns, Name: "chat", Revision: draft.Meta.Revision}}},
+		Inventory:      adminclient.InventoryChange{WriterGeneration: inventory.WriterGeneration, Removed: []adminv1.ResourceSelection{}},
+	})
 	forbidden("partial release", err)
-	forbidden("delete", admin.DeleteEntry(ctx, ns, "chat", draft.Meta.Revision))
 	for _, tc := range []struct{ uid, group string }{{"another-uid", ns}, {"fixture-chat", "outside"}} {
 		spec := draft.Spec
 		spec.ReleaseGroup = tc.group

@@ -46,22 +46,26 @@ Current Core limits:
 - The current Core binding reserves the empty `default` namespace and the
   served release group. The controller checks the server-recorded CRD UID
   and generation. A status receipt alone cannot authorize a write.
-  The Operator grant denies draft deletion and incomplete releases. Removing
-  a managed declaration can block reconciliation. The last committed plan
-  remains in effect. Do not substitute an Admin token to force cleanup.
+  The controller never deletes Admin drafts. After a complete, nonempty
+  Kubernetes list it reads the group inventory, pins the writer generation
+  and base revision, and explicitly lists every omitted draft revision in
+  `inventory.removed`. The next scan repeats these omissions, including after
+  restart. Partial lists, rejected drafts and empty lists cannot clear a plan.
+  A recreated name with another UID requires ownership resolution.
 - Dynamic pools can observe Pods by selector or EndpointSlices by Service.
   The Operator writes inventory through Admin with a bound writer generation;
   Core never queries Kubernetes. Pools that cannot initialize discovery report
   `DiscoveryNotReady`. Static endpoints are part of the `BackendPool` draft
-  and need no inventory endpoint. Gateway API Inference Extension and EPP are
+  and need no discovery inventory endpoint. Gateway API Inference Extension and EPP are
   not provided.
 - Secret rotation is detected by periodic reads of referenced Secret keys.
   Within one process, unchanged writes are deduplicated without retaining
   plaintext. On restart, Admin's redacted API cannot prove material equality,
   so a verified Credential may get a new immutable version.
-- A previously accepted request can be recovered by its deterministic release
-  ID. Failed or historical batches are not silently replayed against a new
-  base; Core checks the base revision on every submission.
+- The server assigns release IDs. Look up a lost response by group and
+  the original request ID, then use the returned release ID for status.
+  A steady repair uses one group inventory read and one release lookup
+  in addition to group status and declaration reads.
 
 ## Test
 
@@ -74,18 +78,18 @@ matching the running Core contract. It tests watch startup, list failure,
 batch contents, static endpoints, Secret rotation, and readiness and status
 transitions. The tests do not deploy to an external cluster.
 
-For an offline check from this directory, use a locally built Core, a
+For an offline check from this directory, use a Core with the 0c machine
+release API (including `release-inventory` and `release-requests`), a
 temporary SQLite database, fake Kubernetes watches and a mock inference server.
 
 ```sh
-(cd .. && go build -o bin/inferbraid ./cmd/inferbraid)
-INFERBRAID_TEST_CORE_BINARY="$PWD/../bin/inferbraid" go test ./cmd/operator -run '^TestOfflineCore$' -count=1
+INFERBRAID_TEST_CORE_BINARY=/path/to/compatible/inferbraid go test ./cmd/operator -run '^TestOfflineCore$' -count=1
 ```
 
-This covers the current merged Admin API. Repeat against the final machine
-release contract (0c) in merged and split modes, including recovery after a
-lost release response. The offline test drops the first successful
-POST response and checks recovery without a second POST.
+The merged-mode test drops the first successful release response, checks
+recovery without a duplicate POST, rotates a Secret, removes an unused plugin
+and restarts the controller. Older servers without the inventory API block
+publication. Split-mode verification is a separate gate.
 
 To exercise the real API server and local Core together, point
 `INFERBRAID_TEST_KUBECONFIG` to a fresh loopback envtest instance and

@@ -100,7 +100,7 @@ func TestDeclarationWireGoldens(t *testing.T) {
 				if err == nil || ev.Programmed || ev.AdminRevision != "" || calls.Load() != 2 {
 					t.Fatalf("accepted invalid input %s: %v", bad, err)
 				}
-				if _, _, err := rec.PublishReadyBatch(t.Context(), []controller.ObjectRef{good.Ref}); err == nil || calls.Load() != 2 {
+				if _, err := rec.PublishReadyBatch(t.Context(), []controller.ObjectRef{good.Ref}, "", func() error { return nil }); err == nil || calls.Load() != 2 {
 					t.Fatal("rejected declaration remained publishable")
 				}
 			}

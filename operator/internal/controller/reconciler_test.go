@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/operator/adminclient"
 	operatorv1alpha1 "github.com/inferbraid/inferbraid/operator/api/v1alpha1"
 	"github.com/inferbraid/inferbraid/operator/internal/controller"
 	"github.com/inferbraid/inferbraid/operator/internal/discovery"
@@ -149,7 +150,14 @@ func (f *fakeAdmin) GetCredential(_ context.Context, namespace, name string) (ad
 
 func (f *fakeAdmin) DeleteCredential(context.Context, string, string, string) error { return nil }
 
-func (f *fakeAdmin) CreateRelease(_ context.Context, in adminv1.ReleaseRequest) (adminv1.Release, error) {
+func (f *fakeAdmin) GetReleaseInventory(context.Context, string) (adminclient.ReleaseInventory, error) {
+	return adminclient.ReleaseInventory{WriterGeneration: []byte("1"), Objects: []adminv1.ResourceSelection{{Namespace: "ns", Kind: "Entry", Name: "chat", Revision: "rev-entry-1"}}}, nil
+}
+func (f *fakeAdmin) GetReleaseByRequest(ctx context.Context, group, id string) (adminv1.Release, error) {
+	return f.GetRelease(ctx, "rel-"+id)
+}
+func (f *fakeAdmin) CreateInventoryRelease(_ context.Context, req adminclient.InventoryReleaseRequest) (adminv1.Release, error) {
+	in := req.ReleaseRequest
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.createCalls++
@@ -269,24 +277,25 @@ func TestReconcileEntryAcceptedAndBatchPublishPartialNotProgrammed(t *testing.T)
 		t.Fatal("Accepted alone must not look Programmed")
 	}
 
-	release, eval, err := rec.PublishReadyBatch(context.Background(), []controller.ObjectRef{{
+	release, err := rec.PublishReadyBatch(context.Background(), []controller.ObjectRef{{
 		Namespace: "ns", Kind: controller.KindEntry, Name: "chat", UID: "entry-uid", Generation: 3,
-	}})
+	}}, "", func() error { return nil })
 	if err != nil {
 		t.Fatalf("PublishReadyBatch: %v", err)
 	}
 	if release.ID == "" || admin.createCalls != 1 {
 		t.Fatalf("release=%#v createCalls=%d", release, admin.createCalls)
 	}
+	eval = status.Evaluate(controller.ReleaseFacts(3, true, "rev-entry-1", release))
 	if eval.Programmed || !conditionReason(eval, status.ConditionProgrammed, status.ReasonReleasePending) {
 		t.Fatalf("member apply without admission evidence must not be Programmed: %#v", eval)
 	}
 
 	// Lost response recovery uses the original release id.
 	admin.failCreate = errors.New("lost response")
-	again, _, err := rec.PublishReadyBatch(context.Background(), []controller.ObjectRef{{
+	again, err := rec.PublishReadyBatch(context.Background(), []controller.ObjectRef{{
 		Namespace: "ns", Kind: controller.KindEntry, Name: "chat", UID: "entry-uid", Generation: 3,
-	}})
+	}}, "", func() error { return nil })
 	if err != nil {
 		t.Fatalf("PublishReadyBatch retry: %v", err)
 	}
@@ -295,7 +304,7 @@ func TestReconcileEntryAcceptedAndBatchPublishPartialNotProgrammed(t *testing.T)
 	}
 }
 
-func TestOldUIDDeleteDoesNotRemoveRecreatedMirror(t *testing.T) {
+func TestEmptyListRetainsAdminDraft(t *testing.T) {
 	admin := newFakeAdmin()
 	rec := controller.NewReconciler(admin, controller.Config{})
 	admin.pools["ns/pool"] = adminv1.BackendPool{
@@ -304,12 +313,7 @@ func TestOldUIDDeleteDoesNotRemoveRecreatedMirror(t *testing.T) {
 			Source: adminv1.Source{Kind: "crd", ExternalID: "new-uid", Generation: "2"},
 		},
 	}
-	err := rec.ReconcileDelete(context.Background(), controller.ObjectRef{
-		Namespace: "ns", Kind: controller.KindBackendPool, Name: "pool", UID: "old-uid", Generation: 1,
-	}, "", "")
-	if err != nil {
-		t.Fatalf("ReconcileDelete: %v", err)
-	}
+	rec.KeepLiveDeclarations(nil)
 	if admin.deletePools != 0 {
 		t.Fatal("old UID must not delete recreated Admin mirror")
 	}

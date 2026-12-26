@@ -155,3 +155,52 @@ func TestNewRejectsNonHTTPControlPlaneEndpoint(t *testing.T) {
 		t.Fatal("New() accepted non-HTTP endpoint")
 	}
 }
+
+func TestInventoryContractAndScopedLookup(t *testing.T) {
+	const group = "group + &?"
+	const id = "original/key +?"
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"initial", `{"writerGeneration":1,"baseRevision":"","objects":[]}`, true},
+		{"missing epoch", `{"baseRevision":"","objects":[]}`, false},
+		{"zero epoch", `{"writerGeneration":0,"baseRevision":"","objects":[]}`, false},
+		{"missing objects", `{"writerGeneration":1,"baseRevision":""}`, false},
+		{"missing base", `{"writerGeneration":1,"objects":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("releaseGroup") != group || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer fixture-token" {
+					t.Error("unscoped request")
+				}
+				switch r.URL.Path {
+				case "/admin/v1/release-inventory":
+					_, _ = w.Write([]byte(tc.body))
+				case "/admin/v1/release-requests":
+					if r.URL.Query().Get("requestId") != id {
+						t.Error("changed request identity")
+					}
+					_, _ = w.Write([]byte(`{"id":"server-assigned","requestId":"original/key +?","releaseGroup":"group + &?"}`))
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+				}
+			}))
+			defer server.Close()
+			client, err := adminclient.New(adminclient.Config{Endpoint: server.URL, BearerToken: "fixture-token"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.GetReleaseInventory(t.Context(), group)
+			if (err == nil) != tc.valid {
+				t.Fatalf("inventory validity: %v", err)
+			}
+			if tc.valid {
+				release, err := client.GetReleaseByRequest(t.Context(), group, id)
+				if err != nil || release.ID != "server-assigned" || release.RequestID != id || release.ReleaseGroup != group {
+					t.Fatalf("lookup: %+v %v", release, err)
+				}
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/operator/adminclient"
 	operatorv1alpha1 "github.com/inferbraid/inferbraid/operator/api/v1alpha1"
 	"github.com/inferbraid/inferbraid/operator/internal/discovery"
 	"github.com/inferbraid/inferbraid/operator/internal/translate"
@@ -69,26 +70,22 @@ type StatusWriter interface {
 type AdminMirror interface {
 	PutEntryWithAuthMode(ctx context.Context, namespace, name, ifMatch string, spec adminv1.EntrySpec, authMode string) (adminv1.Entry, error)
 	GetEntry(ctx context.Context, namespace, name string) (adminv1.Entry, error)
-	DeleteEntry(ctx context.Context, namespace, name, ifMatch string) error
 
 	PutRoute(ctx context.Context, namespace, entryID, routeKey, ifMatch string, spec adminv1.ModelRouteSpec) (adminv1.ModelRoute, error)
 	GetRoute(ctx context.Context, namespace, entryID, routeKey string) (adminv1.ModelRoute, error)
-	DeleteRoute(ctx context.Context, namespace, entryID, routeKey, ifMatch string) error
 
 	PutPool(ctx context.Context, namespace, name, ifMatch string, spec adminv1.BackendPoolSpec) (adminv1.BackendPool, error)
 	GetPool(ctx context.Context, namespace, name string) (adminv1.BackendPool, error)
-	DeletePool(ctx context.Context, namespace, name, ifMatch string) error
 
 	PutPluginVersion(ctx context.Context, namespace, name, version, ifMatch string, spec adminv1.PluginVersionSpec) (adminv1.PluginVersion, error)
 	GetPluginVersion(ctx context.Context, namespace, name, version string) (adminv1.PluginVersion, error)
-	DeletePluginVersion(ctx context.Context, namespace, name, version, ifMatch string) error
 
 	PutCredential(ctx context.Context, namespace, name, ifMatch string, in adminv1.CredentialWrite) (adminv1.Credential, error)
 	GetCredential(ctx context.Context, namespace, name string) (adminv1.Credential, error)
-	DeleteCredential(ctx context.Context, namespace, name, ifMatch string) error
-
-	CreateRelease(ctx context.Context, in adminv1.ReleaseRequest) (adminv1.Release, error)
-	GetRelease(ctx context.Context, id string) (adminv1.Release, error)
+	GetReleaseInventory(context.Context, string) (adminclient.ReleaseInventory, error)
+	GetRelease(context.Context, string) (adminv1.Release, error)
+	GetReleaseByRequest(context.Context, string, string) (adminv1.Release, error)
+	CreateInventoryRelease(context.Context, adminclient.InventoryReleaseRequest) (adminv1.Release, error)
 }
 
 // SecretMaterialReader reads authorized Secret bytes for Credential projection.
