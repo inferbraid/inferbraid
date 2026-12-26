@@ -61,6 +61,29 @@ v1 在线传输的 `RequestMeta` 只包含操作、路由键、响应模式、�
 
 ## 3. 安装并发布
 
+### 部署审批与迁移
+
+只传目录文件将启动失败。旧的未签名目录仅供隔离开发，所有角色须显式加 `--development-plugins`，与 `--production` 和 `--plugin-trust-file` 互斥。Core 不预置信任根。
+
+1. 发布者对 Go `json.Marshal` 序列化 [ReleaseManifest](../internal/plugins/runtime/grpc/installation.go) 的原始字节做 Ed25519 签名。使用 `linux/<GOARCH>`、`inferbraid.plugin.v1`、目录中的阶段顺序、空 `Dependencies` 数组及未来的 RFC3339 时间 `SupportedUntil`。对可执行文件原始字节及目录中 configSchema 原始 JSON 分别计算摘要，缺省 schema 按零字节算。摘要统一用无前缀的小写 SHA-256 十六进制。
+2. 部署安全负责人独立认证发布者公钥，批准具体清单摘要、版本和配置。在 CP 和每台 DP 下发 root 管理、至多 1 MiB、以 `name@version` 为键的 JSON 对象。每条 `Installation` 包含 `Publisher`、部署方固定的 32 字节原始公钥 `PublicKey`、`ApprovedDigest`、原始 `Manifest`、`Signature`、本机 `Socket`、数字 `PeerUID` 和 `Approvals`（逐项列出 `Namespace`、`ReleaseGroup`、`Resource`、`MountID`、`Stage`、`ConfigSHA256` 的完整组合，对编译后挂载配置计算摘要，Score 须去掉聚合选项）。三个二进制字段用标准 base64。禁止从插件或目录导入审批值。保留每台 DP 的安装记录和核验文件清单。见[临时拆分签名夹具](../tests/integration/signed_plugin_linux_test.go)。
+3. 将下方目录示例改为 `"peerUid": 19042`（每版本独占非零 UID）和 `"socket": "/run/inferbraid/demo-score@v1/rpc"`。将无外部依赖的静态 ELF 命名为 `plugin`，与 socket 同目录。各角色使用同架构 Linux。可信进程管理器须在 Prepare 前锁定版本目录。证明文件、程序和所有祖先目录由 root 持有，禁止符号链接、组或其他用户写入。禁止可写别名、传递监听描述符、加载额外代码及原地替换。仅网关可连接 socket。DP 需能读取 Linux 对端凭据，并在同一 PID 命名空间查询 `/proc/<pid>/exe`，缺权限则拒绝。部署侧限制 CPU、内存、PID、文件、出网及密钥访问。
+4. 升级前先发布不含旧未签名挂载的过渡版本，确认准入后排空旧安装，所有角色同步升级并使用 `--plugin-catalog-file /etc/inferbraid/plugins.json --plugin-trust-file /etc/inferbraid/approved.json`。声明中的实现 ID 保持原值，重新发布 revision。计划在原有实现 ID 字段保留 `signed-sha256:<清单摘要>`。旧的未签名计划不能在受信模式激活。更改证明须重启进程并重新 Prepare。过期阻止新 Prepare，已激活工作须走撤销流程。
+
+升级前须替换缺少作用域的旧 `Configs` 记录。例如 `{"Namespace":"default","ReleaseGroup":"local","Resource":"pool/pool-a","MountID":"pool-a-score","Stage":"Score","ConfigSHA256":"<批准摘要>"}` 只授权这一组合。编译和 Prepare 都逐项核验，缺失作用域不授权。合并模式冷启动时，若已提交计划无法通过 Prepare，Admin 仍可用，数据面就绪检查和推理返回 503。Resource 填编译后阶段的 scope。旧准入为 Unknown 时，用 `GET /admin/v1/release-groups/{group}/status` 查原准入代次。仅在独立确认旧进程已终止后，为该准入代次创建撤离操作，通过 `PUT /admin/v1/withdrawals/{id}/termination-confirmation` 提交终止证据。重启本身不能证明隔离或排空。通过 Admin 以已提交 revision 为基线发布修正版本，等待准入。回退目录前，重新以新 revision 发布过渡配置，确认准入并排空。请勿启用未签名模式恢复。
+
+Prepare 核验审批、对端、程序 inode 和摘要、Describe、ValidateConfig。推理时不读盘验签。固定连接禁用客户端空闲回收。断连永久隔离该实例。同 UID 重启也须恢复获批进程并重新准备新 revision。旧请求和租约固定原实例。清理告警需排查并由插件核销遗留租约。RPC 收发各限 4 MiB，单实例并发 32、调用上限 2 秒、预热 5 秒，宿主更短限制仍生效。取消后远端可能继续执行。
+
+决策 RPC 携带挂载配置。RequestAdmit 和 Observer 每版本在进程生命周期内各限一份获批配置。固定准入命名空间和事件输出目标。ValidateConfig 禁止修改全局状态。变更策略或输出目标须使用单独版本和进程。
+
+使用本机已批准的同架构镜像运行 [Linux 验证](../scripts/test-signed-plugins.sh)。仅在无外网的一次性测试容器内授予 SYS_PTRACE，以便核对对端。
+
+```sh
+PLUGIN_TEST_IMAGE="$LOCAL_TEST_IMAGE" scripts/test-signed-plugins.sh
+```
+
+### 隔离开发示例
+
 部署方启动插件，使其监听版本专用的绝对 socket 路径，再写入受控目录文件，例如 `plugins.json`：
 
 ```json
@@ -76,7 +99,7 @@ v1 在线传输的 `RequestMeta` 只包含操作、路由键、响应模式、�
 ]
 ```
 
-启动 Core 时传入 `--plugin-catalog-file /path/to/plugins.json`。拆分部署时，控制面和目标发布组中的每个数据面都要配置目录；每个数据面要能访问对应 socket。容器运行时，把目录文件和 socket 所在目录挂入容器，目录中写容器内的绝对 socket 路径。限制谁能写目录和替换 socket，只给网关进程连接权限。
+启动 Core 时传入 `--development-plugins --plugin-catalog-file /path/to/plugins.json`。拆分部署时，控制面和目标发布组中的每个数据面都要配置目录；每个数据面要能访问对应 socket。容器运行时，把目录文件和 socket 所在目录挂入容器，目录中写容器内的绝对 socket 路径。限制谁能写目录和替换 socket，只给网关进程连接权限。
 
 通过 [Admin REST API](../api/admin/v1/openapi.yaml) 的 `PUT /admin/v1/namespaces/{ns}/plugins/demo-score/versions/v1` 创建 `PluginVersion` 草稿：
 

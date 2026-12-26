@@ -131,6 +131,7 @@ unset CALLER_KEY
 | `--allow-insecure-admin` | 合并模式下允许未配置生产参数时监听非回环 Admin 地址；仅限开发，与 `--production` 互斥 |
 | `--operator-token-file` | 仅 `merged` / `cp` 可选的独立 CRD 写者令牌。首次启用会独占空的 `default` 命名空间和所服务的发布组。见[所有权限制](features.zh-CN.md)。 |
 | `--disable-dashboard` / `--dashboard-dir` | 关闭 Dashboard，或改用含 `index.html` 的静态构建目录 |
+| `--plugin-trust-file` / `--development-plugins` | 有目录时二选一。后者仅供隔离开发。 |
 | `--plugin-catalog-file` | 部署方安装的外置插件目录（JSON）；见[插件开发指南](plugins.zh-CN.md) |
 | `--metrics-addr` | 可选的受保护指标监听地址；未设置则不启动独立监听 |
 | `--connect-timeout` / `--first-content-timeout` | 上游连接 / 首个有用响应内容超时，默认 `5s` / `30s` |

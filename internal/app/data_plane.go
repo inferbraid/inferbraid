@@ -201,7 +201,7 @@ func newSplitDataPlane(
 	}); err != nil {
 		return nil, err
 	}
-	if err := registerExternalPlugins(reg, opt.PluginCatalogFile); err != nil {
+	if err := registerExternalPlugins(reg, opt); err != nil {
 		return nil, err
 	}
 	host := pluginruntime.NewHost(reg)

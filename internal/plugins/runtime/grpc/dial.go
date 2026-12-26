@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -12,7 +13,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-func dial(ctx context.Context, endpoint Endpoint, tlsCfg TLSConfig, limits Limits) (*grpc.ClientConn, PeerIdentity, error) {
+func dial(ctx context.Context, endpoint Endpoint, tlsCfg TLSConfig, limits Limits, defaults ...grpc.DialOption) (*grpc.ClientConn, PeerIdentity, error) {
 	if endpoint.VersionID == "" {
 		return nil, PeerIdentity{}, fmt.Errorf("grpccarrier: endpoint versionId is required")
 	}
@@ -32,21 +33,34 @@ func dial(ctx context.Context, endpoint Endpoint, tlsCfg TLSConfig, limits Limit
 		grpc.WithAuthority(endpoint.VersionID),
 	}
 
+	opts = append(defaults, opts...)
 	switch endpoint.Transport {
 	case TransportUDS, "unix":
 		endpoint.Transport = TransportUDS
 		var peerMu sync.Mutex
 		var peer PeerIdentity
 		var peerReady bool
+		var connected atomic.Bool
+		// Idle teardown would strand an otherwise healthy single-use transport.
+		// Real disconnects still require a new, fully verified Prepare.
+		if endpoint.singleUse {
+			opts = append(opts, grpc.WithIdleTimeout(0))
+		}
 		opts = append(opts,
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
 			grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+				if endpoint.singleUse && !connected.CompareAndSwap(false, true) {
+					return nil, fmt.Errorf("plugin transport lost, Prepare required")
+				}
 				var d net.Dialer
 				conn, err := d.DialContext(ctx, "unix", addr)
 				if err != nil {
 					return nil, err
 				}
 				identity, err := verifyUDSPeer(conn, endpoint)
+				if err == nil && endpoint.verify != nil {
+					err = endpoint.verify(identity)
+				}
 				if err != nil {
 					_ = conn.Close()
 					return nil, err

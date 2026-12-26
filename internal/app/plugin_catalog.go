@@ -26,7 +26,8 @@ type externalPluginConfig struct {
 
 var pluginNamePart = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
-func registerExternalPlugins(reg *registry.Registry, path string) error {
+func registerExternalPlugins(reg *registry.Registry, opt ServeOptions) error {
+	path := opt.PluginCatalogFile
 	if path == "" {
 		return nil
 	}
@@ -48,6 +49,18 @@ func registerExternalPlugins(reg *registry.Registry, path string) error {
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) || limited.N == 0 {
 		return fmt.Errorf("plugin catalog must contain exactly one JSON array of at most %d bytes", maxCatalogBytes)
 	}
+	if opt.DevelopmentPlugins == (opt.PluginTrustFile != "") {
+		return fmt.Errorf("plugin catalog requires exactly one of --plugin-trust-file or --development-plugins")
+	}
+	var approvals map[string]grpccarrier.Installation
+	if !opt.DevelopmentPlugins {
+		var err error
+		approvals, err = grpccarrier.ReadInstallations(opt.PluginTrustFile)
+		if err != nil {
+			return err
+		}
+	}
+	used := map[uint32]bool{}
 	reserved := map[string]bool{}
 	for _, manifest := range reg.List() {
 		reserved[manifest.Name] = true
@@ -64,6 +77,15 @@ func registerExternalPlugins(reg *registry.Registry, path string) error {
 		factory, err := grpccarrier.NewProtobufFactory(manifest, cfg.Socket, cfg.PeerUID)
 		if err != nil {
 			return err
+		}
+		if !opt.DevelopmentPlugins {
+			if used[cfg.PeerUID] {
+				return fmt.Errorf("external versions require dedicated peer UIDs")
+			}
+			used[cfg.PeerUID] = true
+			if err := factory.BindInstallation(approvals[manifest.Key()]); err != nil {
+				return fmt.Errorf("approve %s: %w", manifest.Key(), err)
+			}
 		}
 		if err := reg.Register(factory); err != nil {
 			return fmt.Errorf("register external plugin: %w", err)

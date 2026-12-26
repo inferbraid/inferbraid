@@ -2,13 +2,14 @@ package grpccarrier
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -17,6 +18,7 @@ import (
 
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
+	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
@@ -24,12 +26,18 @@ import (
 // ProtobufFactory hosts the public plugin.v1 protocol over an operator-provided
 // Unix socket. The legacy fixture carrier continues to use its JSON codec.
 type ProtobufFactory struct {
-	manifest plugin.Manifest
-	endpoint Endpoint
-	limits   Limits
+	installation *Installation
+	configGate   chan struct{}
+	boundConfig  string
+	manifest     plugin.Manifest
+	endpoint     Endpoint
+	limits       Limits
 }
 
 func NewProtobufFactory(manifest plugin.Manifest, socket string, peerUID uint32) (*ProtobufFactory, error) {
+	if strings.HasPrefix(manifest.ImplementationID, "signed-sha256:") {
+		return nil, fmt.Errorf("reserved plugin identity prefix")
+	}
 	manifest.Runtime = plugin.RuntimeGRPC
 	manifest.ContractVersion = capabilities.GRPCContract
 	manifest.CarrierVersion = capabilities.GRPCContract
@@ -41,9 +49,9 @@ func NewProtobufFactory(manifest plugin.Manifest, socket string, peerUID uint32)
 	}
 	manifest.Stages = slices.Clone(manifest.Stages)
 	return &ProtobufFactory{
-		manifest: manifest,
+		manifest: manifest, configGate: make(chan struct{}, 1),
 		endpoint: Endpoint{
-			Transport: TransportUDS, Address: socket, VersionID: manifest.Key(), ExpectedPeerUID: peerUID,
+			singleUse: true, Transport: TransportUDS, Address: socket, VersionID: manifest.Key(), ExpectedPeerUID: peerUID,
 		},
 		limits: (Limits{}).normalized(),
 	}, nil
@@ -56,12 +64,38 @@ func (f *ProtobufFactory) Manifest() plugin.Manifest {
 }
 
 func (f *ProtobufFactory) Create(ctx context.Context, config []byte) (plugin.Instance, error) {
-	return f.CreateInNamespace(ctx, config, "")
+	return f.CreateForMount(ctx, config, registry.MountScope{})
 }
 
-// CreateInNamespace binds validation to the compiled stage, independently of
+// CreateForMount binds validation to the compiled stage, independently of
 // plugin-controlled configuration. The metadata is scoped to ValidateConfig.
-func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, namespace string) (plugin.Instance, error) {
+func (f *ProtobufFactory) CreateForMount(ctx context.Context, config []byte, scope registry.MountScope) (plugin.Instance, error) {
+	ctx, cancel := context.WithTimeout(ctx, f.limits.DialTimeout)
+	defer cancel()
+	digest := sum(config)
+	if f.installation != nil {
+		if err := f.installation.validate(f); err != nil {
+			return nil, err
+		}
+		if err := protected(f.endpoint.Address, true); err != nil {
+			return nil, err
+		}
+		if !f.ApprovesConfig(scope, config) {
+			return nil, fmt.Errorf("unapproved plugin configuration")
+		}
+	}
+	single := f.manifest.Category == plugin.CategoryObserver || slices.Contains(f.manifest.Stages, plugin.StageRequestAdmit)
+	if single {
+		select {
+		case f.configGate <- struct{}{}:
+			defer func() { <-f.configGate }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if f.boundConfig != "" && f.boundConfig != digest {
+			return nil, fmt.Errorf("conflicting process-wide plugin configuration")
+		}
+	}
 	conn, _, err := dial(ctx, f.endpoint, TLSConfig{}, f.limits)
 	if err != nil {
 		return nil, err
@@ -72,8 +106,7 @@ func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, 
 			_ = conn.Close()
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, f.limits.DialTimeout)
-	defer cancel()
+
 	ctx = metadata.NewOutgoingContext(ctx, nil)
 	info := pluginv1.NewPluginInfoClient(conn)
 	desc, err := info.Describe(ctx, &pluginv1.DescribeRequest{})
@@ -96,7 +129,7 @@ func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, 
 		}
 	}
 	validationCtx := ctx
-	if namespace != "" {
+	if namespace := scope.Namespace; namespace != "" {
 		validationCtx = metadata.AppendToOutgoingContext(ctx, "inferbraid-mount-namespace", namespace)
 	}
 	result, err := info.ValidateConfig(validationCtx, &pluginv1.ValidateConfigRequest{Config: config})
@@ -108,11 +141,14 @@ func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, 
 	}
 	i := &protobufInstance{
 		conn: conn, limits: f.limits, config: slices.Clone(config),
-		configID: fmt.Sprintf("sha256:%x", sha256.Sum256(config)),
+		configID: "sha256:" + digest,
 		l1:       pluginv1.NewL1Client(conn),
 		l2:       pluginv1.NewL2Client(conn),
 		observer: pluginv1.NewObserverClient(conn),
 		slots:    make(chan struct{}, f.limits.MaxConcurrency),
+	}
+	if single {
+		f.boundConfig = digest
 	}
 	ready = true
 	switch m.Category {
@@ -126,14 +162,15 @@ func (f *ProtobufFactory) CreateInNamespace(ctx context.Context, config []byte, 
 }
 
 type protobufInstance struct {
-	conn     *grpc.ClientConn
-	limits   Limits
-	config   []byte
-	configID string
-	l1       pluginv1.L1Client
-	l2       pluginv1.L2Client
-	observer pluginv1.ObserverClient
-	slots    chan struct{}
+	cleanupWarning sync.Once
+	conn           *grpc.ClientConn
+	limits         Limits
+	config         []byte
+	configID       string
+	l1             pluginv1.L1Client
+	l2             pluginv1.L2Client
+	observer       pluginv1.ObserverClient
+	slots          chan struct{}
 }
 
 func (i *protobufInstance) Close(context.Context) error { return i.conn.Close() }
@@ -309,12 +346,18 @@ func (i *protobufL1) RenewLease(ctx context.Context, lease plugin.Lease, key str
 func (i *protobufL1) ReleaseLease(ctx context.Context, lease plugin.Lease, key string) error {
 	req := &pluginv1.LeaseRequest{Lease: leaseToProto(lease), IdempotencyKey: key}
 	_, err := invokeProto(ctx, i.protobufInstance, req, i.l1.ReleaseLease)
+	if err != nil {
+		i.cleanupWarning.Do(func() { slog.WarnContext(ctx, "external plugin lease cleanup incomplete", "operation", "ReleaseLease") })
+	}
 	return err
 }
 
 func (i *protobufL1) OnFinish(ctx context.Context, lease plugin.Lease, reason plugin.FinishReason) error {
 	req := &pluginv1.FinishRequest{Lease: leaseToProto(lease), Reason: string(reason)}
 	_, err := invokeProto(ctx, i.protobufInstance, req, i.l1.OnFinish)
+	if err != nil {
+		i.cleanupWarning.Do(func() { slog.WarnContext(ctx, "external plugin lease cleanup incomplete", "operation", "OnFinish") })
+	}
 	return err
 }
 

@@ -44,6 +44,8 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
+var errRestoreRejected = errors.New("restore committed plan rejected")
+
 const mergedInstanceID = "merged-dp"
 
 type declarationVersions struct {
@@ -523,6 +525,17 @@ func (m *mergedRuntime) process(ctx context.Context, messages []syncv1.ControlMe
 				continue
 			}
 			next, err := m.activate(ctx, *message.Activate)
+			// A cold DP with no active plan may wait for a corrective release.
+			// Never acknowledge the failed restore or discard later control messages.
+			if errors.Is(err, errRestoreRejected) && ctx.Err() == nil {
+				if _, active := m.dp.CurrentPlan(); !active {
+					m.statusMu.Lock()
+					m.lastErr = err
+					m.statusMu.Unlock()
+					slog.WarnContext(ctx, "committed plan rejected during recovery, awaiting a corrective release")
+					continue
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -660,7 +673,7 @@ func (m *mergedRuntime) activate(
 		}
 		reply := m.dpSession.PrepareCommitted(ctx, command, candidate)
 		if reply.Nack != nil {
-			return nil, fmt.Errorf("restore committed plan: %s", reply.Nack.Reason)
+			return nil, fmt.Errorf("%w: %s", errRestoreRejected, reply.Nack.Reason)
 		}
 		replies = m.dpSession.Activate(command)
 	}
@@ -858,7 +871,7 @@ func (d *dataPlaneRuntime) prepareRuntime(
 		return nil, err
 	}
 	snapshot, err := d.host.Prepare(ctx, pluginruntime.Plan{
-		Revision: plan.Revision, Mounts: mounts, HostCapabilities: d.caps.BuiltinHost(),
+		ReleaseGroup: plan.ReleaseGroup, Revision: plan.Revision, Mounts: mounts, HostCapabilities: d.caps.BuiltinHost(),
 		PluginUse: d.useGuard,
 		CarrierCapabilities: map[plugin.Runtime]plugin.CapabilitySet{
 			plugin.RuntimeGRPC: capabilities.GRPCHostCapabilities(),
@@ -881,7 +894,7 @@ func runtimeMountSpec(stage planv1.Stage) pluginruntime.MountSpec {
 		key = stage.PluginName + "@builtin"
 	}
 	spec := pluginruntime.MountSpec{
-		Namespace: stage.StageNamespace(), ID: stage.MountID, PluginKey: key, Category: plugin.Category(stage.Category),
+		Resource: stage.Scope, Namespace: stage.StageNamespace(), ID: stage.MountID, PluginKey: key, Category: plugin.Category(stage.Category),
 		VersionID: revocationref.VersionID(stage.Namespace, stage.PluginName, stage.PluginVersion),
 		Carrier:   plugin.Runtime(stage.Carrier),
 		Stage:     stage.Stage, Config: append([]byte(nil), stage.Config...),

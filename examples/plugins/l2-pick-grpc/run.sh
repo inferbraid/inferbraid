@@ -122,7 +122,7 @@ PIDS+=("$!")
 "${WORK}/inferbraid" serve --store "sqlite://${WORK}/inferbraid.db" \
   --listen "${DATA_ADDR}" --admin-listen "${ADMIN_ADDR}" --admin-token test-token \
   --release-group pick-demo --allow-loopback --disable-dashboard \
-  --plugin-catalog-file "${CATALOG}" >"${WORK}/core.log" 2>&1 &
+  --development-plugins --plugin-catalog-file "${CATALOG}" >"${WORK}/core.log" 2>&1 &
 PIDS+=("$!")
 
 wait_until "${SCORE_SOCKET}" test -S "${SCORE_SOCKET}"

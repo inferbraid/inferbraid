@@ -36,20 +36,26 @@ func TestSplitExternalPluginRevocationThroughGateway(t *testing.T) {
 		t.Skip("UDS peer identity verification requires Linux")
 	}
 
-	dir := t.TempDir()
 	catalog, scorer := startSplitScorer(t)
+	runSplitRevocation(t, catalog, "", func() int { return int(scorer.calls.Load()) })
+}
+func runSplitRevocation(t *testing.T, catalog, trust string, calls func() int) {
+	dir := t.TempDir()
 	certificates := testutil.NewTestCertificates(t)
 	cp, adminURL, controlURL := startControlProcess(t, app.ServeOptions{
-		Mode: "cp", Production: true, StoreDSN: "sqlite://" + filepath.Join(dir, "shared.db"), ReleaseGroup: integrationGroup,
+		Mode: "cp", StoreDSN: "sqlite://" + filepath.Join(dir, "shared.db"), ReleaseGroup: integrationGroup,
 		TLSCertFile: certificates.ServerCertPath, TLSKeyFile: certificates.ServerKeyPath, TLSCAFile: certificates.CAPath,
 		WrappingKeyFile:   writeFixture(t, dir, "wrapping.key", []byte("fixture-key-00000000000000000000")),
 		AdminTokenFile:    writeFixture(t, dir, "admin.token", []byte(adminToken)),
-		PluginCatalogFile: catalog,
+		PluginCatalogFile: catalog, DevelopmentPlugins: trust == "", Production: trust != "", PluginTrustFile: trust,
 	}, "control")
 	probe := mtlsClient(certificates.ClientTLSConfigWithURIs(t, peerURI+"probe"))
 	waitProcessStatus(t, probe, adminURL+"/readyz", cp, http.StatusOK)
 	admin := mtlsClient(certificates.ClientTLSConfigWithURIs(t, peerURI+"admin"))
 	options := dataPlaneOptions(t, "dp-plugin", integrationGroup, controlURL, certificates)
+	options.Production = trust != ""
+	options.DevelopmentPlugins = trust == ""
+	options.PluginTrustFile = trust
 	options.PluginCatalogFile = catalog
 	const streamBudget = 30 * time.Second
 	options.WriteTimeout = streamBudget
@@ -82,8 +88,8 @@ func TestSplitExternalPluginRevocationThroughGateway(t *testing.T) {
 			break
 		}
 	}
-	if err := scanner.Err(); err != nil || !found || scorer.calls.Load() != 1 {
-		t.Fatalf("did not observe scorer and first stream frame: calls=%d err=%v", scorer.calls.Load(), err)
+	if err := scanner.Err(); err != nil || !found || calls() != 1 {
+		t.Fatalf("did not observe scorer and first stream frame: calls=%d err=%v", calls(), err)
 	}
 
 	revoke := adminRequest(t, admin, http.MethodPost, adminURL+"/admin/v1/revocations", "", adminv1.RevocationRequest{
@@ -104,9 +110,9 @@ func TestSplitExternalPluginRevocationThroughGateway(t *testing.T) {
 	blocked := splitRevocationChat(t, data, dataURL, "mock-gpt", false)
 	defer blocked.Body.Close()
 	expectSplitRevocationStatus(t, blocked, http.StatusServiceUnavailable)
-	if affected.ChatRequests.Load() != 1 || scorer.calls.Load() != 1 {
+	if affected.ChatRequests.Load() != 1 || calls() != 1 {
 		t.Fatalf("revoked inference reached a dependency: model calls=%d, scorer calls=%d",
-			affected.ChatRequests.Load(), scorer.calls.Load())
+			affected.ChatRequests.Load(), calls())
 	}
 	unrelated := splitRevocationChat(t, data, dataURL, "unaffected", false)
 	defer unrelated.Body.Close()

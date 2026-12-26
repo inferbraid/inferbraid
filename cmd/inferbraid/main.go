@@ -75,7 +75,9 @@ func runServe(args []string) error {
 	adminToken := fs.String("admin-token", "", "Admin bearer token (development default: test-token)")
 	adminTokenFile := fs.String("admin-token-file", "", "file containing the Admin bearer token; whitespace is trimmed")
 	operatorTokenFile := fs.String("operator-token-file", "", "file containing the dedicated CRD sync bearer token (merged/cp only)")
-	pluginCatalogFile := fs.String("plugin-catalog-file", "", "trusted JSON registry of external plugin versions and Unix sockets")
+	developmentPlugins := fs.Bool("development-plugins", false, "allow unsigned plugins in isolated development only")
+	pluginTrustFile := fs.String("plugin-trust-file", "", "deployment-owned plugin approvals and installation records")
+	pluginCatalogFile := fs.String("plugin-catalog-file", "", "local JSON registry of external plugin versions and Unix sockets")
 	production := fs.Bool("production", false, "require explicit non-development security defaults")
 	dashboardDir := fs.String("dashboard-dir", "", "optional directory overriding embedded Dashboard assets")
 	disableDashboard := fs.Bool("disable-dashboard", false, "disable serving Dashboard assets on the Admin listener")
@@ -120,6 +122,8 @@ func runServe(args []string) error {
 		Production:             *production,
 		AdminTokenFile:         *adminTokenFile,
 		OperatorTokenFile:      *operatorTokenFile,
+		DevelopmentPlugins:     *developmentPlugins,
+		PluginTrustFile:        *pluginTrustFile,
 		PluginCatalogFile:      *pluginCatalogFile,
 		DashboardDir:           *dashboardDir,
 		DisableDashboard:       *disableDashboard,
@@ -164,7 +168,9 @@ Flags for serve:
   --admin-token string     Admin bearer token (development default: test-token)
   --admin-token-file       file containing the Admin bearer token; whitespace is trimmed
   --operator-token-file    file containing the dedicated CRD sync bearer token (merged/cp only)
-  --plugin-catalog-file    trusted JSON registry of external plugin versions and Unix sockets
+  --development-plugins    allow unsigned plugins in isolated development only
+  --plugin-trust-file      deployment-owned plugin approvals and installation records
+  --plugin-catalog-file    local JSON registry of external plugin versions and Unix sockets
   --production             require explicit non-development security defaults
   --dashboard-dir          directory overriding embedded Dashboard assets (optional)
   --disable-dashboard      disable serving Dashboard assets on the Admin listener

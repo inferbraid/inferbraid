@@ -62,6 +62,8 @@ type ServeOptions struct {
 	AllowInsecureAdmin     bool   // permits non-loopback Admin in merged development mode only
 	AdminTokenFile         string // read the Admin bearer token from this file
 	OperatorTokenFile      string // read the dedicated CRD sync bearer token from this file
+	DevelopmentPlugins     bool
+	PluginTrustFile        string
 	PluginCatalogFile      string // trusted local registry of external plugin versions
 	DashboardDir           string // optional directory overriding embedded Dashboard assets
 	DisableDashboard       bool   // disable serving Dashboard assets on the Admin listener
@@ -91,6 +93,9 @@ type ServeOptions struct {
 
 // Serve starts the selected process role and blocks until ctx is canceled.
 func Serve(ctx context.Context, opt ServeOptions) error {
+	if opt.Production && opt.DevelopmentPlugins {
+		return errors.New("--development-plugins cannot be combined with --production")
+	}
 	if opt.Upstream != "" && (opt.Production || (opt.Mode != "" && opt.Mode != "merged")) {
 		return errors.New("--upstream is only supported in merged development mode")
 	}
@@ -181,7 +186,7 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	}); err != nil {
 		return err
 	}
-	if err := registerExternalPlugins(reg, opt.PluginCatalogFile); err != nil {
+	if err := registerExternalPlugins(reg, opt); err != nil {
 		return err
 	}
 	callerKeyAuthority := ctrlcallerkeys.NewAuthority(st)

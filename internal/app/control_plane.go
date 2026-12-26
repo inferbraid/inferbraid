@@ -127,7 +127,7 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	}); err != nil {
 		return err
 	}
-	if err := registerExternalPlugins(reg, opt.PluginCatalogFile); err != nil {
+	if err := registerExternalPlugins(reg, opt); err != nil {
 		return err
 	}
 	coordinator, err := release.OpenCoordinator(ctx, opt.ReleaseGroup, st, []string{"sync/v1"})
