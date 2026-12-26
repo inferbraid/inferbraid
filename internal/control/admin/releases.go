@@ -31,6 +31,10 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if coordinator, ok := s.Coordinator.(*release.Coordinator); ok && coordinator.ReleaseGroup != request.ReleaseGroup {
+		writeAPIError(w, notFoundError("release group"))
+		return
+	}
 	plan, issues, err := s.compileSelections(
 		r.Context(), request.ReleaseGroup, request.BaseRevision, request.Selections, grant,
 	)
@@ -215,19 +219,22 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 	// returning the original release state without an error.
 	if coordinator, ok := s.Coordinator.(ReleaseCoordinatorSnapshot); ok {
 		snap := coordinator.Snapshot()
-		id := firstNonEmpty(currentRelease.ID, r.PathValue("id"))
+		id := currentRelease.ID
 		record, found := snap.Releases[id]
 		if grant.AllowCRDSource && (!found || record.WriterGeneration != grant.WriterGeneration) {
 			denied(w)
 			return
 		}
-		_, allowed := selectionsForGrant(record, grant)
-		if snap.Error != "" || snap.ReleaseGroup != "" && snap.ReleaseGroup != currentRelease.ReleaseGroup || found && record.ReleaseGroup != "" && record.ReleaseGroup != currentRelease.ReleaseGroup || len(grant.Namespaces) > 0 && (!found || !allowed) {
+		selections, allowed := selectionsForGrant(record, grant)
+		if snap.Error != "" || snap.ReleaseGroup != "" && snap.ReleaseGroup != currentRelease.ReleaseGroup ||
+			record.ReleaseGroup != "" && record.ReleaseGroup != currentRelease.ReleaseGroup ||
+			record.ReleaseID != "" && record.ReleaseID != id || found && !allowed || !found && len(grant.Namespaces) > 0 {
 			denied(w)
 			return
 		}
-		if !grant.AllowCRDSource {
-			projectReleaseDetail(&currentRelease, id, snap, grant)
+		if found && !grant.AllowCRDSource {
+			currentRelease.Selections = selections
+			projectReleaseDetail(&currentRelease, record)
 		}
 	} else if len(grant.Namespaces) > 0 {
 		denied(w)
@@ -240,13 +247,7 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 // release response. It never exposes the stored plan bytes; selections are
 // projected from the immutable plan and filtered by the caller's namespace
 // scope.
-func projectReleaseDetail(
-	detail *adminv1.Release, id string, snapshot release.Snapshot, grant TokenGrant,
-) {
-	record, ok := snapshot.Releases[id]
-	if !ok {
-		return
-	}
+func projectReleaseDetail(detail *adminv1.Release, record release.ReleaseRecord) {
 	if record.CommittedAt != nil && !record.CommittedAt.IsZero() {
 		detail.CommittedAt = record.CommittedAt.UTC().Format(time.RFC3339)
 	}
@@ -261,9 +262,6 @@ func projectReleaseDetail(
 				At:     event.At.UTC().Format(time.RFC3339Nano),
 			})
 		}
-	}
-	if selections, allowed := selectionsForGrant(record, grant); allowed {
-		detail.Selections = selections
 	}
 }
 

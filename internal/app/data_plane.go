@@ -761,7 +761,6 @@ func (d *splitDataPlane) status() map[string]any {
 		"serviceIdentity":      d.options.ServiceID,
 		"releaseGroup":         d.options.ReleaseGroup,
 		"connected":            connectionID != "",
-		"controlPlane":         d.controlBaseURL(),
 		"connectionGeneration": generation,
 		"applied":              applied,
 		"appliedRevision":      "",

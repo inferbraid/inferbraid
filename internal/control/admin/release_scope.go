@@ -116,7 +116,8 @@ func guardReplacement(ctx context.Context, tx store.Txn, state *registryState, g
 	check := func(ns, kind string) bool {
 		ns = normalizedNamespace(ns)
 		_, err := state.check(g, group, ns)
-		return err == nil && g.Allows(action, ns, group) && g.Allows(releaseReads[kind], ns, group)
+		read, known := releaseReads[kind]
+		return known && err == nil && g.Allows(action, ns, group) && g.Allows(read, ns, group)
 	}
 	selected := versions{}
 	historical := false
@@ -228,17 +229,18 @@ func guardReplacement(ctx context.Context, tx store.Txn, state *registryState, g
 		if err != nil {
 			return err
 		}
-		if maps.Equal(selected, planVersions(target)) && planAllowed(target, check) {
-			if candidate != nil {
-				restored := *candidate
-				restored.Revision = target.Revision
-				digest, err := restored.ComputeDigest()
-				if err != nil || digest != target.Digest {
-					return errScope
-				}
-			}
-			return nil
+		if !planAllowed(target, check) {
+			return errScope
 		}
+		if candidate != nil {
+			restored := *candidate
+			restored.Revision = target.Revision
+			digest, err := restored.ComputeDigest()
+			if err != nil || digest != target.Digest {
+				return errScope
+			}
+		}
+		return nil
 	}
 	return errScope
 }

@@ -122,7 +122,7 @@ type releaseHistorySortable struct {
 func releaseHistoryItems(snapshot release.Snapshot, grant TokenGrant) []releaseHistorySortable {
 	out := make([]releaseHistorySortable, 0, len(snapshot.Releases))
 	for id, record := range snapshot.Releases {
-		if record.ReleaseGroup != "" && record.ReleaseGroup != snapshot.ReleaseGroup && snapshot.ReleaseGroup != "" {
+		if record.ReleaseID != "" && record.ReleaseID != id || record.ReleaseGroup != "" && record.ReleaseGroup != snapshot.ReleaseGroup && snapshot.ReleaseGroup != "" {
 			continue
 		}
 		selections, allowed := selectionsForGrant(record, grant)
@@ -191,6 +191,9 @@ func selectionsForGrant(
 	plan, err := planv1.DecodeJSON(record.Plan)
 	if err != nil {
 		return nil, len(grant.Namespaces) == 0
+	}
+	if plan.ReleaseGroup != "" && (record.ReleaseGroup != "" && record.ReleaseGroup != plan.ReleaseGroup || !grant.Allows(adminv1.PermissionReleaseRead, "", plan.ReleaseGroup)) {
+		return nil, false
 	}
 	selections := make([]adminv1.ResourceSelection, 0, len(plan.SelectedDeclarations))
 	for _, selected := range plan.SelectedDeclarations {

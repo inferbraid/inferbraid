@@ -26,7 +26,15 @@ func (s *Server) handleTelemetryStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, telemetry.Status{Enabled: false, Reason: "telemetry_disabled"})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.TelemetryStore.Status())
+	status := s.TelemetryStore.Status()
+	if status.Driver != "sqlite" && status.Driver != "postgres" {
+		status.Driver = ""
+	}
+	status.Reason = ""
+	if !status.Enabled {
+		status.Reason = "telemetry_disabled"
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 // authorizeTelemetry applies the namespace and releaseGroup grant scopes. A
