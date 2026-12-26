@@ -29,11 +29,17 @@ func TestEngineScoreComparison(t *testing.T) {
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	receipt := filepath.Join(dir, "receipts")
-	if err := os.WriteFile(receipt, nil, 0600); err != nil {
-		t.Fatal(err)
+	mode := os.Getenv("IB_A4_MODE")
+	if mode != "plain" && mode != "receipts" {
+		t.Fatalf("invalid engine comparison mode %q", mode)
 	}
-	t.Setenv("IB_A4_RECEIPTS", receipt)
+	receipt := filepath.Join(dir, "receipts")
+	if mode == "receipts" {
+		if err := os.WriteFile(receipt, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("IB_A4_RECEIPTS", receipt)
+	}
 	socket := filepath.Join(dir, "score.sock")
 	stopScore := quotaProcess(t, "/score1", "-socket", socket)
 	awaitGovernance(t, func() bool { _, err := os.Stat(socket); return err == nil })
@@ -77,6 +83,7 @@ func TestEngineScoreComparison(t *testing.T) {
 	var base, baseline string
 	var staticSelection []adminv1.ResourceSelection
 	var receipts strings.Builder
+	var successfulRPCs int
 	for _, arm := range []string{"weighted", "engine", "external", "restore"} {
 		pool := adminv1.BackendPoolSpec{
 			Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"}, UpstreamAuth: "none", UpstreamModel: "mock-a",
@@ -132,7 +139,7 @@ func TestEngineScoreComparison(t *testing.T) {
 				t.Fatalf("%s status=%d id=%q", arm, resp.StatusCode, id)
 			}
 			var selected string
-			var lookup, external, weighted int
+			var lookup, calls, external, weighted int
 			for len(facts.Records()) > 0 {
 				r := <-facts.Records()
 				if r.RequestID != id || r.Revision != base {
@@ -149,6 +156,10 @@ func TestEngineScoreComparison(t *testing.T) {
 						t.Fatal(r)
 					}
 					lookup++
+				case "called":
+					if r.Implementation == "stream-score" && r.Stage == "Score" && r.Carrier == "grpc" {
+						calls++
+					}
 				case "returned":
 					if r.Implementation == "stream-score" && r.Stage == "Score" && r.Carrier == "grpc" && r.Result == "ok" {
 						external++
@@ -158,15 +169,18 @@ func TestEngineScoreComparison(t *testing.T) {
 					}
 				}
 			}
-			if weighted != 1 || facts.Dropped() != 0 || lookup != boolCount(arm == "engine") || external != boolCount(arm == "external") {
-				t.Fatalf("%s L1=%d lookup=%d external=%d drops=%d", arm, weighted, lookup, external, facts.Dropped())
+			if weighted != 1 || facts.Dropped() != 0 || lookup != boolCount(arm == "engine") || calls != external || external != boolCount(arm == "external") {
+				t.Fatalf("%s L1=%d lookup=%d calls=%d external=%d drops=%d", arm, weighted, lookup, calls, external, facts.Dropped())
 			}
-			if arm == "external" {
-				receipts.WriteString(id + "\n")
-			}
-			got, err := os.ReadFile(receipt)
-			if err != nil || string(got) != receipts.String() {
-				t.Fatalf("%s unexpected scorer receipts: %v", arm, err)
+			successfulRPCs += external
+			if mode == "receipts" {
+				if arm == "external" {
+					receipts.WriteString(id + "\n")
+				}
+				got, err := os.ReadFile(receipt)
+				if err != nil || string(got) != receipts.String() {
+					t.Fatalf("%s unexpected scorer receipts: %v", arm, err)
+				}
 			}
 			want := expectedReplica(arm, id)
 			da, db := mocks[0].ChatRequests.Load()-beforeA, mocks[1].ChatRequests.Load()-beforeB
@@ -175,7 +189,7 @@ func TestEngineScoreComparison(t *testing.T) {
 			}
 			counts[want]++
 		}
-		t.Logf("%s A=%d B=%d cumulative Score RPCs=%d revision=%s", arm, counts[0], counts[1], strings.Count(receipts.String(), "\n"), base)
+		t.Logf("%s A=%d B=%d cumulative Score RPCs=%d revision=%s", arm, counts[0], counts[1], successfulRPCs, base)
 		if arm == "external" {
 			stopScore()
 			beforeA, beforeB := mocks[0].ChatRequests.Load(), mocks[1].ChatRequests.Load()
@@ -195,12 +209,13 @@ func TestEngineScoreComparison(t *testing.T) {
 					failed = true
 				}
 			}
-			if resp.StatusCode != http.StatusServiceUnavailable || !failed || mocks[0].ChatRequests.Load() != beforeA || mocks[1].ChatRequests.Load() != beforeB {
+			if resp.StatusCode != http.StatusServiceUnavailable || facts.Dropped() != 0 || !failed || mocks[0].ChatRequests.Load() != beforeA || mocks[1].ChatRequests.Load() != beforeB {
 				t.Fatalf("required scorer unavailable: status=%d failure evidence=%t upstream deltas=(%d,%d)", resp.StatusCode, failed, mocks[0].ChatRequests.Load()-beforeA, mocks[1].ChatRequests.Load()-beforeB)
 			}
 			t.Log("required Score unavailable: 503, zero upstream calls")
 		}
 	}
+	t.Logf("completed engine comparison mode=%s", mode)
 }
 
 func boolCount(ok bool) int {

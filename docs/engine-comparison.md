@@ -25,6 +25,17 @@ One gateway publishes three revisions against the same mock pair with fixed L1, 
 
 The development catalog uses host-approved configuration fields and mount scope. After the three arms, the fixture stops the required scorer and checks HTTP 503, failure evidence and zero inference calls. It then submits the original static declaration versions through preview and admission, including the route's zero-weight target. One more request must follow weighted Pick on a new revision while the scorer remains down.
 
+### Reuse the unmodified scorer
+
+```sh
+out="$(mktemp -d)/plain"
+bash scripts/test-a4-engine.sh --plain "$out"
+```
+
+Pass a new absolute output directory. This mode builds the generated A2 module unchanged with GOWORK disabled and no receipt code. Both modes require a matching completion marker and a passing Linux test. For each external request the host must record exactly one gRPC Score call and successful return. The two control arms and restored revision require zero such calls. The default mode additionally verifies the scorer's candidate checks and receipt file.
+
+Only after the checks pass does the script copy the tested binary to `$out/stream-score`, compare its bytes and print the Linux architecture and SHA256. Archive that file and digest together. On matching Linux architecture, verify the digest and start `"$out/stream-score" -socket "$out/score.sock"` in a private directory owned by the process user (0700). Configure the gateway for that socket and `stream-score@v1` with `{"preferredId":"a","weight":1}` for the fixture IDs. Rebuild and recheck on a different architecture. This produces an unsigned development artifact. Trust approval and real engine measurements remain pending.
+
 ## Host evidence
 
 Join private attribution records by revision, request, attempt and mount where applicable. One `engine_lookup` summarizes the oldest fresh sample or first failed lookup, with metric, source, endpoint, generation and age in milliseconds when known. Withdrawal age dates the withdrawal. Missing means no matching key. Neither fact proves a timeout. `score_skipped` records an empty or degraded optional stage. Other stages may still contribute. `target_selected` identifies the chosen generation before transport. Keep plugin claims separate. Never infer fallback from scores or dropped records.
