@@ -22,9 +22,10 @@ type candidateChatPayload struct {
 	} `json:"usage"`
 	Error   json.RawMessage `json:"error"`
 	Choices []struct {
-		Error   json.RawMessage `json:"error"`
-		Message json.RawMessage `json:"message"`
-		Delta   struct {
+		Error        json.RawMessage `json:"error"`
+		FinishReason string          `json:"finish_reason"`
+		Message      json.RawMessage `json:"message"`
+		Delta        struct {
 			Content string `json:"content"`
 		} `json:"delta"`
 	} `json:"choices"`
@@ -34,16 +35,19 @@ func nonNull(value json.RawMessage) bool {
 	return len(value) != 0 && !bytes.Equal(value, []byte("null"))
 }
 
-func (p candidateChatPayload) hasError() bool {
+func (p candidateChatPayload) validate() error {
 	if nonNull(p.Error) {
-		return true
+		return errors.New("chat payload reports an error")
 	}
 	for _, choice := range p.Choices {
-		if nonNull(choice.Error) {
-			return true
+		if nonNull(choice.Error) || strings.EqualFold(strings.TrimSpace(choice.FinishReason), "error") {
+			return errors.New("chat choice reports an error")
 		}
 	}
-	return false
+	if n := p.Usage.Completion; n != nil && *n < 0 {
+		return errors.New("negative completion_tokens")
+	}
+	return nil
 }
 
 // Observe the first body byte without losing a simultaneous read error.
@@ -91,10 +95,13 @@ func readChat(response *http.Response, stream bool, start time.Time, sample *per
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return fmt.Errorf("decode completion: %w", err)
 	}
+	if err := payload.validate(); err != nil {
+		return err
+	}
 	var msg struct {
 		Content string `json:"content"`
 	}
-	if payload.hasError() || len(payload.Choices) == 0 || json.Unmarshal(payload.Choices[0].Message, &msg) != nil || msg.Content == "" {
+	if len(payload.Choices) == 0 || json.Unmarshal(payload.Choices[0].Message, &msg) != nil || msg.Content == "" {
 		return errors.New("missing successful text completion")
 	}
 	sample.OutputTokens = payload.Usage.Completion
@@ -108,6 +115,7 @@ func readStream(body io.Reader, start time.Time, sample *perf.LatencySample) err
 	var event strings.Builder
 
 	var done bool
+	var payloadErr error
 	for lines.Scan() {
 		line := lines.Text()
 		switch {
@@ -132,8 +140,13 @@ func readStream(body io.Reader, start time.Time, sample *perf.LatencySample) err
 			if err := json.Unmarshal([]byte(data), &payload); err != nil {
 				return fmt.Errorf("decode SSE data: %w", err)
 			}
-			if payload.hasError() {
-				return errors.New("SSE payload reports a chat error")
+			// Keep consuming through EOF so a semantic failure with a terminal
+			// event remains distinct from a truncated transport.
+			if err := payload.validate(); err != nil && payloadErr == nil {
+				payloadErr = err
+			}
+			if payloadErr != nil {
+				continue
 			}
 			if payload.Usage.Completion != nil {
 				sample.OutputTokens = payload.Usage.Completion
@@ -152,6 +165,9 @@ func readStream(body io.Reader, start time.Time, sample *perf.LatencySample) err
 	}
 	if err := lines.Err(); err != nil {
 		return fmt.Errorf("read SSE: %w", err)
+	}
+	if payloadErr != nil {
+		return payloadErr
 	}
 	if !done || sample.ContentFrames == 0 {
 		return errors.New("SSE ended without text content and a terminal [DONE] event")
