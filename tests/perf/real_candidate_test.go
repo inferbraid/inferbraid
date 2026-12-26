@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
+
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -22,6 +22,7 @@ import (
 	"time"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
+	"github.com/inferbraid/inferbraid/internal/testutil/mockopenai"
 	"github.com/inferbraid/inferbraid/tests/perf"
 )
 
@@ -46,10 +47,48 @@ func TestRealModelProductionCandidate(t *testing.T) {
 	}
 	propagation := time.Duration(envInt("INFERBRAID_REVOCATION_WAIT_SECONDS", 3)) * time.Second
 
+	process := startCandidateBinary(t, binary, releaseVersion)
+	report := runCandidateRoutes(t, process, model, upstream, secondUpstream, upstreamKey, workload, propagation)
+	report.Evidence = "Real-model"
+	report.ReleaseVersion = releaseVersion
+	report.UpstreamVersionA = upstreamVersion
+	report.UpstreamVersionB = os.Getenv("INFERBRAID_SECOND_UPSTREAM_VERSION")
+	report.Gaps = []string{
+		"One configured release group and two declared real upstream endpoints only.",
+		"This merged fixture does not establish production topology or ingress/drain guarantees.",
+		"Thresholds and recovery measurements are verified separately against the gate configuration.",
+	}
+	writeCandidateReport(t, report)
+}
+
+// Exercise the candidate release sequence with local mocks only. Never write
+// real-model evidence for this in-process fixture.
+func TestCandidateMockModelRoutes(t *testing.T) {
+	for _, model := range []string{"mock", "mock-gpt"} {
+		t.Run(model, func(t *testing.T) {
+			a, b := mockopenai.New(), mockopenai.New()
+			process := startMerged(t, filepath.Join(t.TempDir(), "core.db"), "")
+			t.Cleanup(func() { process.stop(t) })
+			workload := candidateWorkload{
+				RequestRateRPS: 2, Concurrency: 2, WindowSeconds: 1, LongStreamShare: 0.5,
+				InputTokenLengths: []int{8, 16}, OutputTokenLengths: []int{8, 16},
+			}
+			report := runCandidateRoutes(t, process, model, startMock(t, a), startMock(t, b), "mock-key", workload, time.Second)
+			if report.Errors != 0 || report.Requests != 2 || a.ChatRequests.Load() != 2 || b.ChatRequests.Load() != 1 ||
+				!report.FailoverOK || !report.RevocationBlockedBeforeUpstream || !report.RollbackKeptRevocation {
+				t.Fatalf("mock route lifecycle: calls A=%d B=%d report=%+v", a.ChatRequests.Load(), b.ChatRequests.Load(), report)
+			}
+		})
+	}
+}
+
+func runCandidateRoutes(
+	t *testing.T, process *serveProcess, model, upstream, secondUpstream, upstreamKey string,
+	workload candidateWorkload, propagation time.Duration,
+) candidateReport {
+	t.Helper()
 	proxyAURL, proxyACalls := startCountingProxy(t, upstream)
 	proxyBURL, proxyBCalls := startCountingProxy(t, secondUpstream)
-
-	process := startCandidateBinary(t, binary, releaseVersion)
 	client, _ := newReuseClient()
 
 	const credentialName = "real-candidate-credential"
@@ -91,6 +130,7 @@ func TestRealModelProductionCandidate(t *testing.T) {
 		process.admin+"/admin/v1/namespaces/default/pools/pool-b", "",
 		realPoolSpec(proxyBURL, model, credentialName))
 	set := declarationSet{
+		model: model,
 		entry: entryRevision, route: routeRevision, poolA: poolARevision, poolB: poolBRevision,
 	}
 	credentialSelection := adminv1.ResourceSelection{
@@ -100,9 +140,17 @@ func TestRealModelProductionCandidate(t *testing.T) {
 		append(selections(set), credentialSelection))
 	waitAdmitted(t, client, process.admin, release.CandidateRevision)
 
-	measured, err := workload.measure(func(stream bool, inputLength, outputLength int) candidateSample {
-		return candidateChat(t.Context(), client, process.dataURL, model, stream, inputLength, outputLength)
+	var sampler *perf.Sampler
+	if process.pid > 0 {
+		sampler = perf.StartSampler(100*time.Millisecond, process.pid)
+	}
+	measured, err := workload.measure(t.Context(), client.Timeout, func(ctx context.Context, stream bool, inputLength, outputLength int) candidateSample {
+		return candidateChat(ctx, client, process.dataURL, model, stream, inputLength, outputLength)
 	})
+	if sampler != nil {
+		sampler.Stop()
+		writeArrivalTrace(t, measured.samples, sampler.External())
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +212,10 @@ func TestRealModelProductionCandidate(t *testing.T) {
 		})
 	rollbackBody, _ := io.ReadAll(rollback.Body)
 	_ = rollback.Body.Close()
-	if rollback.StatusCode != http.StatusUnprocessableEntity {
+	// A missing ModelRoute also returns 422. Verify which dependency failed.
+	var rejection adminv1.APIError
+	if rollback.StatusCode != http.StatusUnprocessableEntity || json.Unmarshal(rollbackBody, &rejection) != nil ||
+		rejection.Code != "dependency_unsatisfied" || !strings.Contains(rejection.Message, versionID) {
 		t.Fatalf("revoked rollback status=%d body=%s", rollback.StatusCode, rollbackBody)
 	}
 	waitAdmitted(t, client, process.admin, switched.CandidateRevision)
@@ -177,9 +228,10 @@ func TestRealModelProductionCandidate(t *testing.T) {
 			rollbackSample.Err, proxyACalls.Load()-beforeRollbackA, proxyBCalls.Load()-beforeRollbackB)
 	}
 
-	report := candidateReport{
-		Evidence: "Real-model", ReleaseVersion: releaseVersion,
-		UpstreamVersionA: upstreamVersion, UpstreamVersionB: os.Getenv("INFERBRAID_SECOND_UPSTREAM_VERSION"),
+	if !stats.Complete(stats.N) {
+		t.Errorf("incomplete workload: %d failures among %d planned arrivals", stats.Errors, stats.N)
+	}
+	return candidateReport{
 		Model: model, Workload: workload, Window: workload.window().String(), Requests: stats.N,
 		ThroughputRPS: stats.Throughput, FirstByteP50: stats.FirstByteP50.String(),
 		LatencyP99: stats.LatencyP99.String(), Errors: stats.Errors,
@@ -191,13 +243,7 @@ func TestRealModelProductionCandidate(t *testing.T) {
 		FailoverOK: failoverOK, RevocationBlockedBeforeUpstream: revocationOK,
 		RollbackKeptRevocation: rollbackOK,
 		InputLengths:           workload.InputTokenLengths, OutputLengths: workload.OutputTokenLengths,
-		Gaps: []string{
-			"One configured release group and two declared real upstream endpoints only.",
-			"This merged fixture does not establish production topology or ingress/drain guarantees.",
-			"Thresholds and recovery measurements are verified separately against the gate configuration.",
-		},
 	}
-	writeCandidateReport(t, report)
 }
 
 type candidateReport struct {
@@ -258,7 +304,7 @@ func startCandidateBinary(t *testing.T, binary, version string) *serveProcess {
 		}
 		done <- err
 	}()
-	process := &serveProcess{cancel: cancel, errCh: done, dataURL: "http://" + dataAddr, admin: "http://" + adminAddr}
+	process := &serveProcess{pid: cmd.Process.Pid, cancel: cancel, errCh: done, dataURL: "http://" + dataAddr, admin: "http://" + adminAddr}
 	t.Cleanup(func() { process.stop(t) })
 	client := &http.Client{Timeout: time.Second}
 	waitHTTP(t, client, process.admin+"/healthz")
@@ -327,36 +373,7 @@ func candidateChat(
 		return sample
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		sample.Err = fmt.Errorf("chat status=%d", response.StatusCode)
-		return sample
-	}
-	var first [1]byte
-	if _, err := io.ReadFull(response.Body, first[:]); err != nil {
-		sample.Err = fmt.Errorf("read first response byte: %w", err)
-		return sample
-	}
-	sample.FirstByte = time.Since(start)
-	body := io.MultiReader(bytes.NewReader(first[:]), response.Body)
-	if stream {
-		mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-		if err != nil || mediaType != "text/event-stream" {
-			sample.Err = errors.New("chat stream did not return text/event-stream")
-			return sample
-		}
-		sample.firstToken, sample.Err = candidateStreamTokens(body, start)
-		return sample
-	}
-	var completion candidateChatPayload
-	decoder := json.NewDecoder(body)
-	if err := decoder.Decode(&completion); err != nil {
-		sample.Err = fmt.Errorf("decode chat completion: %w", err)
-	} else if completion.hasError() || len(completion.Choices) == 0 ||
-		!nonNull(completion.Choices[0].Message) {
-		sample.Err = errors.New("chat response did not contain a successful completion")
-	} else if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
-		sample.Err = errors.New("unexpected data after chat completion")
-	}
+	sample.Err = readChat(response, stream, start, &sample.LatencySample)
 	return sample
 }
 
@@ -419,7 +436,7 @@ func candidateEnv(t *testing.T, name string) string {
 	return value
 }
 
-func writeCandidateReport(t *testing.T, report candidateReport) {
+func evidenceDir(t *testing.T) string {
 	t.Helper()
 	dir := candidateReportDir(t)
 	if err := os.MkdirAll(filepath.Clean(dir), 0o755); err != nil {
@@ -432,6 +449,26 @@ func writeCandidateReport(t *testing.T, report candidateReport) {
 	if !withinPerfRoots(resolvedDir, perfRoots(t)...) {
 		t.Fatalf("evidence directory %q resolves outside the local roots", dir)
 	}
+	return resolvedDir
+}
+
+func writeArrivalTrace(t *testing.T, samples []perf.LatencySample, external []perf.ResourcePoint) {
+	t.Helper()
+	raw, err := json.Marshal(struct {
+		Arrivals []perf.LatencySample
+		External []perf.ResourcePoint
+	}{samples, external})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(evidenceDir(t), "ARRIVALS.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	} //nolint:gosec // Validated evidence root.
+}
+
+func writeCandidateReport(t *testing.T, report candidateReport) {
+	t.Helper()
+	resolvedDir := evidenceDir(t)
 	raw, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		t.Fatal(err)

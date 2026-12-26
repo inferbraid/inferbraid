@@ -56,6 +56,7 @@ export function releaseSelections(snapshot: SnapshotResources, group: string): R
   const routes = snapshot.routes.filter(({ meta, entryId }) => entryKeys.has(namespaced(meta.namespace, entryId)))
   const poolRefs = new Set<string>()
   const credentialRefs = new Set<string>()
+  const selectRefs = new Set<string>()
   const pluginRefs = new Set<string>()
 
   function addMounts(namespace: string, ...mounts: (PluginMount | undefined)[]) {
@@ -72,9 +73,17 @@ export function releaseSelections(snapshot: SnapshotResources, group: string): R
   for (const { meta: { namespace }, spec } of routes) {
     for (const { pool } of spec?.targets ?? []) addLocalReference(poolRefs, namespace, pool)
     const l1 = spec?.l1Pipeline
+    const select = l1?.select ?? []
+    if (!Array.isArray(select) || select.length > 1 || (select.length && !select[0]?.active)) {
+      throw new Error('Expected at most one explicit L1 Select mount with a version.')
+    }
+    const active = select[0]?.active
+    if (active && !active.endsWith('@builtin')) {
+      selectRefs.add(namespaced(namespace, active))
+    }
     addMounts(
       namespace, ...(spec?.requestAdmitPipeline ?? []),
-      ...(l1?.match ?? []), ...(l1?.filter ?? []), ...(l1?.admit ?? []), ...(l1?.failover ?? []),
+      ...(l1?.match ?? []), ...(l1?.filter ?? []), ...select, ...(l1?.admit ?? []), ...(l1?.failover ?? []),
     )
   }
   const pools = snapshot.pools.filter(({ meta }) => poolRefs.has(namespaced(meta.namespace, meta.name)))
@@ -87,6 +96,23 @@ export function releaseSelections(snapshot: SnapshotResources, group: string): R
     }
   }
 
+  const plugins = snapshot.plugins.flatMap(({ meta, spec }) => {
+    if (!spec?.version) return []
+    // PluginVersion uses name@version in the Store but returns a bare meta.name.
+    const name = `${meta.name}@${spec.version}`
+    return pluginRefs.has(namespaced(meta.namespace, name)) ? [selection('plugin', meta, name)] : []
+  })
+  const resolved = new Set<string>()
+  for (const plugin of plugins) {
+    const key = namespaced(plugin.namespace, plugin.name)
+    if (!selectRefs.has(key)) continue
+    if (resolved.has(key)) throw new Error('Ambiguous L1 Select version. Refresh the snapshot.')
+    resolved.add(key)
+  }
+  if (resolved.size !== selectRefs.size) {
+    throw new Error('Cannot resolve L1 Select in the route namespace. Refresh the snapshot.')
+  }
+
   return [
     ...entries.map(({ meta }) => selection('entry', meta)),
     // Entry and ModelRoute already expose their Store names in meta.name.
@@ -95,13 +121,16 @@ export function releaseSelections(snapshot: SnapshotResources, group: string): R
     ...snapshot.credentials
       .filter(({ meta }) => credentialRefs.has(namespaced(meta.namespace, meta.name)))
       .map(({ meta }) => selection('credential', meta)),
-    ...snapshot.plugins.flatMap(({ meta, spec }) => {
-      if (!spec?.version) return []
-      // PluginVersion uses name@version in the Store but returns a bare meta.name.
-      const name = `${meta.name}@${spec.version}`
-      return pluginRefs.has(namespaced(meta.namespace, name)) ? [selection('plugin', meta, name)] : []
-    }),
+    ...plugins,
   ]
+}
+
+export function hasExplicitSelect(snapshot: SnapshotResources, group: string): boolean {
+  const entries = new Set(snapshot.entries
+    .filter(({ spec }) => (spec.releaseGroup || 'default') === group)
+    .map(({ meta }) => namespaced(meta.namespace, meta.name)))
+  return snapshot.routes.some(({ meta, entryId, spec }) =>
+    entries.has(namespaced(meta.namespace, entryId)) && Boolean(spec?.l1Pipeline?.select?.length))
 }
 
 function namespaced(namespace: string, name: string): string {

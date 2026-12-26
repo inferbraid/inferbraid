@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import type {
   BackendPool, BackendPoolSpec, BuiltinPluginInfo, Endpoint, ProbeUpstreamResponse, StagePipeline,
 } from '../api/types'
-import { l2Presets, withCurrent } from '../lib/catalog'
+import { l2PresetForPipeline, l2Presets, withCurrent } from '../lib/catalog'
 import { newEndpointID } from '../lib/createResource'
 import { retainDraftOnConflict, type ConflictState } from '../lib/conflicts'
 import { METRICS_STAGE } from '../lib/pluginSchema'
@@ -38,6 +38,7 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
   const readOnlySource = isCrdSource(pool.meta.source)
   const locked = disabled || busy || readOnlySource
   const credentialOptions = withCurrent(credentials, [draft.credentialRef])
+  const customL2 = Object.keys(draft.l2Pipeline ?? {}).length > 0 && l2PresetForPipeline(draft.l2Pipeline) === 'custom'
   const selfHosted = draft.kind === 'self_hosted'
 
   function patch(patchValue: Partial<BackendPoolSpec>) {
@@ -67,7 +68,7 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    if (readOnlySource) return
+    if (locked) return
     const staticEndpoints = (draft.staticEndpoints ?? [])
       .map((endpoint) => ({ ...endpoint, address: endpoint.address.trim() }))
       .filter((endpoint) => endpoint.address)
@@ -82,7 +83,7 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
     }
     const next: BackendPoolSpec = {
       ...draft,
-      ...(selfHosted ? { l2Pipeline: draft.l2Pipeline ?? {} } : { l2Pipeline: {} }),
+      l2Pipeline: draft.l2Pipeline ?? {},
       staticEndpoints,
     }
     const invalid = validateBackendPoolSpec(next)[0]
@@ -132,7 +133,7 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
         Pool type
         <select
           value={draft.kind}
-          disabled={locked}
+          disabled={locked || customL2 || Boolean(draft.metricsCollectors?.length)}
           onChange={(ev) => {
             const nextKind = ev.target.value
             setDraft((prev) => ({
@@ -173,7 +174,7 @@ export function PoolForm({ pool, credentials = [], builtinPlugins, onSave, onPro
           <L2StageEditor
             pipeline={draft.l2Pipeline ?? {}}
             builtinPlugins={builtinPlugins}
-            disabled={locked}
+            disabled={locked || customL2}
             onChange={(l2Pipeline) => patch({ l2Pipeline })}
           />
           <PluginMountSelector

@@ -75,7 +75,7 @@ export function SideNav({
 }: {
   view: WorkspaceView
   counts: Record<ResourceKind, number>
-  catalogCount: number
+  catalogCount?: number
   callerKeyCount: number
   unpublished: boolean
   demo: boolean
@@ -142,7 +142,7 @@ export function SideNav({
                   {item.special === 'callerKeys' ? (
                     <span className="rounded-md bg-emerald-400/20 px-1.5 py-0.5 text-xs tabular-nums text-emerald-100" title={String(count)}>{count}</span>
                   ) : null}
-                  {item.special === 'catalog' || item.count ? (
+                  {(item.special === 'catalog' && count !== undefined) || item.count ? (
                     <span className="rounded-md bg-white/10 px-1.5 py-0.5 text-xs tabular-nums text-slate-300" title={String(count)}>{count}</span>
                   ) : null}
                   {item.special === 'drafts' && unpublished ? (

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,27 +17,32 @@ import (
 
 // BaselineRow is one measured scenario in the report.
 type BaselineRow struct {
-	ID            string  `json:"id"`
-	Evidence      string  `json:"evidence"`
-	N             int     `json:"n"`
-	OK            int     `json:"ok"`
-	Errors        int     `json:"errors"`
-	FirstByteP50  string  `json:"firstByteP50"`
-	LatencyP50    string  `json:"latencyP50"`
-	LatencyP95    string  `json:"latencyP95"`
-	LatencyP99    string  `json:"latencyP99"`
-	ThroughputRPS float64 `json:"throughputRps"`
-	PeakRSSMiB    float64 `json:"peakRssMiB"`
-	CPUSeconds    float64 `json:"cpuSeconds"`
-	PeakInFlight  int64   `json:"peakInFlight"`
-	PeakIdleConns int64   `json:"peakIdleConns"`
-	Notes         string  `json:"notes"`
+	External                      []ResourcePoint
+	ResourceScope                 string
+	TTFT, FrameTPOT, MeanFrameGap string
+	MissingTokens                 int
+	ID                            string  `json:"id"`
+	Evidence                      string  `json:"evidence"`
+	N                             int     `json:"n"`
+	OK                            int     `json:"ok"`
+	Errors                        int     `json:"errors"`
+	FirstByteP50                  string  `json:"firstByteP50"`
+	LatencyP50                    string  `json:"latencyP50"`
+	LatencyP95                    string  `json:"latencyP95"`
+	LatencyP99                    string  `json:"latencyP99"`
+	ThroughputRPS                 float64 `json:"throughputRps"`
+	PeakRSSMiB                    float64 `json:"testProcessLifetimePeakRssMiB"`
+	CPUSeconds                    float64 `json:"testProcessCpuSeconds"`
+	PeakInFlight                  int64   `json:"peakInFlight"`
+	PeakIdleConns                 int64   `json:"peakIdleConns"`
+	Notes                         string  `json:"notes"`
 }
 
 // MixedPressureRow captures mixed-load peaks and recoverability.
 type MixedPressureRow struct {
+	External               []ResourcePoint
 	PeakInFlight           int64   `json:"peakInFlight"`
-	PeakRSSMiB             float64 `json:"peakRssMiB"`
+	PeakRSSMiB             float64 `json:"testProcessLifetimePeakRssMiB"`
 	FailoverRecoveries     int     `json:"failoverRecoveries"`
 	HotSwitchHits          int     `json:"hotSwitchHits"`
 	LongStreamOK           int     `json:"longStreamOk"`
@@ -175,11 +181,17 @@ func BaselineFromStats(
 ) BaselineRow {
 	return BaselineRow{
 		ID:            id,
+		External:      stats.External,
+		MissingTokens: stats.MissingTokens,
+		ResourceScope: "mixed test process, lifetime RSS / interval CPU",
+		TTFT:          distribution(stats.TTFT),
+		FrameTPOT:     distribution(stats.FrameEstimate),
+		MeanFrameGap:  distribution(stats.MeanGap),
 		Evidence:      evidence,
 		N:             stats.N,
 		OK:            stats.OK,
 		Errors:        stats.Errors,
-		FirstByteP50:  stats.FirstByteP50.String(),
+		FirstByteP50:  durationLabel(stats.FirstByteP50),
 		LatencyP50:    stats.LatencyP50.String(),
 		LatencyP95:    stats.LatencyP95.String(),
 		LatencyP99:    stats.LatencyP99.String(),
@@ -199,4 +211,17 @@ func gitDescribe() string {
 		return "unknown"
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func distribution(samples []time.Duration) string {
+	if len(samples) == 0 {
+		return "N/A"
+	}
+	return fmt.Sprintf("%v / %v / %v (n=%d)", percentile(samples, 50), percentile(samples, 95), percentile(samples, 99), len(samples))
+}
+func durationLabel(d time.Duration) string {
+	if d == 0 {
+		return "N/A"
+	}
+	return d.String()
 }

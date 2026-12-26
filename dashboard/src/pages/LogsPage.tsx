@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { LoaderCircle, RefreshCw } from 'lucide-react'
 import type { AdminClient } from '../api/client'
-import { AdminAPIError } from '../api/client'
 import type { TelemetryRequestLog } from '../api/types'
-import { ErrorCodes } from '../api/types'
+import { queryFailure, telemetryIssue } from '../lib/availability'
 import { RequestLogDrawer } from '../components/RequestLogDrawer'
 import {
   TELEMETRY_WINDOWS,
@@ -70,24 +69,27 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<TelemetryRequestLog | null>(null)
   const [filters, setFilters] = useState<Filters>(() => filtersFrom(initialFilter, namespace))
+  const requestSeq = useRef(0)
   const filtersRef = useRef(filters)
   useEffect(() => { filtersRef.current = filters }, [filters])
 
   const load = useCallback(async (pageCursor?: number, override?: Filters) => {
+    const id = ++requestSeq.current
+    setSelected(null)
+    setItems([])
+    setNextCursor(undefined)
+    setDisabledMessage(null)
     const active = override ?? filtersRef.current
     setLoading(true)
     setError(null)
     try {
       const status = await client.getTelemetryStatus()
-      if (!status.enabled) {
-        setDisabledMessage(status.reason === 'telemetry_disabled'
-          ? 'Built-in request telemetry is not enabled (telemetry_disabled). No redacted request details are retained by Admin; this is a configured degradation, not a collection failure. Start the gateway with --enable-telemetry to retain request logs.'
-          : (status.reason ?? 'Telemetry is unavailable.'))
-        setItems([])
-        setNextCursor(undefined)
+      if (id !== requestSeq.current) return
+      const issue = telemetryIssue(status)
+      if (issue) {
+        setDisabledMessage(issue)
         return
       }
-      setDisabledMessage(null)
       const bounds = windowBounds(active.window)
       const page = await client.listTelemetryLogs({
         from: bounds.from,
@@ -102,18 +104,15 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
         limit: 50,
         cursor: pageCursor,
       })
+      if (id !== requestSeq.current) return
       setItems(page.items)
       setCursor(pageCursor)
       setNextCursor(page.nextCursor)
     } catch (err) {
-      if (err instanceof AdminAPIError && err.code === ErrorCodes.Unavailable) {
-        setDisabledMessage(err.message)
-        setItems([])
-      } else {
-        setError(err instanceof Error ? err.message : 'Failed to load logs.')
-      }
+      if (id !== requestSeq.current) return
+      setError(queryFailure(err))
     } finally {
-      setLoading(false)
+      if (id === requestSeq.current) setLoading(false)
     }
   }, [client])
 
@@ -129,7 +128,7 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
     namespace ?? '',
   ])
   const lastDeepLink = useRef(deepLinkKey)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (lastDeepLink.current === deepLinkKey) return
     lastDeepLink.current = deepLinkKey
     const next = filtersFrom(initialFilter, namespace)
@@ -158,6 +157,7 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
       <section className="panel panel-body" data-testid="logs-disabled">
         <p className="eyebrow text-accent">Observe · degraded</p>
         <p className="mt-1 text-sm text-slate-700">{disabledMessage}</p>
+        <button className="btn" onClick={() => void load()}>Recheck status</button>
       </section>
     )
   }
@@ -260,7 +260,7 @@ export function LogsPage({ client, namespace, onNamespaceChange, initialFilter }
             </tbody>
           </table>
         </div>
-        {items.length === 0 && !loading ? <p className="muted text-sm">No requests in this window.</p> : null}
+        {items.length === 0 && !loading && !error ? <p className="muted text-sm">No records returned. Window coverage is unknown.</p> : null}
         {nextCursor ? (
           <button type="button" className="btn btn-secondary" disabled={loading} data-testid="logs-next-page" onClick={() => void load(nextCursor)}>
             Next page

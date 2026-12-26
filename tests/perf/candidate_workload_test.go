@@ -1,7 +1,9 @@
 package perf_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -65,10 +67,7 @@ func (w candidateWorkload) slots() (int, error) {
 	return int(slots), nil
 }
 
-type candidateSample struct {
-	perf.LatencySample
-	firstToken time.Duration
-}
+type candidateSample struct{ perf.LatencySample }
 
 type candidateMeasurement struct {
 	samples    []perf.LatencySample
@@ -79,54 +78,88 @@ type candidateMeasurement struct {
 
 // measure starts an evenly paced, bounded-concurrency cohort. Hitting the
 // limit is a failed workload, not permission to silently lower its arrival rate.
-func (w candidateWorkload) measure(run func(stream bool, input, output int) candidateSample) (candidateMeasurement, error) {
+func (w candidateWorkload) measure(ctx context.Context, timeout time.Duration, run func(context.Context, bool, int, int) candidateSample) (candidateMeasurement, error) {
 	count, err := w.slots()
 	if err != nil {
 		return candidateMeasurement{}, err
 	}
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var result candidateMeasurement
+	if timeout <= 0 {
+		return candidateMeasurement{}, errors.New("missing arrival timeout")
+	}
+	samples := make([]perf.LatencySample, count)
 	slots := make(chan struct{}, min(w.Concurrency, count))
+	var wg sync.WaitGroup
 	start := time.Now()
-	deadline := start.Add(w.window())
-schedule:
-	for index := range count {
-		offset := time.Duration(float64(index) / w.RequestRateRPS * float64(time.Second))
-		if delay := time.Until(start.Add(offset)); delay > 0 {
-			time.Sleep(delay)
+	end := start.Add(w.window())
+	streaming := func(i int) bool {
+		return math.Floor(float64(i+1)*w.LongStreamShare) > math.Floor(float64(i)*w.LongStreamShare)
+	}
+	for i := range count {
+		offset := time.Duration(float64(i) / w.RequestRateRPS * float64(time.Second))
+		planned := start.Add(offset)
+		if delay := time.Until(planned); delay > 0 {
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+			}
 		}
-		if !time.Now().Before(deadline) {
-			err = fmt.Errorf("measurement window ended before request %d of %d", index+1, count)
-			break
+		samples[i] = perf.LatencySample{PlannedOffset: offset, Missed: true, Err: errors.New("arrival missed window")}
+		if ctx.Err() != nil || !time.Now().Before(end) {
+			continue
 		}
 		select {
 		case slots <- struct{}{}:
 		default:
-			err = fmt.Errorf("concurrency limit %d prevented request %d of %d at the configured rate", w.Concurrency, index+1, count)
-			break schedule
+			samples[i].Err = fmt.Errorf("concurrency limit %d prevented request %d", w.Concurrency, i+1)
+			continue
 		}
-		stream := math.Floor(float64(index+1)*w.LongStreamShare) > math.Floor(float64(index)*w.LongStreamShare)
 		wg.Go(func() {
 			defer func() { <-slots }()
-			sample := run(stream, w.InputTokenLengths[index%2], w.OutputTokenLengths[index%2])
-			mu.Lock()
-			defer mu.Unlock()
-			result.samples = append(result.samples, sample.LatencySample)
-			if stream {
-				result.streams++
-				if sample.Err != nil {
-					result.streamCuts++
-				} else {
-					result.tokens = append(result.tokens, perf.LatencySample{FirstByte: sample.firstToken})
+			cutoff := planned.Add(timeout)
+			requestCtx, cancel := context.WithDeadline(ctx, cutoff)
+			defer cancel()
+			sent := time.Now()
+			if !sent.Before(end) || requestCtx.Err() != nil || !sent.Before(cutoff) {
+				return
+			}
+			sample := run(requestCtx, streaming(i), w.InputTokenLengths[i%2], w.OutputTokenLengths[i%2]).LatencySample
+			sample.PlannedOffset = offset
+			sample.DispatchDelay = sent.Sub(planned)
+			sample.Total = time.Since(planned)
+			for _, d := range []*time.Duration{&sample.FirstByte, &sample.FirstContent, &sample.LastContent, &sample.Terminal} {
+				if *d > 0 {
+					*d += sample.DispatchDelay
 				}
 			}
+			if sample.Total >= timeout || errors.Is(sample.Err, context.DeadlineExceeded) || errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
+				sample.TimedOut = true
+				sample.Err = errors.Join(context.DeadlineExceeded, sample.Err)
+			}
+			samples[i] = sample
 		})
 	}
-	if err == nil {
-		time.Sleep(time.Until(deadline))
+	select {
+	case <-time.After(time.Until(end)):
+	case <-ctx.Done():
 	}
 	wg.Wait()
+	result := candidateMeasurement{samples: samples}
+	for i, sample := range samples {
+		samples[i].Failed = sample.Err != nil
+		samples[i].Stream = streaming(i)
+		if sample.Missed && err == nil {
+			err = sample.Err
+		}
+		if streaming(i) {
+			result.streams++
+			if sample.Truncated {
+				result.streamCuts++
+			}
+			if sample.Err == nil {
+				result.tokens = append(result.tokens, perf.LatencySample{FirstByte: sample.FirstContent})
+			}
+		}
+	}
 	return result, err
 }
 
@@ -137,7 +170,7 @@ func TestCandidateWorkloadUsesConfiguredRateStreamShareAndSizes(t *testing.T) {
 	}
 	var starts, long, short atomic.Int64
 	start := time.Now()
-	measured, err := workload.measure(func(_ bool, input, output int) candidateSample {
+	measured, err := workload.measure(t.Context(), 3*time.Second, func(_ context.Context, _ bool, input, output int) candidateSample {
 		starts.Add(1)
 		switch {
 		case input == 8 && output == 16:
@@ -167,12 +200,12 @@ func TestCandidateWorkloadFailsInsteadOfSilentlyReducingRate(t *testing.T) {
 		InputTokenLengths: []int{8, 24}, OutputTokenLengths: []int{16, 48},
 	}
 	var starts atomic.Int64
-	_, err := workload.measure(func(bool, int, int) candidateSample {
+	measured, err := workload.measure(t.Context(), 3*time.Second, func(context.Context, bool, int, int) candidateSample {
 		starts.Add(1)
 		time.Sleep(2 * time.Second)
 		return candidateSample{}
 	})
-	if err == nil || !strings.Contains(err.Error(), "concurrency limit") || starts.Load() != 1 {
+	if len(measured.samples) != 20 || !measured.samples[19].Missed || err == nil || !strings.Contains(err.Error(), "concurrency limit") || starts.Load() != 1 {
 		t.Fatalf("workload accepted under-delivery: starts=%d err=%v", starts.Load(), err)
 	}
 }
