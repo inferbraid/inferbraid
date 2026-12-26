@@ -517,7 +517,7 @@ func (w *captureWriter) bytes() []byte {
 
 func copyHeaders(destination, source http.Header) {
 	for key, values := range source {
-		if strings.EqualFold(key, "Connection") || strings.EqualFold(key, "Transfer-Encoding") {
+		if strings.EqualFold(key, "X-Request-ID") || strings.EqualFold(key, "Trailer") || strings.EqualFold(key, "Connection") || strings.EqualFold(key, "Transfer-Encoding") {
 			continue
 		}
 		for _, value := range values {

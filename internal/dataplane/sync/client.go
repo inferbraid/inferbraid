@@ -710,6 +710,7 @@ func (c *Client) PinHTTP(allowDemo bool) (*plan.PinnedPlan, func(), error) {
 	if !ok {
 		return nil, nil, ErrNoCurrentPlan
 	}
+	pinned.InstanceID, pinned.SessionGeneration = c.instanceID, c.sessionGeneration
 	return pinned, pinned.Release, nil
 }
 

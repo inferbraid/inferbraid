@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	"github.com/inferbraid/inferbraid/internal/plugins/registry"
 	pluginruntime "github.com/inferbraid/inferbraid/internal/plugins/runtime"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
@@ -277,17 +278,37 @@ func TestTimeoutDropsLateResultAndBoundsInflightCalls(t *testing.T) {
 	}
 	defer ref.Release()
 
-	_, err = ref.Authenticate(context.Background(), plugin.CallContext{}, plugin.AuthInput{})
+	facts := attribution.New(4)
+	trace := &attribution.Trace{Buffer: facts}
+	ctx := trace.Context(t.Context(), 0, "", "", "")
+	_, err = ref.Authenticate(ctx, plugin.CallContext{}, plugin.AuthInput{})
 	var timeoutErr *plugin.Error
 	if !errors.As(err, &timeoutErr) || timeoutErr.Kind != plugin.KindTimeout {
 		t.Fatalf("first call error = %#v, want timeout", err)
 	}
-	_, err = ref.Authenticate(context.Background(), plugin.CallContext{}, plugin.AuthInput{})
+	_, err = ref.Authenticate(ctx, plugin.CallContext{}, plugin.AuthInput{})
 	var unavailableErr *plugin.Error
 	if !errors.As(err, &unavailableErr) || unavailableErr.Kind != plugin.KindUnavailable {
 		t.Fatalf("second call error = %#v, want bounded overload", err)
 	}
+	if len(facts.Records()) != 1 {
+		close(block)
+		t.Fatal("overload or timeout manufactured execution evidence")
+	}
+	called := <-facts.Records()
 	close(block)
+	if called.Phase != "called" || called.Implementation != "slow" || called.Version != "v1" {
+		t.Fatalf("called: %+v", called)
+	}
+	select {
+	case result := <-facts.Records():
+		if result.Phase != "returned" {
+			t.Fatalf("late return: %+v", result)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing actual return")
+	}
+
 }
 
 func TestFailureIsClosedUnlessSkipFallbackWasDeclared(t *testing.T) {

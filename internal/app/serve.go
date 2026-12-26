@@ -25,6 +25,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/internal/control/store/sqlite"
 	ctrlsync "github.com/inferbraid/inferbraid/internal/control/sync"
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	dpcallerkeys "github.com/inferbraid/inferbraid/internal/dataplane/callerkeys"
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
 	"github.com/inferbraid/inferbraid/internal/dataplane/pipeline"
@@ -42,6 +43,7 @@ import (
 
 // ServeOptions configures merged or split listeners.
 type ServeOptions struct {
+	Attribution            *attribution.Buffer
 	Mode                   string
 	ServiceID              string
 	StoreDSN               string
@@ -293,6 +295,7 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 
 	// A demo upstream is consulted only while no configured plan is serving.
 	dataOptions := httpserver.Options{
+		Attribution:          opt.Attribution,
 		Pin:                  merged.dp.PinHTTP,
 		PlanRequired:         opt.Upstream == "",
 		Listener:             "data",

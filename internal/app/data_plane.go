@@ -130,6 +130,7 @@ func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 		}
 	}()
 	dataOptions := httpserver.Options{
+		Attribution:  opt.Attribution,
 		Pin:          runtime.client.PinHTTP,
 		PlanRequired: opt.Upstream == "",
 		Listener:     "data", Upstream: opt.Upstream,

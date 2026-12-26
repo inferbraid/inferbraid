@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
 	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/accesslog"
@@ -350,6 +351,9 @@ func TestGatewayObserverMatchesCompiledNamespace(t *testing.T) {
 	applied.EntryMatches[0].Namespace = "team"
 	teamMount := applied.Stages[1]
 	teamMount.MountID = "team-observer"
+	server.Attribution = attribution.New(32)
+	teamMount.PluginName = "receiver"
+	teamMount.PluginVersion = "version-b"
 	teamMount.Namespace = "team"
 	teamMount.Scope = "team/entry/chat"
 	applied.Stages = append(applied.Stages, teamMount)
@@ -360,6 +364,22 @@ func TestGatewayObserverMatchesCompiledNamespace(t *testing.T) {
 		t.Fatalf("status = %d", status)
 	}
 	waitForObserverDeliveries(t, server)
+	var phases []string
+	for len(server.Attribution.Records()) > 0 {
+		r := <-server.Attribution.Records()
+		if r.Namespace != "team" || r.Version != "" {
+			t.Fatalf("cross-domain or inferred version: %+v", r)
+		}
+		if r.ReceiverMount != "" {
+			if r.ReceiverMount != teamMount.MountID || r.ReceiverVersion != "version-b" || r.EventID == "" {
+				t.Fatalf("receiver: %+v", r)
+			}
+			phases = append(phases, r.Phase)
+		}
+	}
+	if strings.Join(phases, ",") != "selected,dispatch,dispatch_result" {
+		t.Fatalf("phases: %v", phases)
+	}
 	if len(defaultObserver.events) != 0 || len(teamObserver.events) != 1 {
 		t.Fatalf("observer deliveries: default = %d, team = %d", len(defaultObserver.events), len(teamObserver.events))
 	}
@@ -596,5 +616,42 @@ func TestGatewayProjectionMatrix(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestHostIDWithLossAndSpoofedHeaders(t *testing.T) {
+	ids := make(chan string, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ids <- r.Header.Get("X-Request-ID")
+		w.Header().Add("X-Request-ID", "forged-upstream")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[]}`)
+	}))
+	defer upstream.Close()
+	s := readinessServer(t, readinessOptions{upstream: upstream.URL})
+	for _, buffer := range []*attribution.Buffer{nil, attribution.New(1)} {
+		s.Attribution = buffer
+		for _, path := range []string{"/unmatched", "/gateway/v1/chat/completions"} {
+			req := httptest.NewRequestWithContext(t.Context(), "POST", "http://chat.example.test"+path, strings.NewReader(`{"model":"model-a"}`))
+			req.Header.Set("X-Request-ID", "forged-client")
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, req)
+			resp := w.Result()
+			resp.Body.Close()
+			values := resp.Header.Values("X-Request-ID")
+			if len(values) != 1 || len(values[0]) != 32 {
+				t.Fatalf("IDs %v", values)
+			}
+			if path == "/unmatched" {
+				if resp.StatusCode != 404 || len(ids) != 0 || buffer != nil && len(buffer.Records()) != 0 {
+					t.Fatal("unmatched request leaked")
+				}
+			} else if resp.StatusCode != 200 || len(ids) != 1 || <-ids != values[0] {
+				t.Fatalf("status %d ID mismatch", resp.StatusCode)
+			}
+		}
+	}
+	if s.Attribution.Dropped() == 0 {
+		t.Fatal("expected bounded loss")
 	}
 }

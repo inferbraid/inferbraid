@@ -10,6 +10,7 @@ import (
 	"time"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -24,6 +25,7 @@ const (
 )
 
 type observerTarget struct {
+	stage       *planv1.Stage
 	id          string
 	hostSubject string // Set only by the host telemetry dispatcher.
 	plugin.Observer
@@ -42,11 +44,12 @@ func observerMounts(applied planv1.Plan, entry planv1.EntryMatch, observers map[
 		scope = namespace + "/" + scope
 	}
 	var result []observerTarget
-	for _, stage := range applied.Stages {
+	for i := range applied.Stages {
+		stage := &applied.Stages[i]
 		if stage.StageNamespace() == namespace && stage.Scope == scope && stage.Category == string(plugin.CategoryObserver) &&
 			stage.Stage == plugin.StageConsumeEvents {
 			if observer := observers[stage.MountID]; observer != nil {
-				result = append(result, observerTarget{id: "mount/" + stage.MountID, Observer: observer})
+				result = append(result, observerTarget{stage: stage, id: "mount/" + stage.MountID, Observer: observer})
 			}
 		}
 	}
@@ -170,7 +173,10 @@ func (s *Server) emitObservers(pinned *plan.PinnedPlan, observers []observerTarg
 		s.observerDelivery.dropped.Add(uint64(len(observers)))
 		return
 	}
-	var id string
+	if event.facts != nil {
+		observers = event.trackTargets(observers)
+	}
+	id := event.id
 	for _, observer := range observers {
 		if !s.observerDelivery.tryStart(observer.id) {
 			continue
@@ -216,6 +222,8 @@ const (
 // Identities come from the matched plan and host-generated correlation IDs.
 // Result and failure labels are host classifications, never raw errors.
 type observerEvent struct {
+	id                            string
+	facts                         *attribution.Trace
 	kind, requestID, attemptID    string
 	namespace, entryID, routeKey  string
 	operationID, poolID, listener string
@@ -417,4 +425,54 @@ func (d *observerDelivery) recordAck(ack plugin.EventAck, count int, err error) 
 	default:
 		d.pluginDropped.Add(uint64(ack.Dropped)) //nolint:gosec // checked non-negative above
 	}
+}
+
+func (e observerEvent) delivery(id string, target observerTarget, phase, result string) {
+	if e.facts == nil {
+		return
+	}
+	r := e.facts.Base
+	r.EventID, r.EventType, r.AttemptID = id, e.kind, e.attemptID
+	if target.stage != nil {
+		r.ReceiverImplementationID = e.facts.ImplementationID(*target.stage)
+		r.ReceiverMount, r.ReceiverStage = target.stage.MountID, target.stage.Stage
+		r.Receiver, r.ReceiverVersion, r.ReceiverCarrier = target.stage.PluginName, target.stage.PluginVersion, target.stage.Carrier
+	} else {
+		r.ReceiverMount = target.id
+		r.ReceiverStage = plugin.StageConsumeEvents
+	}
+	r.Phase, r.Result = phase, result
+	e.facts.Publish(r)
+}
+
+// Wrap each selected recipient independently. A dropped job never dispatches.
+func (e observerEvent) trackTargets(targets []observerTarget) []observerTarget {
+	tracked := make([]observerTarget, len(targets))
+	for i, target := range targets {
+		e.delivery(e.id, target, "selected", "")
+		tracked[i] = target
+		tracked[i].Observer = &trackedObserver{Observer: target.Observer, target: target, event: e}
+	}
+	return tracked
+}
+
+type trackedObserver struct {
+	plugin.Observer
+	target observerTarget
+	event  observerEvent
+}
+
+func (o *trackedObserver) ConsumeEvents(ctx context.Context, batch plugin.EventBatch) (plugin.EventAck, error) {
+	e := o.event
+	ctx = e.facts.Context(ctx, 0, e.attemptID, e.id, e.kind)
+	e.delivery(e.id, o.target, "dispatch", "")
+	ack, err := o.Observer.ConsumeEvents(ctx, batch)
+	result := attribution.Outcome(err)
+	if err == nil && ack.Dropped == 1 && ack.Accepted == 0 {
+		result = "dropped"
+	} else if err == nil && (ack.Accepted != 1 || ack.Dropped != 0) {
+		result = "invalid_ack"
+	}
+	e.delivery(e.id, o.target, "dispatch_result", result)
+	return ack, err
 }
