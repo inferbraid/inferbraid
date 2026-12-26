@@ -2,7 +2,6 @@ package admin_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -214,10 +213,9 @@ func TestTelemetryLogPagination(t *testing.T) {
 		t.Run(driver, func(t *testing.T) {
 			ctx := t.Context()
 			var st telemetry.Store
-			var dsn string
 			var err error
 			if driver == "postgres" {
-				dsn = os.Getenv("INFERBRAID_TELEMETRY_EMPTY_POSTGRES_DSN")
+				dsn := os.Getenv("INFERBRAID_TELEMETRY_EMPTY_POSTGRES_DSN")
 				if dsn == "" {
 					t.Skip("requires a disposable empty PostgreSQL database")
 				}
@@ -233,31 +231,15 @@ func TestTelemetryLogPagination(t *testing.T) {
 				t.Fatal("expected an empty telemetry store", err)
 			}
 			now := time.Now().UTC().Truncate(time.Second)
-			if driver == "postgres" {
-				// Seed only the detail table to isolate paging from the independent
-				// PostgreSQL minute-rollup upsert.
-				db, err := sql.Open("pgx", dsn)
-				if err != nil {
-					t.Fatal(err)
+			rows := make([]telemetry.RequestLogRow, 51)
+			for i := range rows {
+				rows[i] = telemetry.RequestLogRow{TSUnixMs: now.UnixMilli(), RequestID: strconv.Itoa(i + 1), Namespace: "default", ReleaseGroup: "group-a", StatusCode: 200}
+				if i%2 == 0 {
+					rows[i].RouteKey = "odd"
 				}
-				defer db.Close()
-				if _, err = db.ExecContext(ctx, `INSERT INTO telemetry_request_logs
- (ts_unix_ms, request_id, namespace, release_group, route_key, status_code)
- SELECT $1, i::text, 'default', 'group-a', CASE WHEN i % 2 = 1 THEN 'odd' ELSE '' END, 200
- FROM generate_series(1,51) AS series(i) ORDER BY series.i`, now.UnixMilli()); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				rows := make([]telemetry.RequestLogRow, 51)
-				for i := range rows {
-					rows[i] = telemetry.RequestLogRow{TSUnixMs: now.UnixMilli(), RequestID: strconv.Itoa(i + 1), Namespace: "default", ReleaseGroup: "group-a", StatusCode: 200}
-					if i%2 == 0 {
-						rows[i].RouteKey = "odd"
-					}
-				}
-				if err := st.InsertBatch(ctx, rows); err != nil {
-					t.Fatal(err)
-				}
+			}
+			if err := st.InsertBatch(ctx, rows); err != nil {
+				t.Fatal(err)
 			}
 			srv := admin.New(nil, registry.New())
 			srv.TelemetryStore = st
