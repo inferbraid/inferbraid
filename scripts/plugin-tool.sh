@@ -3,6 +3,26 @@
 # independent Go modules that depend only on the public API module.
 # Proposed commands from the iteration plan; scripts first, CLI later.
 set -euo pipefail
+export GOWORK=off
+
+verify_api() {
+  local files=(api/plugin/v1/plugin.pb.go api/plugin/v1/plugin_grpc.pb.go)
+  local hash=(sha256sum)
+  if ! command -v sha256sum >/dev/null; then hash=(shasum -a 256); fi
+  # Check the exact file set as well as both hashes. Never take paths from
+  # the manifest or accept a truncated list with just one valid entry.
+  local file
+  for file in api.sha256 "${files[@]}"; do
+    if [[ ! -f "$file" || -L "$file" ]]; then
+      echo "Expected a regular file: $file" >&2
+      return 1
+    fi
+  done
+  if ! "${hash[@]}" "${files[@]}" | cmp -s - api.sha256; then
+    echo "Public plugin bindings do not match api.sha256" >&2
+    return 1
+  fi
+}
 
 usage() {
   cat <<'EOF'
@@ -10,13 +30,13 @@ Usage: scripts/plugin-tool.sh <command> [args]
 
 Commands:
   init <name> [dir]   scaffold a minimal gRPC plugin module (stages: Score)
-  validate [dir]      build + go vet + contract shape check (non-zero on failure)
+  validate [dir]      build + go vet (non-zero on failure)
   test [dir]          run the module's contract tests (non-zero on failure)
   inspect [dir]       show module, pinned public API and declared stages
   list                list bundled example plugins
 
 The script never modifies the Core module. Plugins use their own go.mod with
-a replace directive to the public API at the repository root.
+a verified snapshot of the public plugin bindings. Run untrusted modules only in isolation.
 EOF
 }
 
@@ -31,120 +51,32 @@ case "${CMD}" in
     if [[ -z "${NAME}" || ! "${NAME}" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
       echo "init: name must be lowercase kebab-case" >&2; exit 2
     fi
-    if [[ -e "${DIR}" ]]; then
-      echo "init: ${DIR} already exists" >&2; exit 2
+    while [[ "$DIR" != / && "$DIR" == */ ]]; do DIR="${DIR%/}"; done
+    if [[ -L "$DIR" || ( -e "$DIR" && ! -d "$DIR" ) ]]; then
+      echo "init: expected a real directory" >&2; exit 2
     fi
-    mkdir -p "${DIR}"
-    cat >"${DIR}/go.mod" <<EOF
-module github.com/inferbraid/inferbraid-examples/${NAME}
-
-go 1.26.0
-
-require (
-\tgithub.com/inferbraid/inferbraid v0.0.0
-\tgoogle.golang.org/grpc v1.76.0
-\tgoogle.golang.org/protobuf v1.36.10
-)
-
-replace github.com/inferbraid/inferbraid => ${ROOT}
-EOF
-    cat >"${DIR}/main.go" <<'EOF'
-// Minimal third-party InferBraid gRPC plugin.
-package main
-
-import (
-	"context"
-	"errors"
-	"flag"
-	"fmt"
-	"net"
-	"os"
-	"os/signal"
-	"syscall"
-
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
-	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
-)
-
-const contract = "inferbraid.plugin.v1"
-
-type plugin struct {
-	pluginv1.UnimplementedPluginInfoServer
-	pluginv1.UnimplementedL2Server
-}
-
-func (plugin) Describe(context.Context, *pluginv1.DescribeRequest) (*pluginv1.DescribeResponse, error) {
-	return &pluginv1.DescribeResponse{
-		Name: "NAMEHERE", Version: "v1", ImplementationId: "example/NAMEHERE/1",
-		Category: "l2", Runtime: "grpc", Stages: []string{"Score"},
-		ContractVersion: contract, CarrierVersion: contract,
-	}, nil
-}
-
-func (plugin) ValidateConfig(_ context.Context, req *pluginv1.ValidateConfigRequest) (*pluginv1.ValidateConfigResponse, error) {
-	if len(req.GetConfig()) == 0 {
-		return &pluginv1.ValidateConfigResponse{Reason: "config required"}, nil
-	}
-	return &pluginv1.ValidateConfigResponse{Ok: true}, nil
-}
-
-func (plugin) Score(_ context.Context, req *pluginv1.L2DecisionRequest) (*pluginv1.ScoreResponse, error) {
-	if len(req.GetCandidates()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "no candidates")
-	}
-	return &pluginv1.ScoreResponse{Scores: []*pluginv1.CandidateScore{
-		{CandidateId: req.GetCandidates()[0].GetId(), Score: 1},
-	}}, nil
-}
-
-func main() {
-	sock := flag.String("socket", "/tmp/inferbraid-plugin.sock", "UDS listen path")
-	flag.Parse()
-	_ = os.Remove(*sock)
-	srv := grpc.NewServer()
-	pluginv1.RegisterPluginInfoServer(srv, plugin{})
-	pluginv1.RegisterL2Server(srv, plugin{})
-	ln, err := net.Listen("unix", *sock)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err); os.Exit(1)
-	}
-	go func() { _ = srv.Serve(ln) }()
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	<-ctx.Done()
-	srv.GracefulStop()
-	_ = errors.New
-}
-EOF
-    sed -i.bak "s/NAMEHERE/${NAME}/g" "${DIR}/main.go" && rm -f "${DIR}/main.go.bak"
-    cat >"${DIR}/contract_test.go" <<'EOF'
-package main
-
-import (
-	"context"
-	"testing"
-
-	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
-)
-
-func TestDescribeAndScore(t *testing.T) {
-	d, err := (plugin{}).Describe(context.Background(), &pluginv1.DescribeRequest{})
-	if err != nil || d.GetContractVersion() != "inferbraid.plugin.v1" || len(d.GetStages()) != 1 {
-		t.Fatalf("describe = %v, %v", d, err)
-	}
-	out, err := (plugin{}).Score(context.Background(), &pluginv1.L2DecisionRequest{
-		Candidates: []*pluginv1.Candidate{{Id: "ep-1"}},
-	})
-	if err != nil || len(out.GetScores()) != 1 || out.GetScores()[0].GetCandidateId() != "ep-1" {
-		t.Fatalf("score = %v, %v", out, err)
-	}
-}
-EOF
-    cp "${ROOT}/go.sum" "${DIR}/go.sum"
-    echo "scaffolded ${DIR} (run: scripts/plugin-tool.sh test ${DIR})"
+    mkdir -p -- "$DIR"
+    (
+      cd -- "$DIR"
+      shopt -s nullglob dotglob
+      entries=(*)
+      if (( ${#entries[@]} )); then
+        echo "init: directory must be empty" >&2; exit 2
+      fi
+      set -C
+      template="$ROOT/scripts/plugin-template"
+      module="github.com/inferbraid/inferbraid-examples/$NAME"
+      mkdir -p api/plugin/v1
+      cp "$ROOT"/api/plugin/v1/{plugin,plugin_grpc}.pb.go api/plugin/v1/
+      cp "$ROOT/LICENSE" api/plugin/v1/
+      cp "$template/api.sha256" .
+      verify_api
+      for file in go.mod main.go contract_test.go; do
+        sed -e "s|MODULEPATH|$module|g" -e "s/NAMEHERE/$NAME/g" "$template/$file.tmpl" > "$file"
+      done
+      cp "$template/go.sum.tmpl" go.sum
+    )
+    printf 'Scaffolded %s (run: scripts/plugin-tool.sh test %q)\n' "$DIR" "$DIR"
     ;;
   validate|test)
     DIR="${1:-.}"
@@ -152,9 +84,12 @@ EOF
       echo "${CMD}: ${DIR} is not a Go module (missing go.mod)" >&2; exit 2
     fi
     (
-      cd "${DIR}"
+      cd -- "${DIR}"
       echo "== build =="
-      go build -mod=mod ./...
+      if [[ -e api.sha256 || -L api.sha256 || -f api/plugin/v1/LICENSE ]]; then
+        verify_api
+      fi
+      go build -mod=readonly ./...
       echo "== vet =="
       go vet ./...
       if [[ "${CMD}" == "test" ]]; then
@@ -169,7 +104,11 @@ EOF
       echo "inspect: ${DIR} is not a Go module" >&2; exit 2
     fi
     echo "module: $(grep '^module ' "${DIR}/go.mod" | awk '{print $2}')"
-    echo "public API pin: $(grep 'github.com/inferbraid/inferbraid v' "${DIR}/go.mod" | awk '{print $2}')"
+    if [[ -f "$DIR/api.sha256" ]]; then
+      cat "$DIR/api.sha256"
+    else
+      echo "public API pin: $(grep 'github.com/inferbraid/inferbraid v' "${DIR}/go.mod" | awk '{print $2}')"
+    fi
     echo "declared stages:"
     grep -rhoE '"(RequestAdmit|Match|Filter|Select|Score|Pick|ConsumeEvents)"' "${DIR}" --include='*.go' | sort -u || true
     echo "installed: check Admin API GET /admin/v1/plugins for declared versions"

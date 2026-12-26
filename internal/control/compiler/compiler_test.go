@@ -880,3 +880,36 @@ func TestRejectEmbeddingConversion(t *testing.T) {
 	_, issues := compiler.New().Compile(t.Context(), in)
 	assertIssueAt(t, issues, compiler.IssueUnpublishableCapability, "spec.operationId")
 }
+
+func TestCompilerRejectsAmbiguousMountBeforeScoreOptions(t *testing.T) {
+	for _, raw := range []string{`{"weight":0,"weight":1}`, `{"nested":[{"id":1,"\u0069d":2}]}`} {
+		in := staticChatInput()
+		in.Pools[0].Spec.L2Pipeline.Score = []adminv1.PluginMount{{Active: "engine-load@builtin", Config: json.RawMessage(raw)}}
+		p, issues := compiler.New().Compile(t.Context(), in)
+		assertIssueAt(t, issues, compiler.IssueInvalidDeclaration, "spec.l2Pipeline.score[0].config")
+		if p.Digest != "" {
+			t.Fatal("invalid plan was stamped")
+		}
+	}
+}
+
+func TestScoreOptionsPreserveNestedNamesAndIntegerPrecision(t *testing.T) {
+	in := staticChatInput()
+	in.Pools[0].Spec.L2Pipeline.Score = []adminv1.PluginMount{{
+		Active: "prefix-cache@builtin",
+		Config: json.RawMessage(`{"weight":0.25,"optional":true,"items":[{"weight":9007199254740993},{"weight":2}]}`),
+	}}
+	plan, issues := compiler.New().Compile(t.Context(), in)
+	if len(issues) != 0 {
+		t.Fatalf("compile issues: %+v", issues)
+	}
+	for _, stage := range plan.Stages {
+		if stage.Stage == plugin.StageScore {
+			if stage.ScoreWeight != 0.25 || !stage.Optional || string(stage.Config) != `{"items":[{"weight":9007199254740993},{"weight":2}]}` {
+				t.Fatalf("score options changed: %+v", stage)
+			}
+			return
+		}
+	}
+	t.Fatal("missing Score stage")
+}

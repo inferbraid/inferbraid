@@ -35,6 +35,14 @@ for binding in plugin.pb.go plugin_grpc.pb.go; do
   fi
 done
 
+# Exercise the shipped checksum manifest against the exact public files.
+# Never refresh the pins as part of a read-only verification.
+scaffold="$tmp/standalone scorer"
+"$root/scripts/plugin-tool.sh" init demo-score "$scaffold"
+for binding in plugin.pb.go plugin_grpc.pb.go; do
+  cmp "$tmp/first/api/gen/go/plugin/v1/$binding" "$scaffold/api/plugin/v1/$binding"
+done
+
 if [[ -d "$root/api/gen/go/plugin" ]] && find "$root/api/gen/go/plugin" -name '*.go' -print -quit | grep -q .; then
   echo "ERROR: api/gen/go/plugin is a second importable copy of api/plugin/v1." >&2
   exit 1

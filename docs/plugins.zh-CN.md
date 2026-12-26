@@ -47,6 +47,18 @@ bash ./examples/plugins/l2-pick-grpc/run.sh
 
 v1 在线传输的 `RequestMeta` 只包含操作、路由键、响应模式、所需能力、输入 Token 估值与显式预算。Go 适配器里的 `RequestMeta.Extensions` 仅限本地使用，不能用来增加线协议字段或写入可信调用方属性。缓存与会话路由信号仍在规划中。此类信号须有类型化、可版本化的契约和明确的阶段与挂载权限，由宿主按命名空间过滤并限制大小。插件若必需的信号不受支持，须在准备阶段拒绝，不能透传原始扩展字段或静默降级策略。
 
+### JSON 配置兼容性
+
+写入 Entry、ModelRoute 和 BackendPool 时，同一 JSON 对象内的字段名必须唯一，
+包括数组中的对象。JSON 转义解码后，映射到同一宿主结构体字段的别名（如 `config` 和 `Config`）视为重复。
+插件自定义 JSON 和 map 键仍区分大小写，不同对象可以使用同名字段。
+歧义声明在保存草稿前返回 HTTP 400。若历史版本在预览或发布时未通过此检查，
+请修正声明并提交新版本。CLI 也会在解析输入文件前检查这三类声明。
+
+计划配置精确保留整数字面量，小数和指数形式沿用 v1 规范化规则。
+旧版读取方可能舍入大整数并算出不同的摘要。发布含有超出 float64 精确范围的整数配置前，
+请先升级所有参与读取计划的组件。旧计划中已被舍入的值无法从该计划恢复。
+
 ## 3. 安装并发布
 
 部署方启动插件，使其监听版本专用的绝对 socket 路径，再写入受控目录文件，例如 `plugins.json`：
@@ -113,3 +125,38 @@ go test -v -count=1 ./tests/e2e/full -run '^TestExternalGovernanceThroughGateway
 ## 6. 对比选池策略
 
 Linux 下执行 `go test -v ./tests/e2e/full -run 'TestPolicyBaseline|TestRestrictedSelect'`。后者用本地 gRPC 测试插件，让两个网关并发使用不同配置过滤两个正权池。缺少成本提示时，测试选择器回退到唯一剩余候选。零权重池、已过滤池、未知或空 ID、超时及 Select 中途断连均验证零上游调用。提示字段收窄仅适用于 Select，不能推广到 Match 或 Filter。前者离线模拟 3,000 个等权请求，每十次用一次加权结果模拟提示缺失。平均值按成本单位、延迟提示毫秒数、容量单位排列。加权为（2.01，49.80，46.57），最低成本为（1.10，77.00，22.88），最低延迟为（2.90，23.00，31.88），最大容量为（2.00，50.00，85.88）。这些值来自池声明，不代表实测性能或账单。提示缺失时由选择插件决定回退策略，宿主拒绝非法结果。
+
+## 试用独立 Score 脚手架
+
+在隔离的 Unix 环境中，从仓库根目录执行以下命令。需要 Go 1.26.0 及
+`sha256sum` 或 `shasum`。第三方构建与测试只能在隔离环境执行。
+
+```bash
+dir="$(mktemp -d)/my scorer"
+scripts/plugin-tool.sh init demo-score "$dir"
+scripts/plugin-tool.sh test "$dir"
+(cd "$dir" && GOWORK=off go run .)
+```
+
+独立模块内含按校验和锁定的公开 Go 绑定，gRPC 等依赖需要 Go 模块代理或缓存。
+请与 Core 分进程运行，避免重复注册描述符。
+注册 `demo-score@v1` 时使用实现 ID `example/demo-score/1`。
+按以下示例挂载 Score，将 `preferred` 换成池内的端点 ID。
+
+```json
+{"active":"demo-score@v1","config":{"preferredId":"preferred","weight":1,"optional":false}}
+```
+
+编译器会剥离 `weight` 和 `optional`，剩余空对象会转为空字节。
+校验与评分都要求配置仅含一个非空白字符串字段 `preferredId`。
+缺少字段或有未知字段会导致预热失败。匹配端点评 1 分，其余评 0 分。
+目标不在候选中时，所有候选均为 0 分。
+
+在 Linux 运行 `go test -count=1 -v ./tests/e2e/full -run '^TestScaffoldScoreRelease$'`，
+可实际生成插件、通过 Admin 发布，并验证错误更新被拒后旧版仍能服务。
+
+启动时打印私有 socket 路径。自定义 `-socket` 时，请在自己拥有的 0700 目录下指定未占用的路径。
+收到 SIGTERM 后最多等待一秒，再强制停止未完成调用。示例限制入站 RPC 为 1 MiB。
+
+运行 `scripts/test-plugin-tool.sh` 可用空缓存和竞态检测器验证 CLI。
+生成的测试覆盖本地 RPC 和非法返回夹具。网关拒绝行为及上游调用次数需另跑 Linux E2E。

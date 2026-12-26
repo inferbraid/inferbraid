@@ -57,6 +57,23 @@ namespace-scoped value supplied and filtered by the host. A plugin that
 requires an unsupported hint must fail preparation rather than receive raw
 extensions or silently use a weaker policy.
 
+### JSON configuration compatibility
+
+Entry, ModelRoute and BackendPool writes require unique member names in each
+JSON object, including objects in arrays. After JSON escape decoding,
+aliases of the same host struct field (such as `config` and `Config`) count as
+duplicates. Plugin-defined JSON and map keys
+remain case-sensitive. The same name in separate objects is valid. Admin returns
+HTTP 400 before saving an ambiguous draft. Correct the source and submit a
+new revision if an older selection fails this check during preview or release.
+The CLI checks these declarations before decoding the input file.
+
+Plan configuration preserves integer literals exactly. Fractional and exponent
+forms keep v1 numeric normalization. Older readers can round large integers
+and compute a different digest. Upgrade all participating plan readers before
+publishing configurations with integers outside the exact float64 range.
+Previously rounded values cannot be recovered from an old plan.
+
 ## 3. Install and mount a version
 
 Run the plugin on an absolute, version-specific socket in a directory controlled by the deployment operator. Add the installation to a trusted JSON catalog, for example `plugins.json`:
@@ -127,3 +144,43 @@ Run `bash examples/plugins/redis-rate-limit/run.sh` to exercise two real example
 ## 6. Compare pool policies
 
 Run `go test -v ./tests/e2e/full -run 'TestPolicyBaseline|TestRestrictedSelect'` on Linux. The second test runs a local gRPC test plugin. Two concurrent gateways use different configurations to filter two positive-weight pools. With no cost hint the test selector chooses its only remaining candidate. Zero-weight, filtered, unknown and empty IDs, timeouts and a disconnect during Select produce zero upstream calls. The reduced hint projection applies only to Select, not Match or Filter. The first compares offline policy decisions on 3,000 synthetic requests with equal weights. Every tenth request uses the weighted result to simulate missing hints. Mean (cost units, latency hint in ms, capacity units) was (2.01, 49.80, 46.57) for weighted, (1.10, 77.00, 22.88) for minimum cost, (2.90, 23.00, 31.88) for minimum latency and (2.00, 50.00, 85.88) for maximum capacity. These are declared pool hints, not measured performance or billing. The selector owns any fallback on missing hints. The host rejects invalid results.
+
+## Try the standalone Score scaffold
+
+Run from the repository root in an isolated Unix environment with Go 1.26.0 and
+`sha256sum` or `shasum`. Only run third-party builds and tests in isolation.
+
+```bash
+dir="$(mktemp -d)/my scorer"
+scripts/plugin-tool.sh init demo-score "$dir"
+scripts/plugin-tool.sh test "$dir"
+(cd "$dir" && GOWORK=off go run .)
+```
+
+The module includes checksum-pinned public Go bindings. It needs a Go module
+proxy or cache for gRPC and its dependencies. Keep the copied bindings in a
+separate process from Core to avoid registering the same descriptors twice.
+Register `demo-score@v1` with implementation ID `example/demo-score/1`.
+Use this Score mount, replacing `preferred` with an endpoint ID from your pool.
+
+```json
+{"active":"demo-score@v1","config":{"preferredId":"preferred","weight":1,"optional":false}}
+```
+
+The compiler removes `weight` and `optional` before invoking the scorer. An empty
+object becomes empty bytes. Both validation and scoring require exactly one
+non-blank string field named `preferredId`. Missing or unknown fields cause
+warmup to fail. The matching candidate scores 1 and all others score 0.
+If the target is absent, every score is 0.
+
+On Linux, run `go test -count=1 -v ./tests/e2e/full -run '^TestScaffoldScoreRelease$'`
+to generate the plugin, publish it through Admin and verify that rejected
+updates leave the previous release serving traffic.
+
+It prints its private socket path on startup. For a custom `-socket`, use an
+unused path in your own mode-0700 directory. SIGTERM allows one second for
+in-flight calls before forced stop. The example limits inbound RPCs to 1 MiB.
+
+Run `scripts/test-plugin-tool.sh` to exercise the CLI with fresh caches and the
+race detector. The generated tests check local RPC behavior and malformed wire
+fixtures. Gateway rejection and upstream counts require separate Linux E2E tests.

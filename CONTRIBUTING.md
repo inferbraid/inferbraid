@@ -65,6 +65,16 @@ that should be refreshed when adding fields. `make generate` writes generated
 bindings under `api/gen/go`, copies the plugin bindings into `api/plugin/v1`,
 and removes the duplicate plugin package.
 
+After reviewing any generated plugin binding changes, refresh both scaffold
+pins from the repository root and run the read-only verification. It builds
+a temporary scaffold and checks its copies against the regenerated files.
+Use `shasum -a 256` if `sha256sum` is unavailable.
+
+```bash
+sha256sum api/plugin/v1/plugin.pb.go api/plugin/v1/plugin_grpc.pb.go > scripts/plugin-template/api.sha256
+make check-generated
+```
+
 ## Public Core releases
 
 Only a new, unforced `vMAJOR.MINOR.PATCH` tag enters the existing owner-operated
