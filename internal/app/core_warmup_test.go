@@ -115,8 +115,12 @@ func TestCoreModesAdvertiseTheSameWireCapabilities(t *testing.T) {
 	t.Cleanup(func() { _ = merged.close(context.Background()) })
 	want := []string{"anthropic.messages.v1@1", "chat.v1@1", "dynamic-discovery@1", "embeddings.v1@1", "gemini.v1@1", "plugin.auth@1", "rerank.v1@1", "responses.stateless.v1@1", "static-endpoints@1"}
 	mergedHello, splitHello := merged.dpSession.Hello(), split.client.BeginSession().Hello()
-	if !slices.Equal(mergedHello.Capabilities, want) || !slices.Equal(splitHello.Capabilities, want) {
-		t.Fatalf("Hello capabilities: merged=%v split=%v, want %v", mergedHello.Capabilities, splitHello.Capabilities, want)
+	if !slices.Equal(mergedHello.Capabilities, want) {
+		t.Fatalf("merged Hello capabilities = %v, want %v", mergedHello.Capabilities, want)
+	}
+	wantSplit := append(slices.Clone(want), "split-ingress@v1")
+	if !slices.Equal(splitHello.Capabilities, wantSplit) {
+		t.Fatalf("split Hello capabilities = %v, want %v", splitHello.Capabilities, wantSplit)
 	}
 
 	t.Run("builtin manifest can require a wired host capability", func(t *testing.T) {
