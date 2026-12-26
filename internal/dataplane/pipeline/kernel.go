@@ -16,6 +16,7 @@ import (
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/backendpool"
 	"github.com/inferbraid/inferbraid/internal/dataplane/attempt"
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	"github.com/inferbraid/inferbraid/internal/dataplane/discovery"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/auth/apikey"
 	"github.com/inferbraid/inferbraid/internal/plugins/scorecheck"
@@ -69,6 +70,7 @@ func RoutingFailureReason(err error) string {
 
 // DecisionRequest is the authorized, body-decoded view used for scheduling.
 type DecisionRequest struct {
+	Trace     *attribution.Trace
 	Plan      planv1.Plan
 	Entry     planv1.EntryMatch
 	Route     planv1.AuthorizedRoute
@@ -167,20 +169,35 @@ func (d *Decision) SetCurrentOwner(mountID, pluginVersion string, owner attempt.
 }
 
 type callOwner struct {
-	owner attempt.LeaseOwner
-	call  plugin.CallContext
+	trace   *attribution.Trace
+	stage   planv1.Stage
+	attempt int
+	owner   attempt.LeaseOwner
+	call    plugin.CallContext
 }
 
 func (o callOwner) RenewLease(ctx context.Context, lease plugin.Lease, key string) (plugin.Lease, error) {
-	return o.owner.RenewLease(plugin.WithCall(ctx, o.call), lease, key)
+	o.stage.Stage = plugin.StageRenewLease
+	o.trace.Stage(o.stage, o.attempt, "dispatch", "")
+	lease, err := o.owner.RenewLease(plugin.WithCall(o.trace.Context(ctx, o.attempt, "", "", ""), o.call), lease, key)
+	o.trace.Stage(o.stage, o.attempt, "dispatch_result", attribution.Outcome(err))
+	return lease, err
 }
 
 func (o callOwner) ReleaseLease(ctx context.Context, lease plugin.Lease, key string) error {
-	return o.owner.ReleaseLease(plugin.WithCall(ctx, o.call), lease, key)
+	o.stage.Stage = plugin.StageReleaseLease
+	o.trace.Stage(o.stage, o.attempt, "dispatch", "")
+	err := o.owner.ReleaseLease(plugin.WithCall(o.trace.Context(ctx, o.attempt, "", "", ""), o.call), lease, key)
+	o.trace.Stage(o.stage, o.attempt, "dispatch_result", attribution.Outcome(err))
+	return err
 }
 
 func (o callOwner) OnFinish(ctx context.Context, lease plugin.Lease, reason plugin.FinishReason) error {
-	return o.owner.OnFinish(plugin.WithCall(ctx, o.call), lease, reason)
+	o.stage.Stage = plugin.StageOnFinish
+	o.trace.Stage(o.stage, o.attempt, "dispatch", "")
+	err := o.owner.OnFinish(plugin.WithCall(o.trace.Context(ctx, o.attempt, "", "", ""), o.call), lease, reason)
+	o.trace.Stage(o.stage, o.attempt, "dispatch_result", attribution.Outcome(err))
+	return err
 }
 
 // MatchEntry applies normalized listener, host, and segment-prefix matching.
@@ -240,6 +257,11 @@ func namespaceOrDefault(namespace string) string {
 // authenticator before body decoding. Only explicit trusted entries may run
 // anonymously; legacy plans remain usable only when they pin an authenticator.
 func (r *Runner) Authenticate(ctx context.Context, entry planv1.EntryMatch, header http.Header, query map[string]string) (plugin.AuthResult, error) {
+	return r.AuthenticateTracked(ctx, nil, nil, entry, header, query)
+}
+
+// AuthenticateTracked records only the pinned mount and outcome.
+func (r *Runner) AuthenticateTracked(ctx context.Context, trace *attribution.Trace, stages []planv1.Stage, entry planv1.EntryMatch, header http.Header, query map[string]string) (plugin.AuthResult, error) {
 	if entry.AuthMountID == "" {
 		if entry.AuthMode != "trusted" {
 			return plugin.AuthResult{}, &Fault{Class: "unauthorized", Status: http.StatusUnauthorized, Cause: ErrUnauthorized}
@@ -250,6 +272,16 @@ func (r *Runner) Authenticate(ctx context.Context, entry planv1.EntryMatch, head
 		return plugin.AuthResult{}, &Fault{Class: "unauthorized", Status: http.StatusUnauthorized, Cause: ErrUnauthorized}
 	}
 	mountID := entry.AuthMountID
+	stage := planv1.Stage{MountID: mountID, Stage: plugin.StageAuthenticate}
+	if trace != nil {
+		for _, s := range stages {
+			if s.MountID == mountID && s.Stage == plugin.StageAuthenticate && s.StageNamespace() == namespaceOrDefault(entry.Namespace) {
+				stage = s
+				break
+			}
+		}
+		trace.Stage(stage, 0, "selected", "")
+	}
 	auth := r.Authenticators[mountID]
 	if auth == nil {
 		return plugin.AuthResult{}, &Fault{Class: "auth_unavailable", Status: http.StatusServiceUnavailable, Cause: ErrUnauthorized}
@@ -258,14 +290,21 @@ func (r *Runner) Authenticate(ctx context.Context, entry planv1.EntryMatch, head
 	for key := range header {
 		headers[key] = header.Get(key)
 	}
+	ctx = trace.Context(ctx, 0, "", "", "")
 	authCtx := apikey.WithEntryScope(
 		plugin.WithCall(ctx, plugin.CallContext{MountID: mountID, Mode: plugin.CallModeLive}),
 		entry.Namespace,
 		entry.EntryID,
 	)
+	trace.Stage(stage, 0, "dispatch", "")
 	result, err := auth.Authenticate(authCtx, plugin.AuthInput{
 		Headers: headers, Query: query,
 	})
+	outcome := attribution.Outcome(err)
+	if err == nil && (result.Rejected || result.Subject.ID == "") {
+		outcome = "rejected"
+	}
+	trace.Stage(stage, 0, "dispatch_result", outcome)
 	if err != nil {
 		return plugin.AuthResult{}, &Fault{Class: "auth_failed", Status: http.StatusUnauthorized, Cause: err}
 	}
@@ -304,17 +343,25 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		if readOnly || coordinator.RequestAdmitted(stage.MountID) {
 			continue
 		}
+		in.Trace.Stage(stage, 0, "selected", "")
 		admittor := r.RequestAdmittors[stage.MountID]
 		if admittor == nil {
 			return Decision{}, unavailable("request_admit_unavailable", stage.MountID)
 		}
 		callCtx := stageContext(ctx, in, stage)
-		owner := callOwner{owner: admittor, call: callCtxFrom(callCtx)}
+		owner := trackedOwner(in, stage, callOwner{owner: admittor, call: callCtxFrom(callCtx)})
 		err := coordinator.RequestAdmit(ctx, stage.MountID, stage.PluginVersion, owner,
 			func(_ context.Context, key string) (plugin.AdmitResult, error) {
-				return admittor.RequestAdmit(callCtx, plugin.RequestAdmitInput{
+				in.Trace.Stage(stage, 0, "dispatch", "")
+				admission, callErr := admittor.RequestAdmit(callCtx, plugin.RequestAdmitInput{
 					Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, IdempotencyKey: key,
 				})
+				outcome := attribution.Outcome(callErr)
+				if callErr == nil && admission.Rejected {
+					outcome = "rejected"
+				}
+				in.Trace.Stage(stage, 0, "dispatch_result", outcome)
+				return admission, callErr
 			})
 		if err != nil {
 			if errors.Is(err, attempt.ErrLeaseCapacity) || errors.Is(err, attempt.ErrLeaseRejected) {
@@ -329,13 +376,16 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		poolCandidates = append(poolCandidates, plugin.Candidate{ID: pool.ID, Generation: pool.UID, Attrs: pool.Capabilities})
 	}
 	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageMatch) {
+		in.Trace.Stage(stage, in.Attempt+1, "selected", "")
 		matcher := r.L1Matchers[stage.MountID]
 		if matcher == nil {
 			return Decision{}, unavailable("l1_unavailable", stage.MountID)
 		}
+		in.Trace.Stage(stage, in.Attempt+1, "dispatch", "")
 		result, err := matcher.Match(stageContext(ctx, in, stage), plugin.L1DecisionInput{
 			Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, Candidates: poolCandidates,
 		})
+		in.Trace.Stage(stage, in.Attempt+1, "dispatch_result", attribution.Outcome(err))
 		if err != nil {
 			return Decision{}, classifyPluginError(err)
 		}
@@ -345,13 +395,16 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		}
 	}
 	for _, stage := range matchingStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), in.Entry.EntryID, in.Route.RouteKey, plugin.StageFilter) {
+		in.Trace.Stage(stage, in.Attempt+1, "selected", "")
 		filterer := r.L1Filterers[stage.MountID]
 		if filterer == nil {
 			return Decision{}, unavailable("l1_unavailable", stage.MountID)
 		}
+		in.Trace.Stage(stage, in.Attempt+1, "dispatch", "")
 		result, err := filterer.Filter(stageContext(ctx, in, stage), plugin.L1DecisionInput{
 			Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, Candidates: poolCandidates,
 		})
+		in.Trace.Stage(stage, in.Attempt+1, "dispatch_result", attribution.Outcome(err))
 		if err != nil {
 			return Decision{}, classifyPluginError(err)
 		}
@@ -375,6 +428,7 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		stages = nil
 	}
 	for _, stage := range stages {
+		in.Trace.Stage(stage, in.Attempt+1, "selected", "")
 		selector := r.L1Selectors[stage.MountID]
 		if selector == nil {
 			return Decision{}, unavailable("l1_unavailable", stage.MountID)
@@ -382,9 +436,11 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		var result plugin.SelectResult
 		_, err := invokeStage(stageContext(ctx, in, stage), stage, func(stageCtx context.Context) error {
 			var callErr error
+			in.Trace.Stage(stage, in.Attempt+1, "dispatch", "")
 			result, callErr = selector.Select(stageCtx, plugin.L1DecisionInput{
 				Meta: in.Meta, Subject: in.Subject, Attrs: in.Attrs, Candidates: poolCandidates,
 			})
+			in.Trace.Stage(stage, in.Attempt+1, "dispatch_result", attribution.Outcome(callErr))
 			return callErr
 		})
 		if err != nil {
@@ -403,17 +459,25 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		if readOnly {
 			continue
 		}
+		in.Trace.Stage(stage, in.Attempt+1, "selected", "")
 		admittor := r.L1Admittors[stage.MountID]
 		if admittor == nil {
 			return Decision{}, unavailable("l1_admit_unavailable", stage.MountID)
 		}
 		callCtx := stageContext(ctx, in, stage)
-		owner := callOwner{owner: admittor, call: callCtxFrom(callCtx)}
+		owner := trackedOwner(in, stage, callOwner{owner: admittor, call: callCtxFrom(callCtx)})
 		err := coordinator.EnterPool(ctx, pool.ID, stage.MountID, stage.PluginVersion, owner,
 			func(_ context.Context, key string) (plugin.AdmitResult, error) {
-				return admittor.Admit(callCtx, plugin.PoolAdmitInput{
+				in.Trace.Stage(stage, in.Attempt+1, "dispatch", "")
+				admission, callErr := admittor.Admit(callCtx, plugin.PoolAdmitInput{
 					Meta: in.Meta, Subject: in.Subject, PoolID: pool.ID, IdempotencyKey: key,
 				})
+				outcome := attribution.Outcome(callErr)
+				if callErr == nil && admission.Rejected {
+					outcome = "rejected"
+				}
+				in.Trace.Stage(stage, in.Attempt+1, "dispatch_result", outcome)
+				return admission, callErr
 			})
 		if err != nil {
 			if errors.Is(err, attempt.ErrLeaseCapacity) || errors.Is(err, attempt.ErrLeaseRejected) {
@@ -433,13 +497,16 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 	if pool.Kind != backendpool.External {
 		endpointCandidates := endpointPluginCandidates(endpoints)
 		for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StageFilter) {
+			in.Trace.Stage(stage, in.Attempt+1, "selected", "")
 			filterer := r.L2Filterers[stage.MountID]
 			if filterer == nil {
 				return Decision{}, unavailable("l2_unavailable", stage.MountID)
 			}
+			in.Trace.Stage(stage, in.Attempt+1, "dispatch", "")
 			result, err := filterer.Filter(stageContext(ctx, in, stage), plugin.L2DecisionInput{
 				PoolID: pool.ID, Meta: in.Meta, Candidates: endpointCandidates,
 			})
+			in.Trace.Stage(stage, in.Attempt+1, "dispatch_result", attribution.Outcome(err))
 			if err != nil {
 				return Decision{}, classifyPluginError(err)
 			}
@@ -453,6 +520,7 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		}
 		aggregator := newScoreAggregator()
 		for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StageScore) {
+			in.Trace.Stage(stage, in.Attempt+1, "selected", "")
 			scorer := r.L2Scorers[stage.MountID]
 			if scorer == nil {
 				return Decision{}, unavailable("l2_unavailable", stage.MountID)
@@ -460,10 +528,12 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			var result plugin.ScoreResult
 			degraded, err := invokeStage(stageContext(ctx, in, stage), stage, func(stageCtx context.Context) error {
 				var callErr error
+				in.Trace.Stage(stage, in.Attempt+1, "dispatch", "")
 				result, callErr = scorer.Score(stageCtx, plugin.L2DecisionInput{
 					PoolID: pool.ID, Meta: scoreMetadata(in, stage), Candidates: endpointCandidates,
 					AggregatedScores: aggregator.result(endpointCandidates),
 				})
+				in.Trace.Stage(stage, in.Attempt+1, "dispatch_result", attribution.Outcome(callErr))
 				return callErr
 			})
 			if err != nil {
@@ -491,6 +561,7 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		var planType, planVersion string
 		var executionPlan []byte
 		for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StagePick) {
+			in.Trace.Stage(stage, in.Attempt+1, "selected", "")
 			picker := r.L2Pickers[stage.MountID]
 			if picker == nil {
 				return Decision{}, unavailable("l2_unavailable", stage.MountID)
@@ -498,10 +569,12 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 			var result plugin.PickResult
 			_, err := invokeStage(stageContext(ctx, in, stage), stage, func(stageCtx context.Context) error {
 				var callErr error
+				in.Trace.Stage(stage, in.Attempt+1, "dispatch", "")
 				result, callErr = picker.Pick(stageCtx, plugin.L2DecisionInput{
 					PoolID: pool.ID, Meta: in.Meta, Candidates: endpointCandidates,
 					AggregatedScores: aggregated,
 				})
+				in.Trace.Stage(stage, in.Attempt+1, "dispatch_result", attribution.Outcome(callErr))
 				return callErr
 			})
 			if err != nil {
@@ -545,19 +618,27 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 
 func (r *Runner) reserveEndpoint(ctx context.Context, in DecisionRequest, coordinator *attempt.Coordinator, pool planv1.BackendPool, endpoint planv1.StaticEndpoint) error {
 	for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StagePostSchedule) {
+		in.Trace.Stage(stage, in.Attempt+1, "selected", "")
 		scheduler := r.L2PostSchedulers[stage.MountID]
 		if scheduler == nil {
 			return unavailable("l2_post_schedule_unavailable", stage.MountID)
 		}
 		callCtx := stageContext(ctx, in, stage)
-		owner := callOwner{owner: scheduler, call: callCtxFrom(callCtx)}
+		owner := trackedOwner(in, stage, callOwner{owner: scheduler, call: callCtxFrom(callCtx)})
 		err := coordinator.ReserveEndpoint(ctx, pool.ID, endpoint.ID, endpoint.Generation,
 			fmt.Sprintf("%s/attempt/%d", in.RequestID, in.Attempt+1), stage.MountID, stage.PluginVersion, owner,
 			func(_ context.Context, key string) (plugin.AdmitResult, error) {
-				return scheduler.PostSchedule(callCtx, plugin.PostScheduleInput{
+				in.Trace.Stage(stage, in.Attempt+1, "dispatch", "")
+				admission, callErr := scheduler.PostSchedule(callCtx, plugin.PostScheduleInput{
 					Meta: in.Meta, PoolID: pool.ID, CandidateID: endpoint.ID, Generation: endpoint.Generation,
 					AttemptID: fmt.Sprintf("%s/attempt/%d", in.RequestID, in.Attempt+1), IdempotencyKey: key,
 				})
+				outcome := attribution.Outcome(callErr)
+				if callErr == nil && admission.Rejected {
+					outcome = "rejected"
+				}
+				in.Trace.Stage(stage, in.Attempt+1, "dispatch_result", outcome)
+				return admission, callErr
 			})
 		if err != nil {
 			if errors.Is(err, attempt.ErrLeaseCapacity) || errors.Is(err, attempt.ErrLeaseRejected) {
@@ -762,14 +843,17 @@ func (r *Runner) Failover(ctx context.Context, failed Decision, failureKind stri
 		if failed.Attempt+1 >= failoverStageBudget(stage) {
 			continue
 		}
+		failed.request.Trace.Stage(stage, failed.request.Attempt+1, "selected", "")
 		failer := r.L1Failovers[stage.MountID]
 		if failer == nil {
 			return Decision{}, unavailable("failover_unavailable", stage.MountID)
 		}
+		failed.request.Trace.Stage(stage, failed.request.Attempt+1, "dispatch", "")
 		result, err := failer.Failover(stageContext(ctx, failed.request, stage), plugin.FailoverInput{
 			Meta: failed.request.Meta, Subject: failed.request.Subject,
 			FailedPoolID: failed.Pool.ID, FailureKind: failureKind,
 		})
+		failed.request.Trace.Stage(stage, failed.request.Attempt+1, "dispatch_result", attribution.Outcome(err))
 		if err != nil {
 			return Decision{}, classifyPluginError(err)
 		}
@@ -925,6 +1009,13 @@ func stageContext(ctx context.Context, in DecisionRequest, stage planv1.Stage) c
 	mode := in.Mode
 	if mode == "" {
 		mode = plugin.CallModeLive
+	}
+	if in.Trace != nil {
+		number := in.Attempt + 1
+		if stage.Stage == plugin.StageRequestAdmit {
+			number = 0
+		}
+		ctx = in.Trace.Context(ctx, number, "", "", "")
 	}
 	return plugin.WithCall(ctx, plugin.CallContext{
 		MountID: stage.MountID, PlanRevision: in.Plan.Revision,
@@ -1087,4 +1178,16 @@ func scoreMetadata(in DecisionRequest, stage planv1.Stage) meta.RequestMeta {
 		scoreMeta.Extensions = map[string]any{"headers": map[string]string{"X-InferBraid-Session": in.Affinity}}
 	}
 	return scoreMeta
+}
+
+// Retain only the mount identity for callbacks that outlive the decision.
+func trackedOwner(in DecisionRequest, stage planv1.Stage, owner callOwner) callOwner {
+	if in.Trace != nil {
+		owner.trace = in.Trace
+		owner.stage = planv1.Stage{MountID: stage.MountID, PluginName: stage.PluginName, PluginVersion: stage.PluginVersion, Carrier: stage.Carrier, Namespace: stage.Namespace}
+		if stage.Stage != plugin.StageRequestAdmit {
+			owner.attempt = in.Attempt + 1
+		}
+	}
+	return owner
 }

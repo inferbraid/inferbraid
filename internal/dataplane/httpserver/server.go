@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/nativejson"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
@@ -64,6 +65,7 @@ type attemptUseTracker interface {
 
 // Options configures optional data-plane HTTP server behavior.
 type Options struct {
+	Attribution          *attribution.Buffer
 	Plan                 *plan.Holder
 	Pin                  func(allowDemo bool) (*plan.PinnedPlan, func(), error)
 	PlanRequired         bool
@@ -114,6 +116,7 @@ type Options struct {
 
 // Server is the data-plane HTTP front door.
 type Server struct {
+	Attribution          *attribution.Buffer
 	Pipeline             *pipeline.Runner
 	Plan                 *plan.Holder
 	pin                  func(allowDemo bool) (*plan.PinnedPlan, func(), error)
@@ -187,6 +190,7 @@ func NewWithOptions(p *pipeline.Runner, opt Options) *Server {
 		MaxConcurrent:        opt.MaxConcurrent,
 		QueueSlots:           opt.QueueSlots,
 		Observers:            opt.Observers,
+		Attribution:          opt.Attribution,
 		HostObservers:        opt.HostObservers,
 		UseGuard:             opt.UseGuard,
 		UseGuardRequired:     opt.UseGuardRequired,
@@ -238,6 +242,7 @@ func NewWithOptions(p *pipeline.Runner, opt Options) *Server {
 // request events are delivered only to observers bound to the matched entry.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Request-Id", newHostRequestID())
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			s.Mux.ServeHTTP(w, r)
 			return
@@ -331,7 +336,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.Pipeline.Run(r.Context(), &pipeline.Request{
-		ID:     r.Header.Get("X-Request-Id"),
+		ID:     w.Header().Get("X-Request-Id"),
 		Path:   r.URL.Path,
 		Method: r.Method,
 	})
@@ -363,7 +368,12 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "entry_not_found"})
 		return
 	}
-	requestID := newHostRequestID()
+	requestID := w.Header().Get("X-Request-Id")
+	var facts *attribution.Trace
+	if s.Attribution != nil {
+		facts = &attribution.Trace{Pins: applied.PluginVersions, Buffer: s.Attribution, Base: attribution.Record{Namespace: entry.Namespace, ReleaseGroup: applied.ReleaseGroup, Revision: applied.Revision, Digest: applied.Digest, InstanceID: pinned.InstanceID, SessionGeneration: pinned.SessionGeneration, RequestID: requestID}}
+		facts.Stage(planv1.Stage{}, 0, "matched", "")
+	}
 	observers := runtime.Observers
 	if observers == nil {
 		observers = s.Observers
@@ -372,6 +382,16 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	var hostSubject string
 	trace := &requestTrace{releaseGroup: applied.ReleaseGroup}
 	emit := func(event observerEvent) {
+		event.facts = facts
+		if facts != nil {
+			if event.id == "" {
+				event.id = newHostRequestID()
+			}
+			rec := facts.Base
+			rec.EventID, rec.EventType, rec.AttemptID = event.id, event.kind, event.attemptID
+			rec.Phase, rec.Result, rec.PoolID, rec.EndpointID = "event", event.result, event.poolID, event.endpointID
+			facts.Publish(rec)
+		}
 		s.emitObservers(pinned, mounts, event)
 	}
 	emitRequest := func(eventType, result, failureKind, poolID string, attempts int) {
@@ -383,13 +403,17 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		}
 		event = enrichTerminalEvent(event, trace, eventType)
 		// Only host telemetry may correlate a terminal event with its caller.
+		event.facts = facts
+		if facts != nil {
+			event.id = newHostRequestID()
+		}
 		emit(event)
 		if eventType == requestCompleted || eventType == requestFailed {
 			s.emitHostObservers(pinned, event, hostSubject)
 		}
 	}
 
-	authResult, err := runtime.Runner.Authenticate(r.Context(), entry, r.Header, firstQueryValues(r.URL.Query()))
+	authResult, err := runtime.Runner.AuthenticateTracked(r.Context(), facts, applied.Stages, entry, r.Header, firstQueryValues(r.URL.Query()))
 	if writeRevokedResponse(r.Context(), w) {
 		emitRequest(requestFailed, "version_revoked", "version_revoked", "", 0)
 		return
@@ -400,7 +424,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		return
 	}
 	hostSubject = authResult.Subject.ID
-	if err := runtime.checkProtocolUse(r.Context(), applied.Stages, entryProtocolBinding(entry)); err != nil {
+	if err := runtime.trackProtocolUse(r.Context(), applied.Stages, entryProtocolBinding(entry), facts, 0); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "protocol_unavailable"})
 		emitRequest(requestFailed, "protocol_unavailable", "protocol_unavailable", "", 0)
 		return
@@ -535,7 +559,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		route.RequiredCapabilities = append(append([]string(nil), route.RequiredCapabilities...), required...)
 	}
 	decision, err := runtime.Runner.Decide(r.Context(), pipeline.DecisionRequest{
-		Plan: applied, Entry: entry, Route: route,
+		Trace: facts, Plan: applied, Entry: entry, Route: route,
 		Meta: meta.RequestMeta{
 			OperationID: operationID, RouteKey: route.RouteKey,
 			RequiredCaps: append([]string(nil), route.RequiredCapabilities...),
@@ -591,6 +615,12 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			}
 			return
 		}
+		if facts != nil {
+			rec := facts.Base
+			rec.AttemptID = fmt.Sprintf("%s/attempt/%d", requestID, decision.Attempt+1)
+			rec.Phase, rec.PoolID, rec.EndpointID = "target_selected", decision.Pool.ID, decision.Endpoint.ID
+			facts.Publish(rec)
+		}
 		validatedPlan, authorizedEndpoints, planExecutor, planErrCode, planErrReason := s.validateDecisionPlan(decision)
 		if planErrCode != "" {
 			failureKind, resultLabel = planErrCode, planErrCode
@@ -604,7 +634,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			writeJSON(w, http.StatusServiceUnavailable, payload)
 			return
 		}
-		if err := runtime.checkProtocolUse(r.Context(), applied.Stages, poolProtocolBinding(decision.Pool)); err != nil {
+		if err := runtime.trackProtocolUse(r.Context(), applied.Stages, poolProtocolBinding(decision.Pool), facts, decision.Attempt+1); err != nil {
 			failureKind, resultLabel = "protocol_unavailable", "protocol_unavailable"
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "protocol_unavailable"})
 			return
@@ -685,6 +715,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			attemptCtx, releaseAttempt = tracker.TrackUse(leaseCtx, check)
 		}
 		outbound := r.Clone(attemptCtx)
+		outbound.Header.Set("X-Request-Id", requestID)
 		if operationID != "anthropic.messages" {
 			outbound.Header.Del("Anthropic-Version")
 		}
@@ -777,6 +808,12 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
 				TotalTimeout: s.RequestTimeout, UsageSink: usageSink, TransformJSON: transformJSON, ValidateFrame: validateFrame,
 			})
+		}
+		if facts != nil {
+			record := facts.Base
+			record.AttemptID, record.PoolID, record.EndpointID = attemptID, decision.Pool.ID, decision.Endpoint.ID
+			record.Phase, record.Result = "send", string(proxyResult.Evidence.State)
+			facts.Publish(record)
 		}
 		revoked := errors.Is(context.Cause(attemptCtx), revocations.ErrRevoked)
 		releaseAttempt()
@@ -936,9 +973,7 @@ func resultEvidenceRejected(result proxy.Result) bool {
 
 func newHostRequestID() string {
 	buffer := make([]byte, 16)
-	if _, err := rand.Read(buffer); err != nil {
-		return fmt.Sprintf("host-%d", time.Now().UnixNano())
-	}
+	_, _ = rand.Read(buffer)
 	return hex.EncodeToString(buffer)
 }
 

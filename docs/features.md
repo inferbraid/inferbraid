@@ -51,6 +51,8 @@ The wire numbers and plan format are unchanged. Before rolling out a new DP, inv
 - Match and both Filters receive candidate IDs and generations without attributes. Select adds only decimal uint32 `cost_units`, `latency_ms` and `capacity` (1–10 digits, normalized). Score receives no candidate attributes. Pick alone receives aggregated scores and endpoint `pd_role` of `prefill` or `decode`. Unknown and malformed hints are omitted. Migrate custom role labels to these values or use explicit endpoint IDs in the sample picker. The existing 4 MiB gRPC message ceiling applies.
 - Entry observers receive host-generated correlation IDs, bounded routing and outcome summaries, timing and reported usage. They never receive the caller subject, arbitrary attributes, headers, credentials or bodies. Use authorized host telemetry for subject statistics. RPC errors expose host classifications without peer messages. Recheck rejection, timeout and partial usage before enabling traffic.
 
+Inference responses include a random host-generated `X-Request-ID` before the first write, including errors, unmatched routes and SSE. IDs grant no lookup rights. An optional internal host buffer records pinned execution, receiver and transport evidence separately. Dispatch can time out before a worker returns. Missing records or versions remain unknown. The buffer drops excess data and provides no durable delivery.
+
 ## Roadmap
 
 The [iteration plan](iterations.md) lists dependencies and acceptance cases. The table above defines current support.

@@ -115,7 +115,7 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 		out.Header.Set("Accept-Encoding", "identity")
 	}
 	if requestID := strings.TrimSpace(options.HostRequestID); requestID != "" {
-		out.Header.Set("X-Request-ID", requestID)
+		out.Header.Set("X-Request-Id", requestID)
 	}
 
 	if options.FirstContentTimeout == 0 {
@@ -517,7 +517,7 @@ func (w *captureWriter) bytes() []byte {
 
 func copyHeaders(destination, source http.Header) {
 	for key, values := range source {
-		if strings.EqualFold(key, "Connection") || strings.EqualFold(key, "Transfer-Encoding") {
+		if strings.EqualFold(key, "X-Request-ID") || strings.EqualFold(key, "Trailer") || strings.EqualFold(key, "Connection") || strings.EqualFold(key, "Transfer-Encoding") {
 			continue
 		}
 		for _, value := range values {

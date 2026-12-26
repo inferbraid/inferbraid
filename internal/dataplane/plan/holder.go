@@ -157,10 +157,12 @@ func (h *Holder) PinForRequest() (*PinnedPlan, bool) {
 
 // PinnedPlan is a request-scoped immutable plan reference.
 type PinnedPlan struct {
-	snap     *snapshot
-	view     planv1.Plan
-	mu       sync.Mutex
-	released bool
+	// Set by the admitting client before handing the pin to HTTP.
+	InstanceID, SessionGeneration string
+	snap                          *snapshot
+	view                          planv1.Plan
+	mu                            sync.Mutex
+	released                      bool
 }
 
 // Plan returns an isolated copy of the pinned execution plan.
