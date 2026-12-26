@@ -95,7 +95,7 @@ func (a *Authority) Put(
 	var saved storedRecord
 	var revealedSecret string
 
-	err := a.mutate(ctx, func(tx store.Txn, generation uint64) error {
+	err := a.mutate(ctx, nil, func(tx store.Txn, generation uint64) error {
 		currentObj, err := tx.Get(ctx, key)
 		var existing *storedRecord
 		switch {
@@ -310,15 +310,8 @@ func (a *Authority) Delete(ctx context.Context, namespace, name, ifMatch string)
 	if key == snapshotGenerationKey {
 		return store.ErrNotFound
 	}
-	err := a.mutate(ctx, func(tx store.Txn, _ uint64) error {
-		current, err := tx.Get(ctx, key)
-		if err != nil {
-			return err
-		}
-		if current.Revision != ifMatch {
-			return ErrPreconditionMismatch
-		}
-		return tx.Delete(ctx, key, current.Revision)
+	err := a.mutate(ctx, &key, func(tx store.Txn, _ uint64) error {
+		return tx.Delete(ctx, key, ifMatch)
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -332,10 +325,10 @@ func (a *Authority) Delete(ctx context.Context, namespace, name, ifMatch string)
 
 // mutate advances the Store-wide generation in the same transaction as the
 // key change. All writers acquire the generation row before any key row.
-func (a *Authority) mutate(ctx context.Context, fn func(store.Txn, uint64) error) error {
+func (a *Authority) mutate(ctx context.Context, deleting *store.Key, fn func(store.Txn, uint64) error) error {
 	transact := func() error {
 		return a.store.Txn(ctx, func(tx store.Txn) error {
-			generation, err := advanceGeneration(ctx, tx)
+			generation, err := advanceGeneration(ctx, tx, deleting)
 			if err != nil {
 				return err
 			}
@@ -350,7 +343,7 @@ func (a *Authority) mutate(ctx context.Context, fn func(store.Txn, uint64) error
 	return transact()
 }
 
-func advanceGeneration(ctx context.Context, tx store.Txn) (uint64, error) {
+func advanceGeneration(ctx context.Context, tx store.Txn, deleting *store.Key) (uint64, error) {
 	current, err := tx.Get(ctx, snapshotGenerationKey)
 	generation := initialGeneration
 	switch {
@@ -367,6 +360,15 @@ func advanceGeneration(ctx context.Context, tx store.Txn) (uint64, error) {
 	}
 	next := store.Object{
 		Key: snapshotGenerationKey, Revision: strconv.FormatUint(generation+1, 10), Payload: []byte("{}"),
+	}
+	// The same transaction performs the conditional delete. Failed checks
+	// roll back this receipt and the generation together.
+	if deleting != nil {
+		removed, err := tx.Get(ctx, *deleting)
+		if err != nil {
+			return 0, err
+		}
+		next.Payload = deletionReceipt(current, removed)
 	}
 	if err := tx.Put(ctx, next, current.Revision); err != nil {
 		if current.Revision == "" && errors.Is(err, store.ErrConflict) {
