@@ -4,6 +4,8 @@ package adminv1
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -319,6 +321,15 @@ type ReleaseRequest struct {
 	ReleaseGroup string                `json:"releaseGroup"`
 	BaseRevision string                `json:"baseRevision"`
 	Selections   []ResourceSelection   `json:"selections"`
+}
+
+// IntentDigest identifies the exact ordered publication input independently
+// of the short-lived preview reference. It conveys no authority to publish.
+func (r ReleaseRequest) IntentDigest() string {
+	r.PreviewRef = ""
+	raw, _ := json.Marshal(r)
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
 }
 
 type Release struct {

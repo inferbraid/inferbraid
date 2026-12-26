@@ -37,27 +37,78 @@ func TestRedisStreamAcrossRelease(t *testing.T) {
 	t.Setenv("IB_QUOTA_PROBE", dir)
 	quotaProcess(t, "/probe", "-test.run=^TestGatewayProbe$")
 	awaitGovernance(t, func() bool { _, err := os.Stat(filepath.Join(dir, "quota.sock")); return err == nil })
+	observers, unblock := startContinuousObservers(t, dir)
+	startScore := func(v string) {
+		socket := filepath.Join(dir, "score"+v+".sock")
+		quotaProcess(t, "/score"+v, "-socket", socket)
+		awaitGovernance(t, func() bool { _, err := os.Stat(socket); return err == nil })
+	}
+	startScore("1")
 	host := startQuotaHost(t, dir, "v1", "example/rrl/v1")
 	client := &http.Client{Timeout: 18 * time.Second}
 	a, b := newQuotaStream(t, "from-A"), newQuotaStream(t, "from-B")
-	set := putFullDeclarations(t, client, host.admin, startMock(t, a.server), startMock(t, b.server), "self_hosted")
+	urlA, urlB := startMock(t, a.server), startMock(t, b.server)
+	set := putFullDeclarations(t, client, host.admin, urlA, urlB, "self_hosted")
+	ns := host.admin + "/admin/v1/namespaces/default"
+	register := func(name, version, impl, category, stage string) adminv1.ResourceSelection {
+		rev := putDeclaration(t, client, ns+"/plugins/"+name+"/versions/"+version, "", adminv1.PluginVersionSpec{Category: category, Carrier: "grpc", ImplementationID: impl, Stages: []string{stage}})
+		return adminv1.ResourceSelection{Kind: "PluginVersion", Namespace: "default", Name: name + "@" + version, Revision: rev}
+	}
+	sinks := make([]adminv1.ResourceSelection, 0, len(continuousSinks))
+	mounts := make([]adminv1.PluginMount, 0, len(continuousSinks))
+	for _, name := range continuousSinks {
+		sinks = append(sinks, register(name, "v1", "example/"+name+"/1", "observer", "ConsumeEvents"))
+		mounts = append(mounts, adminv1.PluginMount{Active: name + "@v1"})
+	}
+	scoreA := register("stream-score", "v1", "example/stream-score/1", "l2", "Score")
+	scoreB := register("stream-score", "v2", "example/stream-score/2", "l2", "Score")
+	setScore := func(score adminv1.ResourceSelection, id string) {
+		set.poolA = putDeclaration(t, client, ns+"/pools/pool-a", set.poolA, adminv1.BackendPoolSpec{
+			Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"}, UpstreamAuth: "none",
+			Capabilities:    map[string]string{"operation": "openai.chat", "streaming": "true"},
+			StaticEndpoints: []adminv1.Endpoint{{ID: "a", Generation: "1", Address: urlA, Selectable: true}, {ID: "b", Generation: "1", Address: urlB, Selectable: true}},
+			L2Pipeline:      adminv1.StagePipeline{Score: []adminv1.PluginMount{{Active: score.Name, Config: json.RawMessage(fmt.Sprintf(`{"preferredId":%q,"weight":1}`, id))}}, Pick: []adminv1.PluginMount{{Active: "pick@builtin", Config: json.RawMessage(`{"mode":"highest","inflightPenalty":0}`)}}},
+		})
+	}
+	setScore(scoreA, "a")
 	const secondKey = "synthetic-second"
 	set.entry = putDeclaration(t, client, host.admin+"/admin/v1/namespaces/default/entries/chat", set.entry, adminv1.EntrySpec{
 		ReleaseGroup: fullGroup, Listener: "data", Host: fullHost, PathPrefix: "/", MatchMode: "by_model",
-		Protocol:    adminv1.PluginMount{Active: "openai-chat@builtin"},
-		PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin", Config: json.RawMessage(fmt.Sprintf(`{"keys":{%q:"full-user",%q:"second-user"}}`, fullAPIKey, secondKey))},
+		Protocol:        adminv1.PluginMount{Active: "openai-chat@builtin"},
+		ObserverPlugins: mounts, PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin", Config: json.RawMessage(fmt.Sprintf(`{"keys":{%q:"full-user",%q:"second-user"}}`, fullAPIKey, secondKey))},
 	})
 	plugin := registerQuota(t, client, host, "v1", "example/rrl/v1")
 	v2 := registerQuota(t, client, host, "v2", "example/rrl/v2")
 	initial := quotaRequest(t, client, host, &set, plugin, "pool-a", "")
+	initial.Selections = append(append(initial.Selections, scoreA), sinks...)
 	first := submitQuota(t, client, host, initial)
+	wrongHost, err := http.NewRequestWithContext(t.Context(), http.MethodPost, host.dataURL+"/v1/chat/completions", strings.NewReader(`{"model":"mock-gpt","messages":[{"role":"user","content":"check"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongHost.Host = "other.example.test"
+	wrongHost.Header.Set("Authorization", "Bearer "+fullAPIKey)
+	wrongHost.Header.Set("Content-Type", "application/json")
+	rejected, err := client.Do(wrongHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rejected.Body.Close()
+	if rejected.StatusCode != http.StatusNotFound || a.server.ChatRequests.Load() != 0 || b.server.ChatRequests.Load() != 0 {
+		t.Fatal("wrong Host did not fail before inference")
+	}
 	redis := watchQuota(t, addr)
 	a.open(t, client, host.dataURL, fullAPIKey)
 	one := redis.held(t, "full-user")
 	renewed := redis.waitRenew(t, one)
-	candidate := quotaRequest(t, client, host, &set, v2, "pool-b", first)
+	t.Setenv("IB_QUOTA_V2", "1")
+	quotaProcess(t, "/probe", "-test.run=^TestGatewayProbe$")
+	awaitGovernance(t, func() bool { _, err := os.Stat(filepath.Join(dir, "second.sock")); return err == nil })
+	setScore(scoreB, "b")
+	candidate := quotaRequest(t, client, host, &set, v2, "pool-a", first)
+	candidate.RequestID = "redis-score-v2"
 	// Keep the registered v1 declaration in the full replacement. Only v2 is mounted.
-	candidate.Selections = append(candidate.Selections, plugin)
+	candidate.Selections = append(append(candidate.Selections, plugin, scoreA, scoreB), sinks...)
 	failed := candidate
 	failed.RequestID = "missing-v2"
 	target := host.admin + "/admin/v1/releases"
@@ -99,9 +150,7 @@ func TestRedisStreamAcrossRelease(t *testing.T) {
 		}
 		return false
 	})
-	t.Setenv("IB_QUOTA_V2", "1")
-	quotaProcess(t, "/probe", "-test.run=^TestGatewayProbe$")
-	awaitGovernance(t, func() bool { _, err := os.Stat(filepath.Join(dir, "second.sock")); return err == nil })
+	startScore("2")
 	second := submitQuota(t, client, host, candidate)
 	if first == second {
 		t.Fatal("release did not advance")
@@ -112,6 +161,7 @@ func TestRedisStreamAcrossRelease(t *testing.T) {
 		t.Fatal("shared lease identity")
 	}
 	b.finish(t)
+	checkContinuousObservers(t, client, host, observers, unblock)
 	// Require another successful renewal strictly after the second response.
 	after := redis.held(t, "full-user")
 	if after.id != one.id || after.expiry < renewed.expiry {

@@ -56,18 +56,33 @@ func quotaGateway(t *testing.T, client *http.Client, addr, upstream, version, bi
 
 func startQuotaHost(t *testing.T, dir, version, impl string) *fullProcess {
 	t.Helper()
-	socket := filepath.Join(dir, "quota.sock")
 	catalog := filepath.Join(dir, "catalog.json")
-	manifest := fmt.Sprintf(`[{"name":"rrl","version":%q,"implementationId":%q,"category":"l1","stages":["RequestAdmit"],"socket":%q}]`, version, impl, socket)
-	if os.Getenv("IB_QUOTA_PROBE") == dir {
-		manifest = manifest[:len(manifest)-1] + fmt.Sprintf(`,{"name":"rrl","version":"v2","implementationId":"example/rrl/v2","category":"l1","stages":["RequestAdmit"],"socket":%q}]`, filepath.Join(dir, "second.sock"))
+	var entries []map[string]any
+	add := func(name, v, id, category, stage, socket string) {
+		entries = append(entries, map[string]any{"name": name, "version": v, "implementationId": id, "category": category, "stages": []string{stage}, "socket": filepath.Join(dir, socket)})
 	}
-	if err := os.WriteFile(catalog, []byte(manifest), 0o600); err != nil {
+	add("rrl", version, impl, "l1", "RequestAdmit", "quota.sock")
+	continuous := os.Getenv("IB_QUOTA_PROBE") == dir
+	if continuous {
+		add("rrl", "v2", "example/rrl/v2", "l1", "RequestAdmit", "second.sock")
+		for _, v := range []string{"1", "2"} {
+			add("stream-score", "v"+v, "example/stream-score/"+v, "l2", "Score", "score"+v+".sock")
+		}
+		for _, name := range continuousSinks {
+			add(name, "v1", "example/"+name+"/1", "observer", "ConsumeEvents", name+".sock")
+		}
+	}
+	manifest, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catalog, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) {
 		opt.DevelopmentPlugins = true
 		opt.PluginCatalogFile = catalog
+		opt.EnableTelemetry = continuous
 		opt.WriteTimeout = 20 * time.Second
 	})
 	t.Cleanup(func() { p.stop(t) })

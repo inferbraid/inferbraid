@@ -62,7 +62,7 @@ Release detail, creation and replay omit per-instance records. Split status, dia
 
 Human publication and rollback require an unchanged keyed preview and its process-local `previewRef`. The CLI, Admin API and Dashboard support this flow. Dashboard release links pin the group and release ID. They display the historical target, current desired revision and local application separately. Missing evidence remains unknown. Recover an uncertain submission by group and requestId via `GET /admin/v1/release-requests`. Use the returned release ID for details. The exclusive writer can read `GET /admin/v1/release-inventory` and explicitly account for retired receipts in a generation-bound, nonempty replacement. Drafts remain protected. The Operator consumes this inventory. See the [Admin contract](../api/admin/v1/README.md).
 
-Run `bash scripts/test-a2-functional.sh` with Go 1.26.12, Docker and Dashboard dependencies installed via `npm ci` in `dashboard/`. The Redis fixture holds one stream across failed preparation and recovery, then rolls back. Observer, Score, revocation and Dashboard tests run separately. These checks do not verify a multi-DP deployment or real browser sessions.
+Run `bash scripts/test-a2-functional.sh` with Go 1.26.12, Docker and Dashboard dependencies installed via `npm ci` in `dashboard/`. The Redis fixture holds one stream across failed preparation and recovery. Two independently built Score plugins rank the same endpoints with the built-in highest-score picker. Two slow observers, one fast observer and host telemetry run before the stream finishes and the fixture rolls back. Score faults, revocation and Dashboard tests run separately. These checks do not verify a multi-DP deployment or real browser sessions.
 
 ## Roadmap
 

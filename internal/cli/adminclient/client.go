@@ -164,6 +164,18 @@ func (c *Client) LookupRelease(ctx context.Context, group, key string) (adminv1.
 	return out, err
 }
 
+// MatchRelease requires positive evidence from the authorized lookup. An
+// older Admin may ignore the query, so a 200 response alone is insufficient.
+func (c *Client) MatchRelease(ctx context.Context, req adminv1.ReleaseRequest) (adminv1.Release, bool) {
+	var out struct {
+		adminv1.Release
+		IntentMatched bool `json:"intentMatched"`
+	}
+	q := url.Values{"releaseGroup": {req.ReleaseGroup}, "requestId": {req.RequestID}, "intentDigest": {req.IntentDigest()}}
+	err := c.doJSON(ctx, http.MethodGet, "/admin/v1/release-requests?"+q.Encode(), "", nil, &out)
+	return out.Release, err == nil && out.IntentMatched && out.ID != "" && out.RequestID == req.RequestID && out.ReleaseGroup == req.ReleaseGroup && out.BaseRevision == req.BaseRevision && out.CandidateRevision != "" && out.PlanDigest != ""
+}
+
 // GetRelease reads release state and member progress.
 func (c *Client) GetRelease(ctx context.Context, id string) (adminv1.Release, error) {
 	var output adminv1.Release

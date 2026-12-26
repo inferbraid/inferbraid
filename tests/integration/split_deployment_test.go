@@ -795,27 +795,26 @@ func assertTLSRejected(t *testing.T, client *http.Client, target string, rejectS
 	}
 }
 
-// The existing Operator falls back to group status when /status has no
-// dataPlanes collection. Verify the actual machine listener with two DPs.
+// Verify the aggregate admission proof on the machine listener with two DPs.
 func assertMachineProgress(t *testing.T, writer *http.Client, adminURL string, published adminv1.Release) {
 	t.Helper()
 	res := adminRequest(t, writer, http.MethodGet, adminURL+"/admin/v1/release-groups/"+integrationGroup+"/status", "", nil)
 	defer res.Body.Close()
 	body, err := io.ReadAll(res.Body)
 	var view struct {
-		Members map[string]struct{ State, AdmissionGeneration, AdmissionRevision, AppliedRevision, AppliedPlanDigest string }
+		ReleaseGroup, CommittedRevision, CommittedPlanDigest string
+		Admission                                            adminv1.GroupAdmission
+		Members                                              map[string]json.RawMessage
 	}
-	if err != nil || res.StatusCode != 200 || json.Unmarshal(body, &view) != nil || len(view.Members) != 2 {
-		t.Fatalf("unexpected machine progress status=%d err=%v", res.StatusCode, err)
+	if err != nil || res.StatusCode != http.StatusOK || json.Unmarshal(body, &view) != nil ||
+		view.ReleaseGroup != integrationGroup || published.CandidateRevision == "" || view.CommittedRevision != published.CandidateRevision ||
+		published.PlanDigest == "" || view.CommittedPlanDigest != published.PlanDigest ||
+		view.Admission.AdmittedMembers != 2 || view.Admission.AppliedMembers != 2 || len(view.Members) != 0 {
+		t.Fatalf("missing aggregate proof for two admitted DPs: status=%d err=%v", res.StatusCode, err)
 	}
-	for _, marker := range []string{"dp-1", "dp-2", "sessionGeneration", "instanceId", "preparedAcks"} {
+	for _, marker := range []string{"dp-1", "dp-2", "sessionGeneration", "admissionGeneration", "admissionRevision", "connectionGeneration", "instanceId", "preparedAcks", "dataPlanes", "receipt-"} {
 		if bytes.Contains(body, []byte(marker)) {
 			t.Fatalf("machine response included %q", marker)
-		}
-	}
-	for _, m := range view.Members {
-		if m.State != "Ready" || !strings.HasPrefix(m.AdmissionGeneration, "receipt-") || m.AdmissionRevision != published.CandidateRevision || m.AppliedRevision != published.CandidateRevision || m.AppliedPlanDigest != published.PlanDigest {
-			t.Fatal("machine projection lost admission or application evidence")
 		}
 	}
 }

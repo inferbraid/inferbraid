@@ -78,6 +78,13 @@ automatically. Retrying the exact original input returns the accepted release.
 Different input under an accepted key conflicts. A release ID and a request
 key have separate roles even when their strings coincide.
 
+On a preview conflict the CLI checks the original key with an optional
+`intentDigest` query parameter. It is the lowercase SHA-256 hex digest of
+Go v1 JSON for the exact release request without `previewRef`. Recovery
+requires `intentMatched: true` from the authorized lookup. Older records
+without this proof, changed inputs and older servers that ignore the query
+cannot confirm a match. No second publication is attempted.
+
 ## Exclusive writers
 
 The current writer can read `GET /admin/v1/release-inventory?releaseGroup=default`.

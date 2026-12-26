@@ -141,6 +141,17 @@ func (s *Server) handleLookupRelease(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, notFoundError("release"))
 		return
 	}
+	if values, requested := q["intentDigest"]; requested {
+		if len(values) != 1 || record.IntentDigest == "" || values[0] != record.IntentDigest || record.AuthorizationFingerprint == "" || g.AllowCRDSource {
+			writeAPIError(w, &adminv1.APIError{Code: adminv1.ErrorConflict, Status: http.StatusConflict, Message: "release request rejected"})
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			adminv1.Release
+			IntentMatched bool `json:"intentMatched"`
+		}{originalRelease(record), true})
+		return
+	}
 	writeJSON(w, http.StatusOK, originalRelease(record))
 }
 

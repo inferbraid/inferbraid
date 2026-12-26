@@ -11,10 +11,12 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
+	"github.com/inferbraid/inferbraid/internal/cli"
 	"github.com/inferbraid/inferbraid/internal/control/admin"
 	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/control/store/postgres"
@@ -92,7 +94,14 @@ func testPublicationHTTP(t *testing.T, suite string) {
 				if mode == "cp" {
 					h = cpAdminHandler(s.Handler(), &controlPlaneRuntime{adminToken: "root", store: st, group: "default"}, versions)
 				}
-				ts := httptest.NewServer(newAdminSurfaceWithOptions(s, h, "root", "", true, true))
+				surface := newAdminSurfaceWithOptions(s, h, "root", "", true, true)
+				var submissions atomic.Int32
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPost && r.URL.Path == "/admin/v1/releases" {
+						submissions.Add(1)
+					}
+					surface.ServeHTTP(w, r)
+				}))
 				defer ts.Close()
 				call := func(token, method, path string, v any, revision string, want int) string {
 					t.Helper()
@@ -196,6 +205,30 @@ func testPublicationHTTP(t *testing.T, suite string) {
 				changed.Selections = initial.Selections[:1]
 				call("root", "POST", "releases", changed, "", 409)
 				rev := publish(initial)
+				retry := func(token string, req adminv1.ReleaseRequest) cli.Result {
+					t.Helper()
+					client, err := cli.New(cli.Config{Endpoint: ts.URL, BearerToken: token, HTTPClient: ts.Client()})
+					if err != nil {
+						t.Fatal(err)
+					}
+					before, count := rows(), submissions.Load()
+					result := client.Publish(ctx, cli.PublishOptions{ReleaseID: req.RequestID, ReleaseGroup: req.ReleaseGroup, BaseRevision: req.BaseRevision, Selections: req.Selections})
+					if count != submissions.Load() || !reflect.DeepEqual(before, rows()) {
+						t.Fatal("CLI retry submitted or mutated state")
+					}
+					return result
+				}
+				if got := retry("root", initial); got.Revision != rev || got.ReleaseID != "one" {
+					t.Fatalf("CLI lost original release: %+v", got)
+				}
+				changed = initial
+				changed.Selections = []adminv1.ResourceSelection{b, a}
+				if got := retry("root", changed); got.Outcome != cli.OutcomeConflict || got.Revision != "" {
+					t.Fatalf("CLI accepted reordered input: %+v", got)
+				}
+				if got := retry("publisher", initial); got.Revision != "" || got.State != "" {
+					t.Fatal("CLI returned another publisher's result")
+				}
 				ack, nack, err := coordinator.HandleHello(ctx, syncv1.Hello{InstanceID: "dp-private-fixture", SyncVersions: []string{"sync/v1"}})
 				if err != nil || nack != nil || ack.SessionGeneration == "" {
 					t.Fatal("missing live session", err, nack)
@@ -235,6 +268,9 @@ func testPublicationHTTP(t *testing.T, suite string) {
 				g.AuthorizationVersion++
 				s.Tokens["root"] = g
 				call("root", "GET", lookup, nil, "", 403)
+				if got := retry("root", initial); got.Revision != "" || got.State != "" {
+					t.Fatal("CLI returned a result after grant change")
+				}
 				call("root", "POST", "releases", initial, "", 403)
 				g.AuthorizationVersion--
 				s.Tokens["root"] = g

@@ -3,14 +3,15 @@ package full_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
 	"github.com/inferbraid/inferbraid/internal/app"
+	controlrelease "github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/testutil/mockopenai"
 )
 
@@ -148,6 +150,36 @@ func serveProtoPlugin(t testing.TB, socket string, register func(*grpc.Server)) 
 
 func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
 	runScorerMigration(t, nil)
+}
+
+// Only the test harness may read the fixture ledger. Public group status
+// intentionally cannot supply the generation used for withdrawal.
+func migrationAdmission(t *testing.T, path string, active adminv1.Release, state controlrelease.MemberState) string {
+	t.Helper()
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var raw []byte
+	if err := db.QueryRowContext(t.Context(), `SELECT payload FROM objects WHERE namespace='_system' AND kind='release_group_state' AND name=?`, fullGroup).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var ledger struct {
+		ReleaseGroup, DesiredRevision, DesiredPlanDigest string
+		Members                                          map[string]controlrelease.MemberRecord
+	}
+	if err := json.Unmarshal(raw, &ledger); err != nil {
+		t.Fatal(err)
+	}
+	m := ledger.Members["merged-dp"]
+	if ledger.ReleaseGroup != fullGroup || ledger.DesiredRevision != active.CandidateRevision || ledger.DesiredPlanDigest != active.PlanDigest ||
+		m.InstanceID != "merged-dp" || m.State != state || m.AdmissionGeneration == "" || m.AdmissionRevision != active.CandidateRevision ||
+		m.AppliedRevision != active.CandidateRevision || m.AppliedPlanDigest != active.PlanDigest {
+		t.Fatalf("fixture ledger does not confirm %s admission on the active release", state)
+	}
+	return m.AdmissionGeneration
 }
 
 func runScorerMigration(t *testing.T, upgrade func(*app.ServeOptions)) {
@@ -341,6 +373,7 @@ func runScorerMigration(t *testing.T, upgrade func(*app.ServeOptions)) {
 		preferred.ChatRequests.Load() != 1 || scorer.calls.Load() != 2 {
 		t.Fatalf("out-of-set score must be rejected before inference: %s", response.Status)
 	}
+	priorAdmission := migrationAdmission(t, storePath, active, controlrelease.MemberReady)
 	// Upgrade without the unsigned catalog. The old external plan cannot restore.
 	process.stop(t)
 	process = startFullProcess(t, storePath, func(opt *app.ServeOptions) {
@@ -349,23 +382,26 @@ func runScorerMigration(t *testing.T, upgrade func(*app.ServeOptions)) {
 		}
 	})
 	if upgrade != nil {
-		status := adminRequest(t, client, http.MethodGet, process.dataURL+"/statusz", "", nil)
-		var recovery struct{ Error string }
-		err = json.NewDecoder(status.Body).Decode(&recovery)
-		_ = status.Body.Close()
-		if err != nil || !strings.Contains(recovery.Error, "implementation differs from the pinned version") {
-			t.Fatalf("expected unsigned pin rejection, got %q (%v)", recovery.Error, err)
+		res := adminRequest(t, client, http.MethodGet, process.dataURL+"/statusz", "", nil)
+		var recovery struct {
+			Error, CommittedRevision string
+			Ready, Admitted          bool
+		}
+		err = json.NewDecoder(res.Body).Decode(&recovery)
+		_ = res.Body.Close()
+		if err != nil || res.StatusCode != http.StatusOK || recovery.Error != "runtime unavailable" || recovery.Ready || recovery.Admitted || recovery.CommittedRevision != active.CandidateRevision {
+			t.Fatalf("expected a redacted unavailable runtime on the pinned release: status=%d err=%v", res.StatusCode, err)
 		}
 	}
-	for _, url := range []string{process.dataURL + "/readyz", process.admin + "/readyz"} {
-		res := adminRequest(t, client, http.MethodGet, url, "", nil)
+	for _, endpoint := range []string{process.dataURL + "/readyz", process.admin + "/readyz"} {
+		res := adminRequest(t, client, http.MethodGet, endpoint, "", nil)
 		_ = res.Body.Close()
 		want := http.StatusServiceUnavailable
-		if url == process.admin+"/readyz" {
+		if endpoint == process.admin+"/readyz" {
 			want = http.StatusOK
 		}
 		if res.StatusCode != want {
-			t.Fatalf("%s returned %s", url, res.Status)
+			t.Fatalf("%s returned %s", endpoint, res.Status)
 		}
 	}
 	response = chat(t, client, process.dataURL)
@@ -373,17 +409,10 @@ func runScorerMigration(t *testing.T, upgrade func(*app.ServeOptions)) {
 	if response.StatusCode != http.StatusServiceUnavailable || first.ChatRequests.Load() != 1 || preferred.ChatRequests.Load() != 1 || scorer.calls.Load() != 2 {
 		t.Fatalf("untrusted plan reached inference: %s", response.Status)
 	}
-	// A failed restore does not prove isolation. Only the harness knows
-	// the prior server stopped, so confirm its exact admission via Admin.
-	status := adminRequest(t, client, http.MethodGet, process.admin+"/admin/v1/release-groups/"+fullGroup+"/status", "", nil)
-	var snapshot struct {
-		Members map[string]struct{ AdmissionGeneration, State string }
-	}
-	err = json.NewDecoder(status.Body).Decode(&snapshot)
-	_ = status.Body.Close()
-	member := snapshot.Members["merged-dp"]
-	if err != nil || member.State != "Unknown" || member.AdmissionGeneration == "" {
-		t.Fatalf("missing old admission: %+v, %v", member, err)
+	// The harness observed stop returning. Match the old admission again after
+	// failed recovery before confirming termination of that exact generation.
+	if migrationAdmission(t, storePath, active, controlrelease.MemberUnknown) != priorAdmission {
+		t.Fatal("failed restart changed the admission generation")
 	}
 	blocked := adminRequest(t, client, http.MethodPost, process.admin+"/admin/v1/releases", "", adminv1.ReleaseRequest{RequestID: "premature", ReleaseGroup: fullGroup, BaseRevision: active.CandidateRevision, Selections: selections(builtinSet)})
 	_ = blocked.Body.Close()
@@ -391,7 +420,7 @@ func runScorerMigration(t *testing.T, upgrade func(*app.ServeOptions)) {
 		t.Fatalf("lost admission bypassed isolation gate: %s", blocked.Status)
 	}
 	path := process.admin + "/admin/v1/withdrawals"
-	withdraw := adminRequest(t, client, http.MethodPost, path, "", adminv1.WithdrawalRequest{RequestID: "old-process", ReleaseGroup: fullGroup, InstanceID: "merged-dp", AdmissionGeneration: member.AdmissionGeneration, CoverageVersion: "1", IngressCoverage: []string{"fixture"}})
+	withdraw := adminRequest(t, client, http.MethodPost, path, "", adminv1.WithdrawalRequest{RequestID: "old-process", ReleaseGroup: fullGroup, InstanceID: "merged-dp", AdmissionGeneration: priorAdmission, CoverageVersion: "1", IngressCoverage: []string{"fixture"}})
 	_ = withdraw.Body.Close()
 	if withdraw.StatusCode != http.StatusAccepted {
 		t.Fatal(withdraw.Status)

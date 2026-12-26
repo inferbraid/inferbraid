@@ -157,6 +157,7 @@ func (s *releaseSubmitter) Submit(
 	record, err := s.coordinator.BeginRelease(ctx, release.ReleaseRequest{
 		ReleaseID:                releaseID,
 		InputFingerprint:         admin.ReleaseFingerprint(request),
+		IntentDigest:             request.IntentDigest(),
 		AuthorizationFingerprint: admin.PublicationScope(ctx),
 		RequestID:                request.RequestID,
 		BaseRevision:             request.BaseRevision,

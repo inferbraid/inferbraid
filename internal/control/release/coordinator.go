@@ -72,6 +72,7 @@ type ReleaseRequest struct { //nolint:revive // Preserve the established exporte
 	// InputFingerprint binds the normalized Admin submission to this release.
 	// Retrying the same key and content must reuse the original record.
 	InputFingerprint         string
+	IntentDigest             string
 	AuthorizationFingerprint string
 	BaseRevision             string
 	CandidateRevision        string
@@ -106,6 +107,7 @@ type ReleaseRecord struct { //nolint:revive // Preserve the established exported
 	WriterGeneration         uint64                     `json:"writerGeneration,omitempty"`
 	RequestID                string                     `json:"requestId,omitempty"`
 	InputFingerprint         string                     `json:"inputFingerprint,omitempty"`
+	IntentDigest             string                     `json:"intentDigest,omitempty"`
 	AuthorizationFingerprint string                     `json:"authorizationFingerprint,omitempty"`
 	ReleaseGroup             string                     `json:"releaseGroup"`
 	BaseRevision             string                     `json:"baseRevision"`
@@ -351,6 +353,7 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 			WriterGeneration:         req.WriterGeneration,
 			RequestID:                req.RequestID,
 			InputFingerprint:         req.InputFingerprint,
+			IntentDigest:             req.IntentDigest,
 			AuthorizationFingerprint: req.AuthorizationFingerprint,
 			ReleaseGroup:             c.ReleaseGroup,
 			BaseRevision:             req.BaseRevision,

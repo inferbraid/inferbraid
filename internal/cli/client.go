@@ -182,6 +182,14 @@ func (c *Client) Publish(ctx context.Context, opts PublishOptions) Result {
 	}
 	preview, err := c.admin.PreviewRelease(ctx, adminv1.PreviewRequest{RequestID: releaseID, ReleaseGroup: releaseGroup, BaseRevision: opts.BaseRevision, Selections: opts.Selections})
 	if err != nil {
+		if api, ok := errors.AsType[*adminv1.APIError](err); ok && api.Code == adminv1.ErrorConflict {
+			if original, matched := c.admin.MatchRelease(ctx, request); matched {
+				if opts.WaitTimeout > 0 {
+					return c.waitForRelease(ctx, original.ID, releaseGroup, opts.BaseRevision, opts.WaitTimeout, opts.PollInterval)
+				}
+				return ClassifyRelease(original)
+			}
+		}
 		return apiErrorResult("", releaseGroup, opts.BaseRevision, releaseID, err)
 	}
 	if preview.PreviewRef == "" {

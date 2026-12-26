@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
@@ -69,17 +70,37 @@ func (ambiguousVersion) ReadDeclarationVersion(_ context.Context, key store.Key,
 	return store.Object{Key: key, Revision: revision, Payload: []byte(`{"spec":{"protocol":{"config":{"x":1,"x":2}}}}`)}, nil
 }
 
+func assertRejectedSelection(t *testing.T, path string, resp *httptest.ResponseRecorder) {
+	t.Helper()
+	// Preview validates historical configuration. Publication first checks
+	// the committed rollback target, which these fixtures do not have.
+	wantStatus, wantCode := http.StatusBadRequest, adminv1.ErrorInvalidArgument
+	if path == "/admin/v1/releases" {
+		wantStatus, wantCode = http.StatusForbidden, adminv1.ErrorForbidden
+	}
+	var failure adminv1.APIError
+	if resp.Code != wantStatus || json.Unmarshal(resp.Body.Bytes(), &failure) != nil ||
+		failure.Status != wantStatus || failure.Code != wantCode ||
+		failure.Message != "release request rejected" || len(failure.Issues) != 0 || bytes.Contains(resp.Body.Bytes(), []byte("duplicate JSON")) {
+		t.Fatalf("expected a redacted invalid selection, got %d %s", resp.Code, resp.Body)
+	}
+}
+
 func TestRejectAmbiguousHistoricalSelection(t *testing.T) {
 	server := admin.New(openStore(t), registry.New())
 	server.DeclarationVersions = ambiguousVersion{}
-	server.ReleaseSubmitter = &fakeSubmitter{}
+	submitter := &fakeSubmitter{}
+	server.ReleaseSubmitter = submitter
+	t.Cleanup(func() {
+		if submitter.calls != 0 {
+			t.Errorf("rejected selection submitted %d times", submitter.calls)
+		}
+	})
 	for _, path := range []string{"/admin/v1/releases/preview", "/admin/v1/releases"} {
 		resp := requestJSON(t, server.Handler(), http.MethodPost, path, "test-token", "", adminv1.ReleaseRequest{
 			RequestID: "legacy", ReleaseGroup: "local", Selections: []adminv1.ResourceSelection{{Kind: "BackendPool", Name: "pool", Revision: "old"}},
 		})
-		if resp.Code != http.StatusBadRequest || !bytes.Contains(resp.Body.Bytes(), []byte("duplicate JSON")) {
-			t.Fatalf("%s: %d %s", path, resp.Code, resp.Body)
-		}
+		assertRejectedSelection(t, path, resp)
 	}
 }
 
@@ -99,7 +120,13 @@ func (scopedVersions) ReadDeclarationVersion(_ context.Context, key store.Key, r
 func TestHistoricalEntryScopeBeforeConfig(t *testing.T) {
 	server := admin.New(openStore(t), registry.New())
 	server.DeclarationVersions = scopedVersions{}
-	server.ReleaseSubmitter = &fakeSubmitter{}
+	submitter := &fakeSubmitter{}
+	server.ReleaseSubmitter = submitter
+	t.Cleanup(func() {
+		if submitter.calls != 0 {
+			t.Errorf("rejected selection submitted %d times", submitter.calls)
+		}
+	})
 	grant := server.Tokens["test-token"]
 	grant.ReleaseGroups = map[string]bool{"local": true}
 	server.Tokens["scoped"] = grant
@@ -112,9 +139,7 @@ func TestHistoricalEntryScopeBeforeConfig(t *testing.T) {
 			}
 			resp := requestJSON(t, server.Handler(), http.MethodPost, path, "scoped", "", adminv1.ReleaseRequest{RequestID: "select-" + name, ReleaseGroup: "local", Selections: sel})
 			if name == "local" {
-				if resp.Code != http.StatusBadRequest || !bytes.Contains(resp.Body.Bytes(), []byte("duplicate JSON")) {
-					t.Fatalf("authorized %s: %d %s", path, resp.Code, resp.Body)
-				}
+				assertRejectedSelection(t, path, resp)
 				continue
 			}
 			if name == "clean" {

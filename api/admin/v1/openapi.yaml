@@ -1009,13 +1009,20 @@ paths:
       parameters:
         - { in: query, name: releaseGroup, required: true, schema: { type: string } }
         - { in: query, name: requestId, required: true, schema: { type: string } }
+        - { in: query, name: intentDigest, schema: { type: string, pattern: '^[a-f0-9]{64}$' }, description: SHA-256 of the JSON-encoded Go v1 ReleaseRequest with previewRef omitted and selections in original order. }
       responses:
         "200":
           description: Original release
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Release"
+                allOf:
+                  - $ref: "#/components/schemas/Release"
+                  - type: object
+                    properties:
+                      intentMatched: { type: boolean, description: True only for an explicitly matched authorized intent. }
+        "409":
+          description: Intent differs or cannot be verified
         "404":
           description: No accepted request
   /admin/v1/release-inventory:

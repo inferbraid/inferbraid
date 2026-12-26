@@ -59,7 +59,7 @@
 
 人工发布和回滚须在预览时固定 requestId，确认时原样提交输入和签发进程的 `previewRef`。CLI、Admin API 和 Dashboard 均已接入。Dashboard 固定链接绑定组和发布 ID，分别展示该次目标、当前期望和本地应用版本，缺证据时显示未知。响应丢失时按组和 requestId 调用 `GET /admin/v1/release-requests`，得到发布 ID 后查详情。独占写者可通过 `GET /admin/v1/release-inventory` 查询登记清单，按写者代次提交非空完整批次并显式列出移除项。草稿仍受保护，Operator 已接入该清单。详见 [Admin 契约](../api/admin/v1/README.md)。
 
-准备 Go 1.26.12 和 Docker，在 `dashboard/` 下执行 `npm ci`，再从仓库根目录执行 `bash scripts/test-a2-functional.sh`。Redis 夹具保持同一条流跨越准备失败和恢复，流结束后回滚。观察端、Score、撤销和 Dashboard 分项运行，未覆盖多 DP 部署或真实浏览器会话。
+准备 Go 1.26.12 和 Docker，在 `dashboard/` 下执行 `npm ci`，再从仓库根目录执行 `bash scripts/test-a2-functional.sh`。Redis 夹具保持同一条流跨越准备失败和恢复。两个仓外独立构建的评分器对同一组端点评分，内置 Pick 取最高分。两慢一快观察端与宿主遥测在流结束前联验，随后结束流并回滚。评分故障、撤销和 Dashboard 分项运行，未覆盖多 DP 部署或真实浏览器会话。
 
 ## 路线图
 
