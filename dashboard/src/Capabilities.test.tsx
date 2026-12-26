@@ -176,8 +176,10 @@ it.each(['en', 'zh-CN'])('opens offline Core help without requesting data (%s)',
   fireEvent.click(summary)
   const details = summary.closest('details')!
   expect(details.open).toBe(true)
-  expect(details).toHaveTextContent('docs/core-candidate.md')
-  expect(details).toHaveTextContent(locale === 'en' ? 'mock engines only' : '仅覆盖模拟引擎')
+  expect(details).toHaveTextContent(locale === 'en' ? 'docs/core-candidate.md' : 'docs/core-candidate.zh-CN.md')
+  expect(details).toHaveTextContent(locale === 'en'
+    ? 'This version was tested only with mock engines. Production acceptance is pending.'
+    : '本版仅使用模拟引擎验证，尚未完成生产验收。')
   expect(details).toHaveTextContent(locale === 'en' ? 'permissions' : '权限')
   expect(details.querySelector('a')).toBeNull()
   expect(urls).toHaveLength(before)

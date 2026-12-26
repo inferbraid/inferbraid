@@ -2,7 +2,7 @@
 export const en = {
   'help.title': 'Core version help',
   'help.guide': 'Open docs/core-candidate.md in the offline package matching your installed Core version for the support matrix and instructions to upgrade, roll back or uninstall.',
-  'help.scope': 'This candidate covers mock engines only. It has not passed production acceptance.',
+  'help.scope': 'This version was tested only with mock engines. Production acceptance is pending.',
   'help.access': 'Check the status on each page. An unsupported or disabled feature is unavailable. An unknown status does not confirm support. For access denied, ask your administrator to check your permissions for the selected scope.',
 
   'nav.group.observe': 'Observe',
