@@ -431,6 +431,16 @@ func (c *Coordinator) checkCandidateRevocations(ctx context.Context, data []byte
 
 // HandleHello registers a new current control session. It never grants admission.
 func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.HelloAck, *syncv1.Nack, error) {
+	return c.handleHello(ctx, h, false)
+}
+
+// HandleSplitHello retains withdrawal and release gates but requires a new
+// admission for every split session, even when restoring the same plan.
+func (c *Coordinator) HandleSplitHello(ctx context.Context, h syncv1.Hello) (syncv1.HelloAck, *syncv1.Nack, error) {
+	return c.handleHello(ctx, h, true)
+}
+
+func (c *Coordinator) handleHello(ctx context.Context, h syncv1.Hello, split bool) (syncv1.HelloAck, *syncv1.Nack, error) {
 	if h.InstanceID == "" {
 		return syncv1.HelloAck{}, &syncv1.Nack{Stage: "hello", Reason: "missing_instance_id"}, nil
 	}
@@ -453,6 +463,9 @@ func (c *Coordinator) HandleHello(ctx context.Context, h syncv1.Hello) (syncv1.H
 			state.Members[h.InstanceID] = member
 		}
 		member.SessionGeneration = session
+		if split {
+			member.AdmissionRevision = ""
+		}
 		member.SelectedSyncVersion = selected
 		member.PlanVersions = planVersions
 		member.Capabilities = advertised
@@ -778,7 +791,7 @@ func (c *Coordinator) HandleAppliedForSession(ctx context.Context, instanceID st
 		member.AppliedRevision = applied.Revision
 		member.AppliedPlanDigest = applied.PlanDigest
 		member.AwaitingApply = false
-		if member.State == MemberReady && member.AdmissionGeneration != "" {
+		if member.State == MemberReady && member.AdmissionGeneration != "" && member.AdmissionRevision != "" {
 			member.AdmissionRevision = applied.Revision
 		}
 		updateConvergenceLocked(state, time.Now().UTC())

@@ -228,6 +228,9 @@ func (c *HTTPClient) roundTrip(ctx context.Context, req *http.Request, firstResp
 		}
 		client.Transport = c.transportPinned(base, pinned)
 	}
+	if !attempt.CanSend(ctx) {
+		return nil, attempt.Classify(false, context.Canceled), context.Canceled
+	}
 	var resp *http.Response
 	var err error
 	if firstResponseTimeout > 0 {

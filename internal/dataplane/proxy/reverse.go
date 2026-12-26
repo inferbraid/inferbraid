@@ -261,6 +261,10 @@ func copySSE(ctx context.Context, w http.ResponseWriter, resp *http.Response, op
 	if maxFrame <= 0 {
 		maxFrame = 1 << 20
 	}
+	guarded := attempt.Guarded(ctx)
+	if guarded {
+		maxFrame = min(maxFrame, 1<<20)
+	}
 	reader := bufio.NewReaderSize(resp.Body, 32*1024)
 	var pending strings.Builder
 	committed := false
@@ -269,9 +273,13 @@ func copySSE(ctx context.Context, w http.ResponseWriter, resp *http.Response, op
 			return committed, fmt.Errorf("proxy: stream content timeout: %w", context.DeadlineExceeded)
 		}
 		timeout := remaining(contentDeadline)
-		frame, err := readSSEFrame(ctx, reader, timeout, maxFrame)
-		if !committed && ctx.Err() != nil {
-			return false, ctx.Err()
+		remainingBytes := maxFrame
+		if guarded {
+			remainingBytes -= pending.Len()
+		}
+		frame, err := readSSEFrame(ctx, reader, timeout, remainingBytes)
+		if (!committed || guarded) && ctx.Err() != nil {
+			return committed, ctx.Err()
 		}
 		if frame != "" {
 			if options.ValidateFrame != nil {

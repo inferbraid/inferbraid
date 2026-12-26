@@ -105,7 +105,7 @@ func upsertRollup(ctx context.Context, tx *sql.Tx, row RequestLogRow, bind rebin
 		ttftCount = 1
 	}
 	_, err = tx.ExecContext(ctx, prepare(`
-INSERT INTO `+rollupTable+` (
+INSERT INTO `+rollupTable+` AS existing (
     bucket_unix_ms, namespace, release_group, route_key, pool_id, subject,
     requests_total, requests_success, requests_4xx, requests_5xx,
     input_tokens_sum, output_tokens_sum, total_tokens_sum,
@@ -113,18 +113,18 @@ INSERT INTO `+rollupTable+` (
     duration_ms_sum, ttft_ms_sum, ttft_count
 ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(bucket_unix_ms, namespace, release_group, route_key, pool_id, subject) DO UPDATE SET
-    requests_total = requests_total + 1,
-    requests_success = requests_success + excluded.requests_success,
-    requests_4xx = requests_4xx + excluded.requests_4xx,
-    requests_5xx = requests_5xx + excluded.requests_5xx,
-    input_tokens_sum = input_tokens_sum + excluded.input_tokens_sum,
-    output_tokens_sum = output_tokens_sum + excluded.output_tokens_sum,
-    total_tokens_sum = total_tokens_sum + excluded.total_tokens_sum,
-    reported_usage_count = reported_usage_count + excluded.reported_usage_count,
-    missing_usage_count = missing_usage_count + excluded.missing_usage_count,
-    duration_ms_sum = duration_ms_sum + excluded.duration_ms_sum,
-    ttft_ms_sum = ttft_ms_sum + excluded.ttft_ms_sum,
-    ttft_count = ttft_count + excluded.ttft_count`, bind),
+    requests_total = existing.requests_total + 1,
+    requests_success = existing.requests_success + excluded.requests_success,
+    requests_4xx = existing.requests_4xx + excluded.requests_4xx,
+    requests_5xx = existing.requests_5xx + excluded.requests_5xx,
+    input_tokens_sum = existing.input_tokens_sum + excluded.input_tokens_sum,
+    output_tokens_sum = existing.output_tokens_sum + excluded.output_tokens_sum,
+    total_tokens_sum = existing.total_tokens_sum + excluded.total_tokens_sum,
+    reported_usage_count = existing.reported_usage_count + excluded.reported_usage_count,
+    missing_usage_count = existing.missing_usage_count + excluded.missing_usage_count,
+    duration_ms_sum = existing.duration_ms_sum + excluded.duration_ms_sum,
+    ttft_ms_sum = existing.ttft_ms_sum + excluded.ttft_ms_sum,
+    ttft_count = existing.ttft_count + excluded.ttft_count`, bind),
 		bucket, row.Namespace, row.ReleaseGroup, row.RouteKey, row.PoolID, subject,
 		success, err4, err5, input, output, total, reported, missing,
 		row.DurationMs, ttftSum, ttftCount,

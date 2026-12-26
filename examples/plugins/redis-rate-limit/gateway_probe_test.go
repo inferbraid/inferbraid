@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/stats"
+	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/inferbraid/inferbraid/api/plugin/v1"
 )
@@ -78,6 +79,16 @@ func (p *quotaProbe) write(ctx context.Context, method, id string) {
 }
 
 func (p *quotaProbe) record(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	// The limiter updates the request lease in place on success. Capture
+	// the incoming host deadline before dispatch, including failed renewals.
+	var incoming *pluginv1.Lease
+	switch v := req.(type) {
+	case *pluginv1.LeaseRequest:
+		incoming = v.GetLease()
+	case *pluginv1.FinishRequest:
+		incoming = v.GetLease()
+	}
+	expires := incoming.GetExpiresUnixMs()
 	out, err := handler(ctx, req)
 	var lease *pluginv1.Lease
 	switch v := req.(type) {
@@ -92,6 +103,11 @@ func (p *quotaProbe) record(ctx context.Context, req any, info *grpc.UnaryServer
 		return out, err
 	}
 	method := filepath.Base(info.FullMethod)
+	if incoming != nil && os.Getenv("IB_R3_EXPIRY") == "1" {
+		if _, writeErr := fmt.Fprintf(p.file, "deadline %s %s %d %s\n", method, incoming.GetId(), expires, status.Code(err)); writeErr != nil {
+			panic(writeErr)
+		}
+	}
 	if err != nil || strings.TrimSpace(lease.GetId()) == "" {
 		method = "failed"
 	}

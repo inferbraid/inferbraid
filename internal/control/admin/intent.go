@@ -264,7 +264,7 @@ func (s *Server) ServeWriterStatus(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, unavailableError("release status unavailable"))
 		return
 	}
-	snap := c.Snapshot()
+	snap := AdmissionView(c.Snapshot(), s.RequiredAdmissionCapability)
 	if snap.Error != "" || snap.ReleaseGroup != group || !s.CurrentOperator(r.Context(), g) {
 		denied(w)
 		return
@@ -279,7 +279,7 @@ func (s *Server) ServeWriterStatus(w http.ResponseWriter, r *http.Request) {
 func groupAdmission(s release.Snapshot) adminv1.GroupAdmission {
 	var counts adminv1.GroupAdmission
 	for id, m := range s.Members {
-		if m.State != release.MemberReady || m.AdmissionGeneration == "" {
+		if m.State != release.MemberReady || m.AdmissionGeneration == "" || m.AdmissionRevision == "" {
 			continue
 		}
 		counts.AdmittedMembers++

@@ -70,6 +70,20 @@ Human publication and rollback require an unchanged keyed preview and its proces
 
 Run `bash scripts/test-a2-functional.sh` with Go 1.26.12, Docker and Dashboard dependencies installed via `npm ci` in `dashboard/`. The Redis fixture holds one stream across failed preparation and recovery. Two independently built Score plugins rank the same endpoints with the built-in highest-score picker. Two slow observers, one fast observer and host telemetry run before the stream finishes and the fixture rolls back. Score faults, revocation and Dashboard tests run separately. These checks do not verify a multi-DP deployment or real browser sessions.
 
+### Split gateway admission (Beta.1, experimental)
+
+Only verified CP/DP combinations may serve traffic. In the [earlier process checks](https://github.com/inferbraid/inferbraid/blob/b5258caf03a29ffbcece1b1db4df13873a65a49d/tests/upgrade/mixed.md), `ecf18551` and `e663c553` synchronized in both directions. Neither mixed pairing is safe for traffic. Isolate every ingress to old DPs and drain them first. Upgrade the CP and DPs, then reopen each DP only after a new session, authoritative refresh and admission proof. Repeat these steps on rollback without reusing old grants.
+
+A populated split CP requires a [one-use cold-start witness](split-recovery.md) on every restart. Without it Admin readiness and control exchanges return 503.
+
+The `split-ingress@v1` token in `hello.capabilities` is a compatibility filter only. A session without it can synchronize but cannot receive a new grant or count as admitted. Replacement retains the admission generation for withdrawal and requires fresh admission. The optional exchange response field `admission` carries the grant and release-group revocation watermark. The new split DP rejects inference with HTTP 503 without matching evidence. CP readiness, sync success and admission counts cannot establish isolation or actual traffic. Merged mode does not enable this barrier.
+
+Each request, including a new stream on an existing connection or a static key request, checks the local session, admission generation, applied revision and digest, and watermark. The grant lasts at most 30 seconds from local exchange start. A separate authoritative revocation refresh lasts at most 5 seconds from local refresh start. Heartbeats and pushes cannot renew it. Session loss closes new admission. Existing streams can finish while authorization remains valid. Rejoining requires a current grant and a fresh, caught-up view. An admission gap also fences earlier queued work from sending after recovery.
+
+The split host checks again before sending. It starts cancellation ahead of the earliest applicable revocation proof, CallerKey proof, key expiry or confirmed lease expiry. The experimental allowance is 200 ms for clock error, 2 s for stopping and 25 ms for timer scheduling. For a proof expiring at t0 + 4.9 s, the timer targets t0 + 2.675 s. Leases need more than 2.225 s remaining. A pending renewal cannot move this boundary. A failed or invalid renewal stops the attempt. Without evidence of eligibility for grace, both ordinary and emergency revocations cancel tracked uses on application. Replacing a CallerKey generation cancels all requests authenticated against the old set.
+
+The split HTTP listener permits up to 64 concurrent requests and caps the write timeout at 5 s, preserving lower limits. The standard SSE proxy limits pending frame payloads to 1 MiB per stream (64 MiB in aggregate per listener). This excludes usage capture, runtime overhead and transport buffers. Run `go test -race ./internal/app -run '^TestSplitIngressStopTimeline$' -v -count=2` for synthetic t0, host cancellation and loopback handler exit. These budgets assume a trusted CP and current ledger. They provide no verified production bound for clock error or backend termination. Restored ledger currency, L7 isolation and Redis lease accounting still require deployment evidence.
+
 ## Roadmap
 
 The [iteration plan](iterations.md) lists dependencies and acceptance cases. The table above defines current support.

@@ -38,7 +38,7 @@ func TestScopedGroupConvergence(t *testing.T) {
 			s.Tokens["reader"] = admin.TokenGrant{Subject: "reader", Namespaces: map[string]bool{"demo": true}, ReleaseGroups: map[string]bool{group: true}, Permissions: map[string]bool{api.PermissionStatusRead: true}}
 			cp := &controlPlaneRuntime{store: st, group: group, adminToken: "root", sessions: map[string]*remoteSession{}}
 			var holder planholder.Holder
-			dp, err := dpsync.NewClient(dpsync.Config{Holder: &holder, InstanceID: mergedInstanceID, SyncVersions: []string{"sync/v1"}, PlanVersions: []string{planv1.SchemaVersion}})
+			dp, err := dpsync.NewClient(dpsync.Config{Holder: &holder, InstanceID: mergedInstanceID, Capabilities: []string{splitIngressCapability}, SyncVersions: []string{"sync/v1"}, PlanVersions: []string{planv1.SchemaVersion}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -49,6 +49,7 @@ func TestScopedGroupConvergence(t *testing.T) {
 			if mode == "cp" {
 				base = cpAdminHandler(s.Handler(), cp, versions)
 				s.LiveAdmissions = cp.liveAdmissions
+				s.RequiredAdmissionCapability = splitIngressCapability
 			}
 			h := newAdminSurfaceWithOptions(s, base, "root", "", true, true)
 			check := func(url string, status int, want string) {
@@ -118,7 +119,7 @@ func TestScopedGroupConvergence(t *testing.T) {
 			if err := session.AcceptHello(ack); err != nil {
 				t.Fatal(err)
 			}
-			remote := &remoteSession{instanceID: mergedInstanceID, group: group, generation: ack.SessionGeneration, lastSeen: time.Now()}
+			remote := &remoteSession{instanceID: mergedInstanceID, group: group, generation: ack.SessionGeneration, lastSeen: time.Now(), refreshUntil: time.Now().Add(time.Minute)}
 			cp.sessions["connection"] = remote
 			check(path, 200, "false")
 			applied := syncv1.Applied{ReleaseGroup: group, Revision: "r1", PlanDigest: p.Digest, SessionGeneration: ack.SessionGeneration}
@@ -148,6 +149,9 @@ func TestScopedGroupConvergence(t *testing.T) {
 			checkExport(nil)
 			reader.Permissions[admin.PermissionExport] = true
 			if mode == "cp" {
+				remote.refreshUntil = time.Now().Add(-time.Second)
+				check(path, 200, "")
+				remote.refreshUntil = time.Now().Add(time.Minute)
 				remote.lastSeen = time.Now().Add(-sessionIdleLimit - time.Second)
 				checkExport(nil)
 				check(path, 200, "")
@@ -170,6 +174,17 @@ func TestScopedGroupConvergence(t *testing.T) {
 			snap := c.Snapshot()
 			s.Coordinator = policySnapshot{snap}
 			member := snap.Members[mergedInstanceID]
+			if mode == "cp" {
+				legacy := member
+				legacy.Capabilities = nil
+				snap.Members[mergedInstanceID] = legacy
+				check(path, 200, "")
+				filtered := admin.AdmissionView(snap, splitIngressCapability)
+				if admin.GroupProgress(filtered).Admitted != 0 || admin.GroupProgress(snap).Admitted != 1 {
+					t.Fatal("legacy grant visible or durable gate changed")
+				}
+				snap.Members[mergedInstanceID] = member
+			}
 			for _, tc := range []struct {
 				change func(*release.MemberRecord)
 				want   string

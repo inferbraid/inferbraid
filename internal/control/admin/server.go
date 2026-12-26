@@ -26,6 +26,8 @@ type Server struct {
 	// Coordinator is retained for foundation wiring compatibility. C-02 should
 	// replace it with a narrow status interface during I-01 integration.
 	Coordinator any
+	// RequiredAdmissionCapability filters legacy member projections in split mode.
+	RequiredAdmissionCapability string
 	// LiveAdmissions verifies the snapshot against local runtime evidence.
 	LiveAdmissions      func(release.Snapshot) bool
 	Compiler            DeclarationCompiler
@@ -293,6 +295,7 @@ func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 	snap, err := groupSnapshot(r.Context(), reader)
+	snap = AdmissionView(snap, s.RequiredAdmissionCapability)
 	if err != nil {
 		writeAPIError(w, unavailableError("release status unavailable"))
 		return

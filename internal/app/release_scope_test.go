@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -68,7 +69,7 @@ func testPublicationHTTP(t *testing.T, suite string) {
 				}
 				versions := declarationVersions{store: st}
 				s.DeclarationVersions = versions
-				for _, token := range []string{"limited", "publisher", "revoked", "logs"} {
+				for _, token := range []string{"limited", "publisher", "revoked", "logs", "delegate"} {
 					g := s.Tokens["test-token"]
 					g.Subject = token
 					g.Permissions = maps.Clone(g.Permissions)
@@ -165,9 +166,9 @@ func testPublicationHTTP(t *testing.T, suite string) {
 				a := entry("a", "", "a.private.example.test")
 				b := entry("b", "", "b.private.example.test")
 				initial := adminv1.ReleaseRequest{RequestID: "one", ReleaseGroup: "default", Selections: []adminv1.ResourceSelection{a, b}}
-				freeze := func(r adminv1.ReleaseRequest) adminv1.ReleaseRequest {
+				freeze := func(token string, r adminv1.ReleaseRequest) adminv1.ReleaseRequest {
 					t.Helper()
-					body := call("root", "POST", "releases/preview", adminv1.PreviewRequest{RequestID: r.RequestID, ReleaseGroup: r.ReleaseGroup, BaseRevision: r.BaseRevision, Selections: r.Selections}, "", 200)
+					body := call(token, "POST", "releases/preview", adminv1.PreviewRequest{RequestID: r.RequestID, ReleaseGroup: r.ReleaseGroup, BaseRevision: r.BaseRevision, Selections: r.Selections}, "", 200)
 					var p adminv1.PreviewResponse
 					if json.Unmarshal([]byte(body), &p) != nil || p.PreviewRef == "" {
 						t.Fatal(body)
@@ -177,7 +178,7 @@ func testPublicationHTTP(t *testing.T, suite string) {
 				}
 				publish := func(r adminv1.ReleaseRequest) string {
 					if r.PreviewRef == "" {
-						r = freeze(r)
+						r = freeze("root", r)
 					}
 					t.Helper()
 					body := call("root", "POST", "releases", r, "", 202)
@@ -189,7 +190,7 @@ func testPublicationHTTP(t *testing.T, suite string) {
 				}
 				call("root", "POST", "releases/preview", adminv1.PreviewRequest{ReleaseGroup: "default", Selections: initial.Selections}, "", 200)
 				call("root", "POST", "releases", initial, "", 403)
-				initial = freeze(initial)
+				initial = freeze("root", initial)
 				changed := initial
 				changed.RequestID = "different"
 				call("root", "POST", "releases", changed, "", 409)
@@ -197,10 +198,10 @@ func testPublicationHTTP(t *testing.T, suite string) {
 				g.AuthorizationVersion++
 				s.Tokens["root"] = g
 				call("root", "POST", "releases", initial, "", 409)
-				initial = freeze(initial)
+				initial = freeze("root", initial)
 				stale := initial
 				stale.RequestID = "stale"
-				stale = freeze(stale)
+				stale = freeze("root", stale)
 				changed = initial
 				changed.Selections = initial.Selections[:1]
 				call("root", "POST", "releases", changed, "", 409)
@@ -307,6 +308,39 @@ func testPublicationHTTP(t *testing.T, suite string) {
 				restore := initial
 				restore.RequestID = "restore"
 				restore.BaseRevision = second
+				// A real preview and cursor must not retain the delegate's former
+				// permissions. Keep the identity and authorization version fixed.
+				intent := freeze("delegate", restore)
+				const history = "releases?releaseGroup=default&limit=1"
+				var first, secondPage adminv1.ReleaseHistoryList
+				if json.Unmarshal([]byte(call("delegate", "GET", history, nil, "", 200)), &first) != nil || len(first.Items) != 1 || first.NextCursor == "" || first.NextCursor != first.Items[0].ID {
+					t.Fatal("expected a usable release history cursor")
+				}
+				page := history + "&cursor=" + url.QueryEscape(first.NextCursor)
+				visible := call("delegate", "GET", page, nil, "", 200)
+				if json.Unmarshal([]byte(visible), &secondPage) != nil || len(secondPage.Items) != 1 || secondPage.Items[0].CandidateRevision != rev {
+					t.Fatal("cursor did not return the earlier release")
+				}
+				before := coordinator.Snapshot()
+				grant := s.Tokens["delegate"]
+				delete(grant.Permissions, adminv1.PermissionReleaseCreate)
+				delete(grant.Permissions, adminv1.PermissionReleaseRead)
+				denied, err := json.Marshal(adminv1.APIError{Code: adminv1.ErrorForbidden, Message: "permission or resource scope denied", Status: http.StatusForbidden})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, body := range []string{
+					call("delegate", "POST", "releases", intent, "", 403),
+					call("delegate", "GET", page, nil, "", 403),
+				} {
+					if strings.TrimSpace(body) != string(denied) {
+						t.Fatal("denied replay returned more than the generic authorization error")
+					}
+				}
+				if !reflect.DeepEqual(before, coordinator.Snapshot()) || call("root", "GET", page, nil, "", 200) != visible {
+					t.Fatal("denied replay changed release state or authorized history")
+				}
+				// The independent owner can still preview and publish the same intent.
 				call("publisher", "POST", "releases", restore, "", 403)
 				call("limited", "POST", "releases", restore, "", 403)
 				if publish(restore) == rev {

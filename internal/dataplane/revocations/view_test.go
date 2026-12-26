@@ -262,3 +262,24 @@ func refreshResult(
 		SessionGeneration: refresh.SessionGeneration,
 	}
 }
+
+func TestSplitStrictRevocationDoesNotAssumeGrace(t *testing.T) {
+	for _, hard := range []bool{true, false} {
+		view := revocations.NewStrictView("group", nil, 5*time.Second)
+		view.BeginSession("s")
+		kind := syncv1.RevocationKindCredential
+		old, finish := view.Track(t.Context(), kind, "k1")
+		other, end := view.Track(t.Context(), kind, "k2")
+		record := syncv1.RevocationRecord{Kind: kind, VersionID: "k1", Watermark: 1, CancelInFlight: hard, HardDeadline: time.Now().Add(time.Minute)}
+		if err := view.ApplyPushForSession(syncv1.RevocationSnapshot{ReleaseGroup: "group", Watermark: 1, Records: []syncv1.RevocationRecord{record}}, "s"); err != nil {
+			t.Fatal(err)
+		}
+		late, release := view.Track(t.Context(), kind, "k1")
+		if !errors.Is(context.Cause(old), revocations.ErrRevoked) || !errors.Is(context.Cause(late), revocations.ErrRevoked) || other.Err() != nil {
+			t.Fatalf("hard=%v old=%v late=%v other=%v", hard, old.Err(), late.Err(), other.Err())
+		}
+		release()
+		finish()
+		end()
+	}
+}

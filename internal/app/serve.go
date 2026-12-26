@@ -56,6 +56,8 @@ type ServeOptions struct {
 	TLSCertFile            string
 	TLSKeyFile             string
 	TLSCAFile              string
+	RecoverySocket         string
+	RecoveryGeneration     string
 	WrappingKeyFile        string
 	AdminToken             string
 	Production             bool // reject development defaults and require explicit security
@@ -94,6 +96,9 @@ type ServeOptions struct {
 
 // Serve starts the selected process role and blocks until ctx is canceled.
 func Serve(ctx context.Context, opt ServeOptions) error {
+	if opt.Mode != "cp" && (opt.RecoverySocket != "" || opt.RecoveryGeneration != "") {
+		return errors.New("recovery options require cp mode")
+	}
 	if opt.Production && opt.DevelopmentPlugins {
 		return errors.New("--development-plugins cannot be combined with --production")
 	}
