@@ -32,31 +32,7 @@ import (
 // TestRecoveryAdmission probes actual split processes even when offline import
 // rejects evidence. All listeners, identities and database copies are disposable.
 func TestRecoveryAdmission(t *testing.T) {
-	id := os.Getenv("INFERBRAID_TEST_RECOVERY_CONTAINER")
-	base := os.Getenv(postgresDSNEnv)
-	if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(id) {
-		t.Fatal("run recovery-admission.sh")
-	}
-	docker := func(input []byte, args ...string) []byte {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "docker", args...)
-		cmd.Stdin = bytes.NewReader(input)
-		cmd.Stderr = os.Stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	addr := strings.TrimSpace(string(docker(nil, "port", id, "5432/tcp")))
-	label := strings.TrimSpace(string(docker(nil, "inspect", "--format", `{{index .Config.Labels "inferbraid.recovery"}}`, id)))
-	if label != "b2" || !regexp.MustCompile(`^127\.0\.0\.1:\d+$`).MatchString(addr) || base != "postgres://drill@"+addr+"/b2_source?sslmode=disable" {
-		t.Fatal("expected dedicated loopback container")
-	}
-	version := strings.TrimSpace(string(docker(nil, "exec", id, "psql", "-U", "drill", "-d", "b2_source", "-Atc", "SHOW server_version_num")))
-	if !strings.HasPrefix(version, "16") {
-		t.Fatal("expected PostgreSQL 16")
-	}
+	id, base, version, docker := drillPostgres(t)
 	dsn := isolatedPostgresDSN(t, base)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
@@ -390,4 +366,34 @@ func startRecoveryWitness(t *testing.T, source *postgres.Store, trusted app.Reco
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() { done <- app.ServeRecoveryWitness(t.Context(), listener, source, trusted) }()
 	return socket, done
+}
+
+func drillPostgres(t *testing.T) (string, string, string, func([]byte, ...string) []byte) {
+	t.Helper()
+	id := os.Getenv("INFERBRAID_TEST_RECOVERY_CONTAINER")
+	base := os.Getenv(postgresDSNEnv)
+	if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(id) {
+		t.Fatal("run recovery-admission.sh")
+	}
+	docker := func(input []byte, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "docker", args...)
+		cmd.Stdin = bytes.NewReader(input)
+		cmd.Stderr = os.Stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	addr := strings.TrimSpace(string(docker(nil, "port", id, "5432/tcp")))
+	label := strings.TrimSpace(string(docker(nil, "inspect", "--format", `{{index .Config.Labels "inferbraid.recovery"}}`, id)))
+	if label != "b2" || !regexp.MustCompile(`^127\.0\.0\.1:\d+$`).MatchString(addr) || base != "postgres://drill@"+addr+"/b2_source?sslmode=disable" {
+		t.Fatal("expected dedicated loopback container")
+	}
+	version := strings.TrimSpace(string(docker(nil, "exec", id, "psql", "-U", "drill", "-d", "b2_source", "-Atc", "SHOW server_version_num")))
+	if !strings.HasPrefix(version, "16") {
+		t.Fatal("expected PostgreSQL 16")
+	}
+	return id, base, version, docker
 }

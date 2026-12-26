@@ -3,8 +3,15 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 export GIT_NO_LAZY_FETCH=1 GOWORK=off GOPROXY=off GONOPROXY=none GOFLAGS=
 export GOTOOLCHAIN="go$(awk '$1 == "go" {print $2; exit}' go.mod)"
+test_name=TestRecoveryAdmission
+drivers=(mixed_test.go recovery_admission_test.go)
+if [[ ${1:-} == --dp-crash ]]; then
+  shift
+  test_name=TestDPCrash
+  drivers+=(dp_crash_test.go)
+fi
 if [[ $# != 2 || ! $1 =~ ^[0-9a-f]{40}$ || ! $2 =~ ^[0-9a-f]{40}$ ]]; then
-  echo "usage: $0 B1_FULL_SHA B2_FULL_SHA" >&2
+  echo "usage: $0 [--dp-crash] B1_FULL_SHA B2_FULL_SHA" >&2
   exit 2
 fi
 b1=$1
@@ -25,7 +32,7 @@ trap cleanup EXIT
 test_tree=$(
   export GIT_INDEX_FILE="$dir/index"
   git read-tree "$tree"
-  for driver in mixed_test.go recovery_admission_test.go; do
+  for driver in "${drivers[@]}"; do
     blob=$(git hash-object -w --no-filters "tests/upgrade/testdata/$driver")
     git update-index --add --cacheinfo "100644,$blob,tests/integration/$driver"
   done
@@ -48,4 +55,4 @@ done
 export INFERBRAID_TEST_RECOVERY_CONTAINER="$id"
 export INFERBRAID_TEST_POSTGRES_DSN="postgres://drill@$(docker port "$id" 5432/tcp)/b2_source?sslmode=disable"
 unset INFERBRAID_INTEGRATION_HELPER INFERBRAID_INTEGRATION_OPTIONS
-"$dir/drill" -test.run '^TestRecoveryAdmission$' -test.timeout=2m -test.v
+"$dir/drill" -test.run "^${test_name}$" -test.timeout=2m -test.v

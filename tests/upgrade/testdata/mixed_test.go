@@ -43,11 +43,16 @@ func TestMixedUpgrade(t *testing.T) {
 
 func mixedProcess(t *testing.T, bin string, opt app.ServeOptions, listeners ...net.Listener) *processHandle {
 	t.Helper()
+	return runControlledChild(context.Background(), t, bin, opt, listeners...)
+}
+
+func runControlledChild(ctx context.Context, t *testing.T, bin string, opt app.ServeOptions, listeners ...net.Listener) *processHandle {
+	t.Helper()
 	payload, err := json.Marshal(opt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := testutil.NewControlledProcess(context.Background(), t, bin, "-test.run=^TestInferBraidProcess$")
+	p := testutil.NewControlledProcess(ctx, t, bin, "-test.run=^TestInferBraidProcess$")
 	p.SetEnv([]string{helperEnvironment + "=1", optionsEnvironment + "=" + string(payload), "TMPDIR=" + t.TempDir()})
 	output := new(bytes.Buffer)
 	p.SetOutput(output, output)
@@ -70,6 +75,7 @@ type mixedProof struct {
 // Observe the DP's own minimum watermark on refresh. Terminate both TLS
 // legs with disposable identities and drop exchanges during the partition.
 type mixedLink struct {
+	observe              func([]byte, []syncv1.ControlMessage)
 	wrongAppliedSession  bool
 	expectExchangeDenied bool
 	exchangeStatus       atomic.Int64
@@ -153,6 +159,9 @@ func (l *mixedLink) start(t *testing.T, certs *testutil.TestCertificates, contro
 				t.Errorf("invalid exchange: %v", err)
 				w.WriteHeader(400)
 				return
+			}
+			if l.observe != nil {
+				l.observe(body.Bytes(), exchange.Messages)
 			}
 			r.Body = io.NopCloser(io.MultiReader(&body, r.Body))
 			for _, message := range exchange.Messages {
