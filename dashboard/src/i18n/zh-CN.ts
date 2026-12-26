@@ -2,6 +2,11 @@ import type { TranslationKey } from './en'
 
 /** Simplified Chinese edition; same keys, same commands and support boundaries. */
 export const zhCN: Record<TranslationKey, string> = {
+  'help.title': 'Core 版本帮助',
+  'help.guide': '在与已安装 Core 版本一致的离线包中打开 docs/core-candidate.zh-CN.md，查看支持矩阵及升级、回退和卸载步骤。',
+  'help.scope': '本版仅使用模拟引擎验证，尚未完成生产验收。',
+  'help.access': '请查看各页面的状态提示。功能不受支持或未启用时不可用，状态未知时无法确认支持情况。若访问被拒绝，请联系管理员核对当前范围内的权限。',
+
   'nav.group.observe': '观测',
   'nav.group.gateway': '接入与路由',
   'nav.group.configure': '声明式配置',
