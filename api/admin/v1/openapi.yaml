@@ -267,7 +267,8 @@ paths:
     get:
       summary: Export a logical control-plane snapshot for authorized namespaces
       description: >
-        Exports the current declarations in namespaces authorized by the token.
+        Exports current declarations within the authorized scope. Each collection also
+        requires its resource read permission. Denied collections are returned as empty arrays.
         There is no general-purpose redaction of declaration or plugin configuration:
         the redacted flag is false. Credentials contain only version metadata,
         and supported caller-key fields are returned without secret material or verifiers.
