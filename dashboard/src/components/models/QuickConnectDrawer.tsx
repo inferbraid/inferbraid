@@ -1,3 +1,6 @@
+import { issueText } from '../../i18n/observationIssues'
+import { useI18n } from '../../i18n'
+import { modelsCopy } from '../../i18n/models'
 import { getReleaseGroups } from '../../lib/release'
 import { entryAddress } from '../../lib/entryAddress'
 import { useState } from 'react'
@@ -23,10 +26,12 @@ export function QuickConnectDrawer({
   onClose: () => void
   onOpenPlayground?: (model: string) => void
 }) {
-  const [evidence, setEvidence] = useState('Application unknown')
+  const { locale } = useI18n()
+  const copy = modelsCopy[locale]
+  const [evidence, setEvidence] = useState(copy.applicationUnknown)
   async function verify() {
     if (!client || !row?.releaseGroup || !row.committedRevision) return
-    setEvidence('Checking…')
+    setEvidence(copy.checking)
     try {
       const history = await client.listReleaseHistory({ releaseGroup: row.releaseGroup, limit: 50 })
       const status = await client.getStatus(client.can('status.read') ? undefined : row.releaseGroup)
@@ -36,11 +41,11 @@ export function QuickConnectDrawer({
       const matches = (kind: string, name: string, revision?: string) => selected && revision && selected.some(item =>
         item.namespace === row.namespace && [kind, kind === 'entry' ? 'Entry' : 'ModelRoute'].includes(item.kind) && item.name === name && item.revision === revision)
       setEvidence(matches('entry', row.entryId, row.entryRevision) && matches('route', row.routeName, row.revision)
-        ? (group?.converged === true ? 'Entry and route applied at ' + row.committedRevision
-          : 'Committed at ' + row.committedRevision +
-            (group?.converged === false ? ' · not converged' : ' · application unknown'))
-        : 'No matching evidence in this history page.')
-    } catch (error) { setEvidence(queryFailure(error)) }
+        ? (group?.converged === true ? copy.entryAndRouteAppliedAt + ' ' + row.committedRevision
+          : copy.committedAt + ' ' + row.committedRevision +
+            (group?.converged === false ? ' · ' + copy.notConverged : ' · ' + copy.applicationUnknown.toLowerCase()))
+        : copy.noMatchingEvidenceInThisHistory)
+    } catch (error) { setEvidence(issueText(queryFailure(error), locale)) }
   }
   const [tab, setTab] = useState<ConnectTabId>('curl')
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -67,29 +72,42 @@ export function QuickConnectDrawer({
   return (
     <Drawer
       open={Boolean(row)}
-      title="Quick connect"
+      title={copy.quickConnect}
       subtitle={row ? `${row.namespace}/${row.entryId} · ${row.model}` : undefined}
       onClose={onClose}
       testId="quick-connect-drawer"
     >
-      {row && !active && <p>Check the listener, concrete DNS name, path prefix and model.</p>}
+      {row && !active && <p>{copy.checkTheListenerConcreteDnsName}</p>}
       {row && active ? (
         <div className="stack gap-3">
           <p className="muted text-sm">
-            Configured origin <code>{new URL(baseUrl).origin}</code>. Replace <code>{CALLER_KEY_PLACEHOLDER}</code> with a Caller API key; keys are never stored by this console.
+            {copy.configuredOrigin} <code>{new URL(baseUrl).origin}</code>{copy.replace} <code>{CALLER_KEY_PLACEHOLDER}</code> {copy.withACallerApiKeyKeys}
           </p>
-          <p>Entry preview · listener {row.listener} · {address}. Verify the applied revision, protocol and caller authentication before use.</p>
-          <p>{evidence} · Authentication {row.authentication ?? 'unknown'}</p>
+          <p>{copy.entryPreviewListener} {row.listener} · {address}{copy.verifyTheAppliedRevisionProtocolAnd}</p>
+          <p>{evidence} {copy.authentication} {row.authentication ?? copy.unknown}</p>
           {row.committedRevision && client?.can('releases.read', row.namespace, row.releaseGroup) &&
-            <button className="btn" disabled={evidence === 'Checking…'} onClick={() => void verify()}>Verify release</button>}
-          <p>404? Check DNS, port, path prefix and proxy Host preservation. Forward X-Request-ID from the response and disable SSE buffering.</p>
-          <a href={formatCanonicalHashRoute({ view: 'logs', logsFilter: { namespace: row.namespace, releaseGroup: row.releaseGroup } })}>Find request by ID</a>
-          <div className="flex flex-wrap gap-4 border-b border-slate-200" role="tablist" aria-label="Connect snippets">
+            <button className="btn" disabled={evidence === copy.checking} onClick={() => void verify()}>{copy.verifyRelease}</button>}
+          <p>{copy.checkDnsPortPathPrefix}</p>
+          <a href={formatCanonicalHashRoute({ view: 'logs', logsFilter: { namespace: row.namespace, releaseGroup: row.releaseGroup } })}>{copy.findRequestById}</a>
+          <div className="flex flex-wrap gap-4 border-b border-slate-200" role="tablist" aria-label={copy.connectSnippets}>
             {CONNECT_TABS.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 role="tab"
+                tabIndex={tab === item.id ? 0 : -1}
+                onKeyDown={(event) => {
+                  const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
+                  if (!keys.includes(event.key)) return
+                  event.preventDefault()
+                  const tabs = CONNECT_TABS
+                  const index = tabs.findIndex((candidate) => candidate.id === item.id)
+                  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+                    : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+                  const button = event.currentTarget.parentElement?.querySelectorAll('button')[next]
+                  button?.focus()
+                  button?.click()
+                }}
                 aria-selected={tab === item.id}
                 data-testid={`connect-tab-${item.id}`}
                 onClick={() => { setTab(item.id); setCopyState('idle') }}
@@ -103,14 +121,14 @@ export function QuickConnectDrawer({
               </button>
             ))}
           </div>
-          <div role="tabpanel" aria-label={`${active.label} snippet`}>
-            <pre className="overflow-x-auto rounded-lg bg-slate-950 p-3 text-xs leading-relaxed text-slate-100" data-testid="connect-code">{active.code}</pre>
+          <div role="tabpanel" aria-label={`${active.label} ${copy.snippet}`}>
+            <pre tabIndex={0} className="overflow-x-auto rounded-lg bg-slate-950 p-3 text-xs leading-relaxed text-slate-100" data-testid="connect-code">{active.code}</pre>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="btn btn-secondary" data-testid="copy-connect-code" onClick={() => void copyCode()}>
-              {copyState === 'copied' ? <><Check size={14} aria-hidden="true" /> Copied</> : <><Copy size={14} aria-hidden="true" /> Copy code</>}
+              {copyState === 'copied' ? <><Check size={14} aria-hidden="true" /> {copy.copied}</> : <><Copy size={14} aria-hidden="true" /> {copy.copyCode}</>}
             </button>
-            {copyState === 'failed' ? <span className="error text-xs" role="status">Copy failed — select the code and copy manually.</span> : null}
+            {copyState === 'failed' ? <span className="error text-xs" role="status">{copy.copyFailedSelectTheCodeAnd}</span> : null}
             {onOpenPlayground ? (
               <button
                 type="button"
@@ -118,7 +136,7 @@ export function QuickConnectDrawer({
                 data-testid="connect-try-playground"
                 onClick={() => onOpenPlayground(row.model)}
               >
-                Try in playground
+                {copy.tryInPlayground}
               </button>
             ) : null}
           </div>

@@ -35,7 +35,7 @@ describe('scoped execution and declarations', () => {
     render(<ExecutionEvidence client={client} access={access} initial={{ ...scope, namespace: 'other' }} />)
     expect(screen.queryByText('Look up execution')).toBeNull()
     expect(fetchImpl).not.toHaveBeenCalled()
-    fireEvent.change(screen.getByLabelText('namespace'), { target: { value: 'ns' } })
+    fireEvent.change(screen.getByLabelText('Namespace'), { target: { value: 'ns' } })
     fireEvent.click(screen.getByText('Look up execution'))
     expect(await screen.findByText(/Query failed/)).toBeInTheDocument()
     expect(screen.queryByText(/hidden-marker/)).toBeNull()
@@ -125,4 +125,15 @@ describe('scoped release verification', () => {
       '/admin/v1/releases?releaseGroup=blue&limit=50', '/admin/v1/release-groups/blue/status',
     ])
   })
+})
+
+it('rejects a form submission when execution collection is disabled', () => {
+  const client = new AdminClient({ fetchImpl: vi.fn() })
+  const lookup = vi.spyOn(client, 'executions')
+  const feature = { ...access.features['telemetry.executions'], enabled: false }
+  const grant = { ...access, features: { 'telemetry.executions': feature } }
+  render(<ExecutionEvidence client={client} access={grant} initial={scope} />)
+  expect(screen.getByRole('status')).toHaveTextContent('Execution collection disabled')
+  fireEvent.submit(screen.getByLabelText('Namespace').closest('form')!)
+  expect(lookup).not.toHaveBeenCalled()
 })

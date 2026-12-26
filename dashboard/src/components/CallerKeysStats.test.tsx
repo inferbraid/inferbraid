@@ -126,3 +126,19 @@ it('keeps partial windows distinct and applies group and namespace without opera
     expect(client.getTelemetryCallerKeyStats).toHaveBeenCalledWith({ namespace: 'default', releaseGroup: 'east', window })
   }
 })
+
+it.each([
+  [{ enabled: false, filters: [] }, 'Request volume is unknown'],
+  [{ enabled: false, actions: [] }, 'Access denied'],
+  [{ enabled: null }, 'Collection state unknown'],
+])('skips both usage windows when access is unavailable %j', async (facts, message) => {
+  const client = statsClient([])
+  const access = fixtureCapabilities()
+  Object.assign(access.features['telemetry.callerKeyStats'], facts)
+  vi.spyOn(client, 'getCapabilities').mockResolvedValue(access)
+  renderPanel(client)
+  const cell = screen.getByTestId('caller-key-stats-team-shared')
+  await waitFor(() => expect(cell).toHaveTextContent(message))
+  expect(cell).not.toHaveTextContent('0 req')
+  expect(client.getTelemetryCallerKeyStats).not.toHaveBeenCalled()
+})

@@ -173,10 +173,10 @@ export interface ProbeSummary {
 }
 
 /** Inline probe badge: control-plane origin, status, latency and model count. */
-export function describeProbe(result: ProbeUpstreamResponse): ProbeSummary {
+export function describeProbe(result: ProbeUpstreamResponse, labels = { failed: 'Failed', models: 'models' }): ProbeSummary {
   const models = result.modelCount ?? result.models?.length ?? '—'
-  const summary = `probeOrigin: ${result.probeOrigin || 'control-plane'} · ${result.ok ? 'OK' : 'Failed'}` +
-    ` · ${result.statusCode ?? '—'} · ${result.latencyMs ?? '—'} ms · ${models} models`
+  const summary = `probeOrigin: ${result.probeOrigin || 'control-plane'} · ${result.ok ? 'OK' : labels.failed}` +
+    ` · ${result.statusCode ?? '—'} · ${result.latencyMs ?? '—'} ms · ${models} ${labels.models}`
   return {
     summary,
     ok: result.ok,
