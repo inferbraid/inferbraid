@@ -104,6 +104,8 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("POST /admin/v1/releases/preview", s.handlePreview)
 	s.Mux.HandleFunc("GET /admin/v1/releases", s.handleListReleases)
 	s.Mux.HandleFunc("POST /admin/v1/releases", s.handleCreateRelease)
+	s.Mux.HandleFunc("GET /admin/v1/release-requests", s.handleLookupRelease)
+	s.Mux.HandleFunc("GET /admin/v1/release-inventory", s.handleInventory)
 	s.Mux.HandleFunc("GET /admin/v1/releases/{id}", s.handleGetRelease)
 	s.Mux.HandleFunc("GET /admin/v1/revocations", s.handleListRevocations)
 	s.Mux.HandleFunc("POST /admin/v1/revocations", s.handleCreateRevocation)
@@ -272,6 +274,14 @@ func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 	group := r.PathValue("group")
+	if grant.AllowCRDSource {
+		if group != s.localGroup() {
+			denied(w)
+			return
+		}
+		s.ServeWriterStatus(w, r)
+		return
+	}
 	reader, ok := s.Coordinator.(ReleaseCoordinatorSnapshot)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "release_group_not_found"})

@@ -53,3 +53,51 @@ key secrets and verifiers. It does not generally redact declaration or
 plugin configuration, so `redacted` remains false. Arbitrary declaration
 configuration must not be used to store secrets. For legacy or malformed
 persisted declarations, the export is not a storage integrity check.
+
+## Confirming a release
+
+Choose a group-scoped requestId before preview. POST the releaseGroup,
+baseRevision, requestId and complete versioned selections to
+`/admin/v1/releases/preview`. Without a key, preview remains a dry run.
+To publish or roll back, POST those exact fields plus the returned
+`previewRef` to `/admin/v1/releases`. Keep the order and spelling of
+selections unchanged. The reference is local to the issuing process and
+session. A restart, changed grant, candidate, dependency, membership
+generation or baseline can require a new preview. A revoked dependency
+returns 422. Clients must stop if an older server omits the reference.
+
+After acceptance use `GET /admin/v1/releases/{id}`. If POST lost its
+response, use `GET /admin/v1/release-requests?releaseGroup=default&requestId=example`.
+The lookup requires read and creation permissions under the original grant.
+It returns the release identity and current state, without plan bytes.
+Treat 404 during an uncertain write as unconfirmed. Never mint another key
+automatically. Retrying the exact original input returns the accepted release.
+Different input under an accepted key conflicts. A release ID and a request
+key have separate roles even when their strings coincide.
+
+## Exclusive writers
+
+The current writer can read `GET /admin/v1/release-inventory?releaseGroup=default`.
+After a successful complete source relist and all mirror writes, compare the
+returned objects against live identities and exact revisions. Stop on
+partial lists, uncertain deletions, missing receipts or failed writes.
+The control plane verifies mirror membership and provenance. It cannot
+observe the source list and relies on the exclusive writer for deletion
+intent. A writer must independently verify absence before marking a removal.
+
+Submit the returned baseRevision, a stable requestId, releaseGroup and
+nonempty selections with `inventory: {"writerGeneration":1,"removed":[]}`
+using the returned generation. Each protected receipt must occur exactly
+once in selections or removed. Removed items are full ResourceSelection
+values and must remain in removed on later submissions while absent.
+They leave the plan only. Their drafts and ownership remain protected.
+Legacy writers can still submit all receipts without inventory. They cannot
+retire members. An empty group requires a separate authorized exit.
+
+Inventory uses the public kind `Credential`. Both `GET /admin/v1/status`
+and `GET /admin/v1/release-groups/{group}/status` return the exclusive
+writer's group projection. Match releaseGroup, committedRevision and
+committedPlanDigest to the target before reading `admission.admittedMembers`
+and `admission.appliedMembers`. Require both counts to be equal and positive.
+Missing evidence is unknown. Empty legacy collections contain no member data.
+These counts do not prove observed traffic.

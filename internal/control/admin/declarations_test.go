@@ -301,7 +301,7 @@ func TestPreviewDoesNotSubmitAndPublishDoes(t *testing.T) {
 	server.Compiler = compilerFake
 	server.ReleaseSubmitter = submitter
 
-	previewRequest := adminv1.PreviewRequest{ReleaseGroup: "local"}
+	previewRequest := adminv1.PreviewRequest{ReleaseGroup: "local", RequestID: "request-1"}
 	response := requestJSON(t, server.Handler(), http.MethodPost,
 		"/admin/v1/releases/preview", "test-token", "", previewRequest)
 	if response.Code != http.StatusOK {
@@ -316,7 +316,9 @@ func TestPreviewDoesNotSubmitAndPublishDoes(t *testing.T) {
 		t.Fatalf("preview changed desired pointer: %v", err)
 	}
 
-	releaseRequest := adminv1.ReleaseRequest{RequestID: "request-1", ReleaseGroup: "local"}
+	var preview adminv1.PreviewResponse
+	decodeResponse(t, response, &preview)
+	releaseRequest := adminv1.ReleaseRequest{PreviewRef: preview.PreviewRef, RequestID: "request-1", ReleaseGroup: "local"}
 	response = requestJSON(t, server.Handler(), http.MethodPost,
 		"/admin/v1/releases", "test-token", "", releaseRequest)
 	if response.Code != http.StatusAccepted {

@@ -21,7 +21,7 @@
 | Rerank | 模拟验证 | POST `/v1/rerank`，操作 `rerank.v1`，两端挂载 `rerank@builtin`。仅文本和 JSON，上游成功响应上限 4 MiB，返回 `top_n` 条结果（默认全部）。保留排名和原文档索引，提交响应前拒绝重复、缺分或越界结果。Token 用量不适用。[测试](../tests/e2e/full/rerank_test.go)。 |
 | 无状态 Responses | 模拟验证 | POST `/v1/responses`，操作 `openai.responses`，两端挂载 `openai-responses@builtin`。仅内联文本和显式 `store:false`，支持 JSON 和 SSE。拒绝历史引用、会话、后台执行和托管工具。函数工具和结构化输出须声明能力。[测试](../tests/e2e/full/responses_test.go)。 |
 | 外置准入与观察插件 | 已实现 | 通过本地 gRPC 挂载第三方 RequestAdmit（按调用方做 RPM / 并发限制，计数器放在插件自有的 Redis 等存储，Core 不依赖 Redis）与 Observer（异步、有界、尽力而为地投递版本化用量事件）。拒绝返回 429 且零上游调用，必需插件缺失时失败关闭返回 503。 |
-| 配置管理与运维 | 已实现 | 通过内置 Dashboard、CLI 或 Admin REST 管理配置、预览和发布版本、回滚并查看状态。合并模式支持路由解释（Explain）。 |
+| 配置管理与运维 | 已实现 | 通过内置 Dashboard 管理配置和查看状态，使用 CLI 或 Admin REST 确认发布和回滚。合并模式支持路由解释（Explain）。 |
 | 可用性与生命周期 | 已实现 | 发布版本化计划，在可安全重试时跨池切换，并对待替换实例摘流。能否无损摘流取决于入口配置。 |
 | 引擎信号 | 模拟验证 | 静态自托管池的 `metricsCollectors` 仅挂载一个默认配置的 `vllm@builtin` 或 `sglang@builtin`。每 5 秒采集端点同源 `/metrics`，禁止重定向，最多 4 MiB。可选 L2 Score `engine-load@builtin` 支持 `{"metric":"queue"}`、`kv_usage` 或 `prefix_ratio`。任一候选缺失、过期（15 秒）或换代即跳过该评分。GPU 缓存占用、聚合前缀命中率不能证明 GPU 利用率或单请求缓存命中。[模拟网关测试](../tests/e2e/full/engine_load_test.go)。 |
 | GPU 和会话偏好 | 模拟验证 | `engine-load@builtin` 的 `gpu_percent` 使用同源单条 `DCGM_FI_DEV_GPU_UTIL`（0–100），多设备序列立即撤销对应端点代次的旧 GPU 值，直到所有候选恢复新鲜单序列才重新评分。可选 L2 Score `session-sticky@builtin` 仅允许 `{"sessionHeader":"X-InferBraid-Session"}`。评分插件只收到按命名空间、主体和路由隔离的摘要。忽略缺失、重复、凭证、不可打印或超过 128 字节的提示。会话亲和不授予状态所有权。 Admin Explain 没有在线会话摘要，会标记 `affinity_hint_absent`，选中端点可能与在线请求不同。 |
@@ -56,6 +56,8 @@
 `GET /admin/v1/capabilities` 返回短时有效、不可缓存的当前授权视图。除 `telemetry.overview`、`telemetry.logs`、`telemetry.callerKeyStats`、`observer.export` 外，功能键使用动作名。缺少功能键不授予权限，空范围列表需配合全域标志判断。查询能力指内置读取接口，来源版本标识该接口的契约版本。缺少证据时，实际应用、时间覆盖、水位和丢弃数返回 null。暂不支持导出。每次请求均重新鉴权。
 
 发布详情、创建和重放省略逐实例记录。拆分状态、诊断和发布组状态以 `memberSummary` 返回聚合数。已应用要求匹配已提交版本和摘要，已准入还须就绪且准入同一版本。缺失证据不能当作零。只有绑定的 Operator 能在组状态读取兼容映射，键仅本次响应有效，准入凭据为不透明标识。原始会话证据仅用于受控验收。历史列表和详情仅投影允许读取的选择项。预览保留 v1 结构，去除执行数据，摘要指向内部候选。投影和历史分页均不能证明完整性。服务端核对持久化基线、新编译的候选、历史目标及其隐式依赖。回滚需同时拥有 `releases.create` 和 `release.rollback`，以新 revision 复现已提交计划。不可变副本缺失时拒绝替换。机器凭据不能访问能力视图、预览、历史列表或回滚。
+
+人工发布和回滚须在预览时固定 requestId，确认时原样提交输入和签发进程的 `previewRef`。CLI 和 Admin API 已接入，Dashboard 确认流程待接入。响应丢失时按组和 requestId 调用 `GET /admin/v1/release-requests`，得到发布 ID 后查详情。独占写者可通过 `GET /admin/v1/release-inventory` 查询登记清单，按写者代次提交非空完整批次并显式列出移除项。草稿仍受保护，控制器联调待验。详见 [Admin 契约](../api/admin/v1/README.md)。
 
 ## 路线图
 

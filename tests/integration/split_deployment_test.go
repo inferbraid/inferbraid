@@ -474,6 +474,10 @@ func adminRequest(
 	value any,
 ) *http.Response {
 	t.Helper()
+	if req, ok := value.(adminv1.ReleaseRequest); ok && req.PreviewRef == "" {
+		value = testutil.PreviewSubmission(t, client, target, req, adminRequest)
+	}
+
 	var body io.Reader
 	if value != nil {
 		payload, err := json.Marshal(value)

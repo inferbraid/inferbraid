@@ -40,8 +40,8 @@ InferBraid 把**配置发布**和**推理流量**分开处理，把路由分成�
 ## 配置发布路径
 
 1. **保存草稿**：通过 Dashboard 或 Admin API 写入声明。使用 API 返回的 revision 防止并发编辑互相覆盖；保存并不改变流量。
-2. **预览**：对 `POST /admin/v1/releases/preview` 提交发布组和选中的版本。控制面编译计划并解析依赖；预览不会生效。
-3. **发布和预热**：用稳定的请求 ID 提交 `POST /admin/v1/releases`。相关的在服数据面校验实现并预热候选，拒绝预热会阻止本次发布，已经生效的计划不被替换。
+2. **预览**：对 `POST /admin/v1/releases/preview` 提交固定的 requestId、发布组、基线和选中的版本。控制面编译计划并解析依赖；预览不会生效。
+3. **发布和预热**：保持预览输入不变，附上 previewRef 提交 `POST /admin/v1/releases`。响应丢失时用 releaseGroup 和 requestId 通过 `GET /admin/v1/release-requests` 查询。相关的在服数据面校验实现并预热候选，拒绝预热会阻止本次发布，已经生效的计划不被替换。
 4. **提交、应用和入流**：控制面在门禁通过后提交，数据面应用并获准入流。用 `GET /admin/v1/releases/{id}`、`GET /admin/v1/status` 查看状态，用推理监听的 `/readyz` 检查本实例是否接流量。
 
 计划切换影响新请求。在途请求保留原计划和插件实例引用，仍受撤销规则约束。回滚通过新发布完成，不能恢复已撤销的版本。

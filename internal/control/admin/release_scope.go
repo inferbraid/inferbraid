@@ -173,6 +173,9 @@ func guardReplacement(ctx context.Context, tx store.Txn, state *registryState, g
 			// A deleted declaration may disappear from a replacement, but its
 			// namespace and read permission were still checked above.
 			if _, err := tx.Get(ctx, k); err == nil {
+				if g.AllowCRDSource && req.Inventory != nil {
+					continue
+				}
 				historical = true
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return err
@@ -184,6 +187,9 @@ func guardReplacement(ctx context.Context, tx store.Txn, state *registryState, g
 	// Replaying an old key must not bypass the original baseline or
 	// dependency scope after the desired pointer has moved.
 	if record, ok := l.Releases[req.RequestID]; ok && req.RequestID != "" {
+		if action == adminv1.PermissionReleasePreview {
+			return &adminv1.APIError{Code: adminv1.ErrorConflict, Status: http.StatusConflict}
+		}
 		original, err := planv1.DecodeJSON(record.Plan)
 		if err != nil || record.ReleaseGroup != group || record.ReleaseID != req.RequestID ||
 			record.WriterGeneration != PublicationGeneration(ctx) || !planAllowed(original, check) ||
@@ -207,7 +213,7 @@ func guardReplacement(ctx context.Context, tx store.Txn, state *registryState, g
 				return errScope
 			}
 		}
-	} else if action == adminv1.PermissionReleasePreview && req.BaseRevision != l.DesiredRevision {
+	} else if (action == adminv1.PermissionReleasePreview || candidate != nil) && req.BaseRevision != l.DesiredRevision {
 		return &adminv1.APIError{Code: adminv1.ErrorConflict, Status: http.StatusConflict}
 	}
 	if !historical {
@@ -267,11 +273,19 @@ func writeReleaseError(w http.ResponseWriter, err error) {
 	writeAPIError(w, &adminv1.APIError{Code: api.Code, Status: api.Status, Message: "release request rejected"})
 }
 
-func (s *Server) previewScope(ctx context.Context, r adminv1.PreviewRequest, p planv1.Plan) error {
+func (s *Server) previewScope(ctx context.Context, r adminv1.PreviewRequest, p planv1.Plan, ref *string) error {
 	done := errors.New("preview complete")
 	err := s.Store.Txn(ctx, func(tx store.Txn) error {
-		if err := GuardCandidate(ctx, tx, adminv1.ReleaseRequest{ReleaseGroup: r.ReleaseGroup, BaseRevision: r.BaseRevision, Selections: r.Selections}, p); err != nil {
+		req := adminv1.ReleaseRequest{RequestID: r.RequestID, ReleaseGroup: r.ReleaseGroup, BaseRevision: r.BaseRevision, Selections: r.Selections}
+		if err := GuardCandidate(ctx, tx, req, p); err != nil {
 			return err
+		}
+		if r.RequestID != "" {
+			var err error
+			*ref, err = intentRef(ctx, tx, requestGrant(ctx), req, p)
+			if err != nil {
+				return err
+			}
 		}
 		return done
 	})

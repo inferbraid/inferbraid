@@ -8,6 +8,7 @@ import (
 
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/sdk/go/store"
 )
 
@@ -31,6 +32,13 @@ func TestCandidateScopeRechecksImplicitReferencesAndLiveGrant(t *testing.T) {
 	}
 	req := adminv1.ReleaseRequest{RequestID: "test", ReleaseGroup: "default", Selections: []adminv1.ResourceSelection{{Namespace: "a", Kind: "Entry", Name: "chat", Revision: "1"}}}
 	p := planv1.Plan{ReleaseGroup: "default", SelectedDeclarations: []planv1.ResourceVersion{planv1.ResourceVersion(req.Selections[0])}}
+	if err := st.Txn(r.Context(), func(tx store.Txn) error {
+		var err error
+		req.PreviewRef, err = intentRef(r.Context(), tx, requestGrant(r.Context()), req, p)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	check := func(candidate planv1.Plan, want error) {
 		t.Helper()
 		err := st.Txn(r.Context(), func(tx store.Txn) error { return GuardCandidate(r.Context(), tx, req, candidate) })
@@ -63,5 +71,27 @@ func TestCandidateScopeRechecksImplicitReferencesAndLiveGrant(t *testing.T) {
 	after, err := st.(store.Lister).List(ctx, store.ListFilter{})
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("denied transaction mutated state", err)
+	}
+}
+
+func TestWriterInventoryAndGroupAdmission(t *testing.T) {
+	k := store.Key{Namespace: "default", Kind: "credential", Name: "model"}
+	sel := inventorySelection(receipt{Key: k, Revision: "v1"})
+	if sel.Kind != "Credential" || selectionKey(sel) != k {
+		t.Fatalf("inventory kind %q", sel.Kind)
+	}
+	m := release.MemberRecord{InstanceID: "a", SessionGeneration: "s", State: release.MemberReady, AdmissionGeneration: "g", AdmissionRevision: "r", AppliedRevision: "r", AppliedPlanDigest: "d"}
+	s := release.Snapshot{CommittedRevision: "r", CommittedPlanDigest: "d", Members: map[string]release.MemberRecord{"a": m}}
+	m.InstanceID = "b"
+	m.AwaitingApply = true
+	s.Members["b"] = m
+	m.State = release.MemberUnknown
+	s.Members["c"] = m
+	if got := groupAdmission(s); got.AdmittedMembers != 2 || got.AppliedMembers != 1 {
+		t.Fatal(got)
+	}
+	s.CommittedPlanDigest = "new"
+	if groupAdmission(s).AppliedMembers != 0 {
+		t.Fatal("stale digest counted")
 	}
 }

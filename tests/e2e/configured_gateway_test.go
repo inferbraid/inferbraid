@@ -17,6 +17,8 @@ import (
 	adminv1 "github.com/inferbraid/inferbraid/api/admin/v1"
 	"github.com/inferbraid/inferbraid/internal/app"
 	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
+
+	"github.com/inferbraid/inferbraid/internal/testutil"
 	"github.com/inferbraid/inferbraid/internal/testutil/mockopenai"
 )
 
@@ -517,6 +519,10 @@ func waitAdmitted(t *testing.T, client *http.Client, adminURL, revision string) 
 
 func adminRequest(t *testing.T, client *http.Client, method, target, ifMatch string, value any) *http.Response {
 	t.Helper()
+	if req, ok := value.(adminv1.ReleaseRequest); ok && req.PreviewRef == "" {
+		value = testutil.PreviewSubmission(t, client, target, req, adminRequest)
+	}
+
 	var body io.Reader
 	if value != nil {
 		raw, err := json.Marshal(value)

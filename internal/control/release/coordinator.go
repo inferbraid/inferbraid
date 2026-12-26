@@ -71,14 +71,15 @@ type ReleaseRequest struct { //nolint:revive // Preserve the established exporte
 	RequestID string
 	// InputFingerprint binds the normalized Admin submission to this release.
 	// Retrying the same key and content must reuse the original record.
-	InputFingerprint    string
-	BaseRevision        string
-	CandidateRevision   string
-	PlanDigest          string
-	Plan                []byte
-	WarmDeadline        time.Time
-	RevocationWatermark uint64
-	WriterGeneration    uint64
+	InputFingerprint         string
+	AuthorizationFingerprint string
+	BaseRevision             string
+	CandidateRevision        string
+	PlanDigest               string
+	Plan                     []byte
+	WarmDeadline             time.Time
+	RevocationWatermark      uint64
+	WriterGeneration         uint64
 	// Authorize runs under the group lock, before replay and acceptance.
 	Authorize func(context.Context, store.Txn) error
 	// FenceBindings runs only for a new candidate, inside the acceptance transaction.
@@ -101,23 +102,24 @@ type GateMember struct {
 
 // ReleaseRecord is the durable authoritative release record.
 type ReleaseRecord struct { //nolint:revive // Preserve the established exported API name.
-	ReleaseID           string                     `json:"releaseId"`
-	WriterGeneration    uint64                     `json:"writerGeneration,omitempty"`
-	RequestID           string                     `json:"requestId,omitempty"`
-	InputFingerprint    string                     `json:"inputFingerprint,omitempty"`
-	ReleaseGroup        string                     `json:"releaseGroup"`
-	BaseRevision        string                     `json:"baseRevision"`
-	CandidateRevision   string                     `json:"candidateRevision"`
-	PlanDigest          string                     `json:"planDigest"`
-	Plan                []byte                     `json:"plan,omitempty"`
-	WarmDeadline        time.Time                  `json:"warmDeadline"`
-	RevocationWatermark uint64                     `json:"revocationWatermark"`
-	Status              Status                     `json:"status"`
-	FailureReason       string                     `json:"failureReason,omitempty"`
-	Gate                map[string]GateMember      `json:"gate"`
-	PreparedACKs        map[string]syncv1.Prepared `json:"preparedAcks"`
-	History             []StatusEvent              `json:"history"`
-	CommittedAt         *time.Time                 `json:"committedAt,omitempty"`
+	ReleaseID                string                     `json:"releaseId"`
+	WriterGeneration         uint64                     `json:"writerGeneration,omitempty"`
+	RequestID                string                     `json:"requestId,omitempty"`
+	InputFingerprint         string                     `json:"inputFingerprint,omitempty"`
+	AuthorizationFingerprint string                     `json:"authorizationFingerprint,omitempty"`
+	ReleaseGroup             string                     `json:"releaseGroup"`
+	BaseRevision             string                     `json:"baseRevision"`
+	CandidateRevision        string                     `json:"candidateRevision"`
+	PlanDigest               string                     `json:"planDigest"`
+	Plan                     []byte                     `json:"plan,omitempty"`
+	WarmDeadline             time.Time                  `json:"warmDeadline"`
+	RevocationWatermark      uint64                     `json:"revocationWatermark"`
+	Status                   Status                     `json:"status"`
+	FailureReason            string                     `json:"failureReason,omitempty"`
+	Gate                     map[string]GateMember      `json:"gate"`
+	PreparedACKs             map[string]syncv1.Prepared `json:"preparedAcks"`
+	History                  []StatusEvent              `json:"history"`
+	CommittedAt              *time.Time                 `json:"committedAt,omitempty"`
 
 	// Derived from the immutable Plan bytes; never separately persisted.
 	compatibility planCompatibility
@@ -345,21 +347,22 @@ func (c *Coordinator) BeginRelease(ctx context.Context, req ReleaseRequest) (Rel
 		}
 		now := time.Now().UTC()
 		record := &ReleaseRecord{
-			ReleaseID:           req.ReleaseID,
-			WriterGeneration:    req.WriterGeneration,
-			RequestID:           req.RequestID,
-			InputFingerprint:    req.InputFingerprint,
-			ReleaseGroup:        c.ReleaseGroup,
-			BaseRevision:        req.BaseRevision,
-			CandidateRevision:   req.CandidateRevision,
-			PlanDigest:          req.PlanDigest,
-			Plan:                append([]byte(nil), req.Plan...),
-			compatibility:       compatibility,
-			WarmDeadline:        req.WarmDeadline,
-			RevocationWatermark: req.RevocationWatermark,
-			Status:              StatusWarming,
-			Gate:                make(map[string]GateMember),
-			PreparedACKs:        make(map[string]syncv1.Prepared),
+			ReleaseID:                req.ReleaseID,
+			WriterGeneration:         req.WriterGeneration,
+			RequestID:                req.RequestID,
+			InputFingerprint:         req.InputFingerprint,
+			AuthorizationFingerprint: req.AuthorizationFingerprint,
+			ReleaseGroup:             c.ReleaseGroup,
+			BaseRevision:             req.BaseRevision,
+			CandidateRevision:        req.CandidateRevision,
+			PlanDigest:               req.PlanDigest,
+			Plan:                     append([]byte(nil), req.Plan...),
+			compatibility:            compatibility,
+			WarmDeadline:             req.WarmDeadline,
+			RevocationWatermark:      req.RevocationWatermark,
+			Status:                   StatusWarming,
+			Gate:                     make(map[string]GateMember),
+			PreparedACKs:             make(map[string]syncv1.Prepared),
 			History: []StatusEvent{
 				{Status: StatusAccepted, At: now},
 				{Status: StatusValidated, At: now},
@@ -1252,7 +1255,8 @@ func sameReleaseContent(record *ReleaseRecord, req ReleaseRequest) bool {
 	// WarmDeadline is server-generated, never caller input. A retry must reuse
 	// the stored deadline instead of treating a freshly generated value as a
 	// conflicting submission.
-	return record.BaseRevision == req.BaseRevision &&
+	return record.AuthorizationFingerprint == req.AuthorizationFingerprint && record.InputFingerprint == req.InputFingerprint &&
+		record.BaseRevision == req.BaseRevision &&
 		record.CandidateRevision == req.CandidateRevision &&
 		record.PlanDigest == req.PlanDigest &&
 		bytes.Equal(record.Plan, req.Plan) &&

@@ -155,15 +155,17 @@ func (s *releaseSubmitter) Submit(
 	}
 	releaseID := request.RequestID
 	record, err := s.coordinator.BeginRelease(ctx, release.ReleaseRequest{
-		ReleaseID:         releaseID,
-		RequestID:         request.RequestID,
-		BaseRevision:      request.BaseRevision,
-		CandidateRevision: plan.Revision,
-		PlanDigest:        plan.Digest,
-		Plan:              raw,
-		WarmDeadline:      time.Now().UTC().Add(30 * time.Second),
-		WriterGeneration:  admin.PublicationGeneration(ctx),
-		Authorize:         func(ctx context.Context, tx store.Txn) error { return admin.GuardCandidate(ctx, tx, request, plan) },
+		ReleaseID:                releaseID,
+		InputFingerprint:         admin.ReleaseFingerprint(request),
+		AuthorizationFingerprint: admin.PublicationScope(ctx),
+		RequestID:                request.RequestID,
+		BaseRevision:             request.BaseRevision,
+		CandidateRevision:        plan.Revision,
+		PlanDigest:               plan.Digest,
+		Plan:                     raw,
+		WarmDeadline:             time.Now().UTC().Add(30 * time.Second),
+		WriterGeneration:         admin.PublicationGeneration(ctx),
+		Authorize:                func(ctx context.Context, tx store.Txn) error { return admin.GuardCandidate(ctx, tx, request, plan) },
 		FenceBindings: func(ctx context.Context, tx store.Txn) error {
 			return ctrldiscovery.FenceReleaseBindings(ctx, tx, plan)
 		},

@@ -42,7 +42,7 @@ func TestDashboardPublishContract(t *testing.T) {
 		{Namespace: "default", Kind: "pool", Name: "pool-a", Revision: revisions.poolA},
 		{Namespace: "default", Kind: "pool", Name: "pool-b", Revision: revisions.poolB},
 	}
-	preview := adminv1.PreviewRequest{ReleaseGroup: got.ReleaseGroup, BaseRevision: got.DesiredRevision, Selections: selected}
+	preview := adminv1.PreviewRequest{RequestID: "dashboard-request", ReleaseGroup: got.ReleaseGroup, BaseRevision: got.DesiredRevision, Selections: selected}
 	var plan adminv1.PreviewResponse
 	jsonDashboardAdmin(t, client, process.adminURL+"/admin/v1/releases/preview", preview, http.StatusOK, &plan)
 	if len(plan.Plan.AuthorizedRoutes) != 1 || plan.Plan.AuthorizedRoutes[0].RouteKey != "mock-gpt" {
@@ -72,7 +72,7 @@ func TestDashboardPublishContract(t *testing.T) {
 	}
 
 	request := adminv1.ReleaseRequest{
-		RequestID: "dashboard-request", ReleaseGroup: got.ReleaseGroup,
+		PreviewRef: plan.PreviewRef, RequestID: "dashboard-request", ReleaseGroup: got.ReleaseGroup,
 		BaseRevision: got.DesiredRevision, Selections: selected,
 	}
 	var published adminv1.Release
