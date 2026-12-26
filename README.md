@@ -4,7 +4,7 @@
 
 <h1 align="center">InferBraid</h1>
 
-<p align="center"><strong>One model name for self-hosted inference and hosted model APIs.</strong></p>
+<p align="center"><strong>An all-in-one AI inference gateway with pluggable routing, rate limiting, and observability.</strong></p>
 
 <p align="center">
   <a href="#getting-started">Quickstart</a> ·
