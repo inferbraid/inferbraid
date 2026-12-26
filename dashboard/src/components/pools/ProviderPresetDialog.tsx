@@ -1,3 +1,4 @@
+import { useFormCopy } from '../formCopy'
 import { useEffect, useState, type FormEvent } from 'react'
 import type { BackendPoolSpec, BuiltinPluginInfo, Endpoint, ListedResource, StagePipeline } from '../../api/types'
 import { knownNamespaces, namesInNamespace, withCurrent } from '../../lib/catalog'
@@ -26,6 +27,7 @@ export interface ProviderPresetDialogProps {
 export function ProviderPresetDialog({
   resources, builtinPlugins, initialPreset, onCreate, onClose,
 }: ProviderPresetDialogProps) {
+  const { copy, known } = useFormCopy()
   const starting = typeof initialPreset === 'string' ? providerPresetById(initialPreset) : initialPreset
   const [preset, setPreset] = useState<ProviderPreset | null>(starting ?? null)
   const [step, setStep] = useState<'presets' | 'edit'>(starting ? 'edit' : 'presets')
@@ -77,14 +79,14 @@ export function ProviderPresetDialog({
     if (!preset || busy) return
     setError(null)
     if (!/^[^\s/\\]+$/u.test(name) || name === '.' || name === '..') {
-      setError('Enter a resource name without spaces or slashes.')
+      setError(copy("Enter a resource name without spaces or slashes."))
       return
     }
     const resolvedEndpoints = external
       ? [{ id: newEndpointID(), generation: '1', address: address.trim(), selectable: true }]
       : endpoints.map((item) => ({ ...item, address: item.address.trim() })).filter((item) => item.address)
     if (!external && !upstreamModel.trim()) {
-      setError('upstreamModel is required for self-hosted presets.')
+      setError(copy("upstreamModel is required for self-hosted presets."))
       return
     }
     const specInput = {
@@ -106,7 +108,7 @@ export function ProviderPresetDialog({
     try {
       await onCreate(resource)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save the pool draft.')
+      setError(err instanceof Error ? err.message : copy("Could not save the pool draft."))
     } finally {
       setBusy(false)
     }
@@ -117,29 +119,29 @@ export function ProviderPresetDialog({
       open
       wide
       busy={busy}
-      title={step === 'edit' ? 'New backend pool' : 'Provider presets'}
+      title={step === 'edit' ? copy("New backend pool") : copy("Provider presets")}
       subtitle={step === 'edit' && preset
-        ? `${preset.label} · prefilled standard BackendPoolSpec draft; nothing is live until you publish.`
-        : 'Choose an external API provider or a self-hosted engine to open a prefilled pool editor.'}
-      step={step === 'edit' && preset ? `Preset · ${preset.label}` : 'Step 1 of 2 · choose a preset'}
+        ? copy('{0} · prefilled standard BackendPoolSpec draft; nothing is live until you publish.', known(preset.label)!)
+        : copy("Choose an external API provider or a self-hosted engine to open a prefilled pool editor.")}
+      step={step === 'edit' && preset ? copy('Preset · {0}', known(preset.label)!) : copy("Step 1 of 2 · choose a preset")}
       onBack={step === 'edit' ? () => setStep('presets') : undefined}
-      backLabel="← Reselect preset"
+      backLabel={copy("← Reselect preset")}
       titleId="provider-preset-title"
       testId="provider-preset-dialog"
       onSubmit={step === 'edit' ? submit : undefined}
-      primaryLabel={step === 'edit' ? 'Save draft' : undefined}
+      primaryLabel={step === 'edit' ? copy("Save draft") : undefined}
       primaryDisabled={step === 'edit' && (!name.trim() || (external ? !address.trim() : !upstreamModel.trim()))}
-      secondaryLabel="Cancel"
+      secondaryLabel={copy("Cancel")}
       footerNote={step === 'edit'
-        ? 'Saving writes a standard BackendPoolSpec draft. Go to Releases to preview and publish.'
-        : 'Pick a provider to open the prefilled pool editor.'}
+        ? copy("Saving writes a standard BackendPoolSpec draft. Go to Releases to preview and publish.")
+        : copy("Pick a provider to open the prefilled pool editor.")}
       onClose={onClose}
     >
       {step === 'presets' ? (
         <div className="stack gap-4" data-testid="provider-preset-list">
           {(['external', 'self_hosted'] as const).map((group) => (
             <section key={group} className="stack gap-2">
-              <h3 className="text-sm font-semibold">{group === 'external' ? 'External API providers' : 'Self-hosted engines'}</h3>
+              <h3 className="text-sm font-semibold">{group === 'external' ? copy("External API providers") : copy("Self-hosted engines")}</h3>
               <div className="grid gap-2 sm:grid-cols-2">
                 {providerPresets.filter((item) => item.group === group).map((item) => (
                   <button
@@ -149,8 +151,8 @@ export function ProviderPresetDialog({
                     data-testid={`provider-preset-${item.id}`}
                     onClick={() => applyPreset(item)}
                   >
-                    <span className="font-semibold text-slate-950">{item.label}</span>
-                    <span className="muted text-xs">{item.description}</span>
+                    <span className="font-semibold">{known(item.label)}</span>
+                    <span className="muted text-xs">{known(item.description)}</span>
                   </button>
                 ))}
               </div>
@@ -161,84 +163,84 @@ export function ProviderPresetDialog({
         <fieldset className="stack gap-4" disabled={busy} data-testid="provider-preset-form">
           <div className="grid-2">
             <label>
-              Namespace
+              {copy("Namespace")}
               <select value={namespace} onChange={(event) => { setNamespace(event.target.value); setCredentialRef('') }}>
                 {namespaces.map((item) => <option key={item} value={item}>{item}</option>)}
               </select>
             </label>
             <label>
-              Name
+              {copy("Name")}
               <input value={name} onChange={(event) => setName(event.target.value)} data-testid="field-preset-name" required />
             </label>
           </div>
-          <p className="hint" data-testid="preset-auth-hint">{preset.authHint}</p>
+          <p className="hint" data-testid="preset-auth-hint">{known(preset.authHint)}</p>
           {external ? (
             <>
               <label>
-                Upstream base URL
+                {copy("Upstream base URL")}
                 <input type="url" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="https://api.example.test" data-testid="field-preset-endpoint" required />
               </label>
               <NameSelect
-                label="Credential name"
+                label={copy("Credential name")}
                 values={withCurrent(credentials, [credentialRef])}
                 value={credentialRef}
                 allowEmpty
-                emptyLabel="No upstream authentication"
+                emptyLabel={copy("No upstream authentication")}
                 testId="field-preset-credential"
-                hint="Same namespace only; the secret itself is never shown here."
+                hint={copy("Same namespace only; the secret itself is never shown here.")}
                 onChange={setCredentialRef}
               />
-              <p className="muted text-xs">External pools skip L2. Probe and Sync Models are available from the pool row actions after saving.</p>
+              <p className="muted text-xs">{copy("External pools skip L2. Probe and Sync Models are available from the pool row actions after saving.")}</p>
             </>
           ) : (
             <>
               <label>
-                Upstream model
+                {copy("Upstream model")}
                 <input value={upstreamModel} onChange={(event) => setUpstreamModel(event.target.value)} data-testid="field-preset-upstream-model" required />
               </label>
               <div className="stack gap-2">
-                <p className="font-medium text-sm">Replica endpoints</p>
+                <p className="font-medium text-sm">{copy("Replica endpoints")}</p>
                 {endpoints.map((endpoint, index) => (
                   <div key={index} className="stack gap-2 rounded-lg border border-slate-200 p-3">
                     <div className="flex items-end gap-2">
                       <label className="min-w-0 flex-1">
-                        Endpoint URL
+                        {copy("Endpoint URL")}
                         <input value={endpoint.address} placeholder="http://127.0.0.1:8000" data-testid={`field-preset-endpoint-${index}`} onChange={(event) => updateEndpoint(index, { address: event.target.value })} />
                       </label>
                       {endpoints.length > 1 ? (
-                        <button type="button" className="btn" onClick={() => setEndpoints((prev) => prev.filter((_, at) => at !== index))}>Remove</button>
+                        <button type="button" className="btn" onClick={() => setEndpoints((prev) => prev.filter((_, at) => at !== index))}>{copy("Remove")}</button>
                       ) : null}
                     </div>
                     <div className="grid gap-2 sm:grid-cols-2">
                       <label>
-                        Endpoint ID
+                        {copy("Endpoint ID")}
                         <input value={endpoint.id} onChange={(event) => updateEndpoint(index, { id: event.target.value })} />
                       </label>
                       <label className="choice">
                         <input type="checkbox" checked={endpoint.selectable} onChange={(event) => updateEndpoint(index, { selectable: event.target.checked })} />
-                        <span>Selectable</span>
+                        <span>{copy("Selectable")}</span>
                       </label>
                     </div>
                   </div>
                 ))}
-                <button type="button" className="btn" data-testid="add-preset-endpoint" onClick={() => setEndpoints((prev) => [...prev, { id: newEndpointID(prev), generation: '1', address: '', selectable: true }])}>Add endpoint</button>
+                <button type="button" className="btn" data-testid="add-preset-endpoint" onClick={() => setEndpoints((prev) => [...prev, { id: newEndpointID(prev), generation: '1', address: '', selectable: true }])}>{copy("Add endpoint")}</button>
               </div>
               <NameSelect
-                label="Credential name"
+                label={copy("Credential name")}
                 values={withCurrent(credentials, [credentialRef])}
                 value={credentialRef}
                 allowEmpty
-                emptyLabel="No upstream authentication"
+                emptyLabel={copy("No upstream authentication")}
                 onChange={setCredentialRef}
               />
               <PluginMountSelector
-                label="Metrics collectors"
+                label={copy("Metrics collectors")}
                 catalog={builtinPlugins}
                 category="metrics"
                 stages={[METRICS_STAGE]}
                 mounts={metrics}
                 onChange={setMetrics}
-                description="Only publishable metrics_collector / CollectSignals plugins from the Admin catalog."
+                description={copy("Only publishable metrics_collector / CollectSignals plugins from the Admin catalog.")}
                 testId="preset-metrics-collectors"
               />
               <L2StageEditor pipeline={l2Pipeline} builtinPlugins={builtinPlugins} onChange={setL2Pipeline} />

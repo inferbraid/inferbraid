@@ -1,9 +1,11 @@
+import { useFormCopy } from '../formCopy'
 import { useLayoutEffect, useState } from 'react'
 import type { AdminClient } from '../../api/client'
 import type { Release } from '../../api/types'
 
 export function ReleaseLink({ id, releaseGroup }: Pick<Release, 'id' | 'releaseGroup'>) {
-  return <a className="btn btn-secondary" href={`?${new URLSearchParams({ releaseId: id, releaseGroup })}`} target="_blank" rel="noreferrer">Release link</a>
+  const { copy } = useFormCopy()
+  return <a className="btn btn-secondary" href={`?${new URLSearchParams({ releaseId: id, releaseGroup })}`} target="_blank" rel="noreferrer">{copy("Release link")}</a>
 }
 
 type Evidence = { target: string; desired?: string; applied?: string }
@@ -11,6 +13,7 @@ type Evidence = { target: string; desired?: string; applied?: string }
 export function ReleaseDetail({ client, id, group, onSignOut }: {
   client: AdminClient; id: string; group: string; onSignOut: () => void
 }) {
+  const { copy } = useFormCopy()
   const [view, setView] = useState<Evidence | null>()
   const [refresh, reload] = useState(0)
   useLayoutEffect(() => {
@@ -31,14 +34,14 @@ export function ReleaseDetail({ client, id, group, onSignOut }: {
     return () => { active = false }
   }, [client, id, group, refresh])
   return <main className="panel panel-body mx-auto mt-16 max-w-lg stack gap-3">
-    <h1>Release <code>{id}</code></h1>
-    {view === undefined ? 'Checking release…' : view === null ? <p role="alert">Release unavailable</p> :
-      <dl><dt>Release group</dt><dd>{group}</dd>
-        <dt>This release target</dt><dd>{view.target}</dd>
-        <dt>Current desired revision</dt><dd>{view.desired || 'Unknown'}</dd>
-        <dt>Locally applied revision</dt><dd>{view.applied || 'Unknown'}</dd>
+    <h1>{copy("Release")} <code>{id}</code></h1>
+    {view === undefined ? copy("Checking release…") : view === null ? <p role="alert">{copy("Release unavailable")}</p> :
+      <dl><dt>{copy("Release group")}</dt><dd>{group}</dd>
+        <dt>{copy("This release target")}</dt><dd>{view.target}</dd>
+        <dt>{copy("Current desired revision")}</dt><dd>{view.desired || copy("Unknown")}</dd>
+        <dt>{copy("Locally applied revision")}</dt><dd>{view.applied || copy("Unknown")}</dd>
       </dl>}
-    <button className="btn" onClick={() => reload(n => n + 1)}>Refresh</button>
-    <button onClick={onSignOut}>Sign out</button>
+    <button className="btn" onClick={() => reload(n => n + 1)}>{copy("Refresh")}</button>
+    <button onClick={onSignOut}>{copy("Sign out")}</button>
   </main>
 }

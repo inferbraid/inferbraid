@@ -1,3 +1,4 @@
+import { useFormCopy } from './formCopy'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Check, ChevronRight } from 'lucide-react'
 import type { BuiltinPluginInfo, ListedResource } from '../api/types'
@@ -31,6 +32,7 @@ interface PolicyWizardProps {
 }
 
 export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGoPublish, onClose }: PolicyWizardProps) {
+  const { copy, known } = useFormCopy()
   const dialog = useRef<HTMLDialogElement>(null)
   const [stepIndex, setStepIndex] = useState(0)
   const [namespace, setNamespace] = useState('default')
@@ -85,9 +87,9 @@ export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGo
       setStepIndex((i) => i + 1)
     } catch (err) {
       if (err instanceof AdminAPIError && err.status === 412) {
-        setError('A resource with that name already exists. Choose a different name.')
+        setError(copy("A resource with that name already exists. Choose a different name."))
       } else {
-        setError(err instanceof Error ? err.message : 'Could not save this step.')
+        setError(err instanceof Error ? err.message : copy("Could not save this step."))
       }
     } finally {
       setBusy(false)
@@ -103,12 +105,12 @@ export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGo
     >
       <div className="stack gap-4" data-testid="policy-wizard">
         <div>
-          <h2 id="policy-wizard-title">Add routing policy</h2>
+          <h2 id="policy-wizard-title">{copy("Add routing policy")}</h2>
           <p className="muted mt-1">
-            Guided setup for a basic route. Each step saves a draft; traffic changes only after Publish.
+            {copy("Guided setup for a basic route. Each step saves a draft; traffic changes only after Publish.")}
           </p>
         </div>
-        <ol className="flex flex-wrap gap-2" aria-label="Wizard steps">
+        <ol className="flex flex-wrap gap-2" aria-label={copy("Wizard steps")}>
           {steps.map((item, index) => {
             const active = index === stepIndex
             const complete = Boolean(done[item.id]) || (item.id === 'credential' && skipCredential && index < stepIndex)
@@ -120,8 +122,8 @@ export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGo
                 }`}
               >
                 {complete ? <Check size={12} aria-hidden="true" /> : <span className="tabular-nums">{index + 1}</span>}
-                {item.title}
-                {item.optional ? <span className="font-normal opacity-70">(optional)</span> : null}
+                {known(item.title)}
+                {item.optional ? <span className="font-normal opacity-70">{copy("(optional)")}</span> : null}
               </li>
             )
           })}
@@ -130,43 +132,46 @@ export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGo
         {step.id === 'publish' ? (
           <div className="stack">
             <p className="banner">
-              Drafts ready{done.route ? <> for route <code>{namespace}/{done.route}</code></> : null}.
+              {copy("Drafts ready")}{done.route ? <> {copy("for route")} <code>{namespace}/{done.route}</code></> : null}.
               Open Publish, run Preview to lock the selection, then Publish.
             </p>
             <ul className="muted space-y-1 text-sm">
-              {done.credential && done.credential !== '(skipped)' ? <li>Credential: {done.credential}</li> : null}
-              {done.pool ? <li>Pool: {done.pool}</li> : null}
-              {done.entry ? <li>Entry: {done.entry}</li> : null}
-              {done.route ? <li>Route: {done.route}</li> : null}
+              {done.credential && done.credential !== '(skipped)' ? <li>{copy("Credential:")} {done.credential}</li> : null}
+              {done.pool ? <li>{copy("Pool:")} {done.pool}</li> : null}
+              {done.entry ? <li>{copy("Entry:")} {done.entry}</li> : null}
+              {done.route ? <li>{copy("Route:")} {done.route}</li> : null}
             </ul>
             <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">
-              <button type="button" className="btn" onClick={onClose}>Stay on Resources</button>
+              <button type="button" className="btn" onClick={onClose}>{copy("Stay on Resources")}</button>
               <button
                 type="button"
                 className="btn btn-primary"
                 data-testid="wizard-go-publish"
                 onClick={() => { onClose(); onGoPublish() }}
               >
-                Go to Publish <ChevronRight size={15} aria-hidden="true" />
+                {copy("Go to Publish")} <ChevronRight size={15} aria-hidden="true" />
               </button>
             </div>
           </div>
         ) : (
           <form className="stack gap-4" onSubmit={submitStep} aria-busy={busy}>
-            <p className="muted text-sm">{step.help}</p>
+            <p className="muted text-sm">{known(step.help)}</p>
             <fieldset className="grid-2" disabled={busy}>
               <label>
-                Namespace
-                <input required value={namespace} onChange={(e) => setNamespace(e.target.value)} />
+                {copy("Namespace")}
+                <input required list="policy-namespaces" value={namespace} onChange={(e) => setNamespace(e.target.value)} />
+                <datalist id="policy-namespaces">
+                  {Array.from(new Set(resources.map(resource => resource.meta.namespace))).map(name => <option key={name} value={name} />)}
+                </datalist>
               </label>
               {step.id === 'credential' ? (
                 <>
                   <label>
-                    Credential name
+                    {copy("Credential name")}
                     <input name="name" required defaultValue="upstream-key" />
                   </label>
                   <label className="sm:col-span-2">
-                    Credential material
+                    {copy("Credential material")}
                     <input name="material" type="password" autoComplete="off" spellCheck={false} required={!skipCredential} disabled={skipCredential} />
                   </label>
                   <label className="choice sm:col-span-2">
@@ -175,14 +180,14 @@ export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGo
                       checked={skipCredential}
                       onChange={(e) => setSkipCredential(e.target.checked)}
                     />
-                    <span>Skip credential (no upstream authentication)</span>
+                    <span>{copy("Skip credential (no upstream authentication)")}</span>
                   </label>
                 </>
               ) : null}
               {step.id === 'pool' ? (
                 <>
                   <label>
-                    Pool name
+                    {copy("Pool name")}
                     <input name="name" required defaultValue="backend" />
                   </label>
                   <input type="hidden" name="poolKind" value={poolKind} />
@@ -191,10 +196,10 @@ export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGo
                   <input type="hidden" name="operation" value="openai.chat" />
                   <input type="hidden" name="streaming" value="on" />
                   <label>
-                    Pool type
+                    {copy("Pool type")}
                     <select value={poolKind} onChange={(event) => setPoolKind(event.target.value)}>
-                      <option value="self_hosted">Self-hosted</option>
-                      <option value="external">External API</option>
+                      <option value="self_hosted">{copy("Self-hosted")}</option>
+                      <option value="external">{copy("External API")}</option>
                     </select>
                   </label>
                   {poolKind === 'self_hosted' ? (
@@ -202,31 +207,31 @@ export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGo
                       <L2StageEditor pipeline={l2Pipeline} builtinPlugins={builtinPlugins} onChange={setL2Pipeline} />
                     </div>
                   ) : (
-                    <p className="muted sm:col-span-2 text-xs rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
-                      External API pools skip L2. Switch to Self-hosted to choose L2 plugins.
+                    <p className="sm:col-span-2 warn text-xs">
+                      {copy("External API pools skip L2. Switch to Self-hosted to choose L2 plugins.")}
                     </p>
                   )}
                   {done.credential && done.credential !== '(skipped)' ? (
                     <input type="hidden" name="credentialRef" value={done.credential} />
                   ) : null}
                   <label className="sm:col-span-2">
-                    Endpoint URL
+                    {copy("Endpoint URL")}
                     <input name="endpoint" type="url" required placeholder="https://models.example.test/v1" />
                   </label>
                   <label>
-                    Upstream model
-                    <input name="upstreamModel" placeholder="Optional" />
+                    {copy("Upstream model")}
+                    <input name="upstreamModel" placeholder={copy("Optional")} />
                   </label>
                   {!done.credential || done.credential === '(skipped)' ? (
                     <NameSelect
-                      label="Credential name"
+                      label={copy("Credential name")}
                       name="credentialRef"
                       values={localNames('credential')}
                       allowEmpty
-                      emptyLabel="No upstream authentication"
+                      emptyLabel={copy("No upstream authentication")}
                     />
                   ) : (
-                    <p className="muted self-end pb-2 text-xs sm:col-span-1">Uses credential <code>{done.credential}</code></p>
+                    <p className="muted self-end pb-2 text-xs sm:col-span-1">{copy("Uses credential")} <code>{done.credential}</code></p>
                   )}
                 </>
               ) : null}
@@ -234,24 +239,24 @@ export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGo
               {step.id === 'route' ? (
                 <>
                   <label>
-                    Route name
+                    {copy("Route name")}
                     <input name="name" required defaultValue="chat-route" />
                   </label>
                   <label>
-                    Model name
-                    <input name="model" required placeholder="Public model name callers send" />
+                    {copy("Model name")}
+                    <input name="model" required placeholder={copy("Public model name callers send")} />
                   </label>
                   <input type="hidden" name="operation" value="openai.chat" />
                   <label className="sm:col-span-2">
-                    L1 scheduling
+                    {copy("L1 scheduling")}
                     <select name="l1Preset" defaultValue="weights">
-                      <option value="weights">Weighted pool select</option>
-                      <option value="weights-failover">Weighted + failover</option>
+                      <option value="weights">{copy("Weighted pool select")}</option>
+                      <option value="weights-failover">{copy("Weighted + failover")}</option>
                     </select>
                   </label>
                   <input type="hidden" name="failoverMaxAttempts" value="2" />
                   <p className="muted sm:col-span-2 text-xs">
-                    Links entry <code>{done.entry}</code> → pool <code>{done.pool}</code> in namespace <code>{namespace}</code>.
+                    {copy("Links entry")} <code>{done.entry}</code> {copy("→ pool")} <code>{done.pool}</code> {copy("in namespace")} <code>{namespace}</code>.
                   </p>
                 </>
               ) : null}
@@ -259,12 +264,12 @@ export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGo
             {error ? <p className="error" role="alert">{error}</p> : null}
             <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-4">
               <button type="button" className="btn" disabled={busy || stepIndex === 0} onClick={() => { setError(null); setStepIndex((i) => i - 1) }}>
-                Back
+                {copy("Back")}
               </button>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+                <button type="button" className="btn" onClick={onClose} disabled={busy}>{copy("Cancel")}</button>
                 <button type="submit" className="btn btn-primary" disabled={busy}>
-                  {busy ? 'Saving…' : step.id === 'credential' && skipCredential ? 'Skip & continue' : 'Save & continue'}
+                  {busy ? copy("Saving…") : step.id === 'credential' && skipCredential ? copy("Skip & continue") : copy("Save & continue")}
                 </button>
               </div>
             </div>
@@ -276,6 +281,7 @@ export function PolicyWizard({ resources, groups, builtinPlugins, onCreate, onGo
 }
 
 function WizardEntryFields({ groups, builtinPlugins }: { groups: string[]; builtinPlugins?: BuiltinPluginInfo[] }) {
+  const { copy } = useFormCopy()
   const dynamicAuth = authPlugins(builtinPlugins).map(mountActive)
   const dynamicObservers = observerPlugins(builtinPlugins).map(mountActive)
   const authOptions = dynamicAuth.length ? dynamicAuth : [...builtinAuthPlugins]
@@ -287,7 +293,7 @@ function WizardEntryFields({ groups, builtinPlugins }: { groups: string[]; built
   return (
     <>
       <label>
-        Entry name
+        {copy("Entry name")}
         <input name="name" required defaultValue="chat" />
       </label>
       <input type="hidden" name="releaseGroup" value={ring} />
@@ -296,20 +302,20 @@ function WizardEntryFields({ groups, builtinPlugins }: { groups: string[]; built
       <input type="hidden" name="matchMode" value="by_model" />
       <input type="hidden" name="protocol" value="openai-chat@builtin" />
       <label className="sm:col-span-2">
-        Host
-        <input name="host" required defaultValue="*" placeholder="* or chat.example.test" />
+        {copy("Host")}
+        <input name="host" required defaultValue="*" placeholder={copy("* or chat.example.test")} />
       </label>
       <label className="sm:col-span-2">
-        Caller authentication
+        {copy("Caller authentication")}
         <select name="callerAuth" value={auth} onChange={(event) => setAuth(event.target.value)}>
-          <option value="plugin">Require caller API key (public entry)</option>
-          <option value="anonymous">Trusted ingress — anonymous callers</option>
+          <option value="plugin">{copy("Require caller API key (public entry)")}</option>
+          <option value="anonymous">{copy("Trusted ingress — anonymous callers")}</option>
         </select>
       </label>
       {auth === 'plugin' ? (
         <>
           <label className="sm:col-span-2">
-            Authentication plugin
+            {copy("Authentication plugin")}
             <select name="authPlugin" value={plugin} onChange={(event) => setPlugin(event.target.value)}>
               {authOptions.map((item) => <option key={item} value={item}>{item}</option>)}
             </select>
@@ -318,7 +324,7 @@ function WizardEntryFields({ groups, builtinPlugins }: { groups: string[]; built
         </>
       ) : null}
       <fieldset className="choice-card sm:col-span-2">
-        <legend>Observers</legend>
+        <legend>{copy("Observers")}</legend>
         <div className="stack gap-2">
           {observerOptions.map((item) => (
             <label key={item} className="choice">
@@ -329,7 +335,7 @@ function WizardEntryFields({ groups, builtinPlugins }: { groups: string[]; built
         </div>
       </fieldset>
       <p className="muted sm:col-span-2 text-xs">
-        Fixed: listener data, protocol openai-chat@builtin, publish ring <code>{ring}</code>.
+        {copy("Fixed: listener data, protocol openai-chat@builtin, publish ring")} <code>{ring}</code>.
       </p>
     </>
   )
