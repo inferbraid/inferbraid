@@ -23,11 +23,15 @@ Run `bash scripts/test-a4-engine.sh` with Go 1.26.12 and Docker. The script buil
 
 One gateway publishes three revisions against the same mock pair with fixed L1, candidate IDs, generations, equal static weights and top-two weighted Pick. Each arm sends 32 identical synthetic Chat inputs. The baseline has no scorer, the builtin reads queues of 99 and 0, and the UDS scorer prefers A. The test checks each host-generated request seed against the selected target and exactly one upstream call. Only the external arm must produce one matching RPC receipt per request with both candidates and no attributes. Counts vary with host IDs. This verifies development-mode RPC wiring with simulated engines. Receipt I/O excludes this fixture from timing comparisons.
 
+The development catalog uses host-approved configuration fields and mount scope. After the three arms, the fixture stops the required scorer and checks HTTP 503, failure evidence and zero inference calls. It then submits the original static declaration versions through preview and admission, including the route's zero-weight target. One more request must follow weighted Pick on a new revision while the scorer remains down.
+
 ## Host evidence
 
 Join private attribution records by revision, request, attempt and mount where applicable. One `engine_lookup` summarizes the oldest fresh sample or first failed lookup, with metric, source, endpoint, generation and age in milliseconds when known. Withdrawal age dates the withdrawal. Missing means no matching key. Neither fact proves a timeout. `score_skipped` records an empty or degraded optional stage. Other stages may still contribute. `target_selected` identifies the chosen generation before transport. Keep plugin claims separate. Never infer fallback from scores or dropped records.
 
 The host checks two source keys per candidate (maximum 512) under one read lock. Publication uses the existing bounded nonblocking buffer after unlocking. No dynamic candidate fields or external signal protocol.
+
+Restricted execution queries retain their existing projection and scope. Only a trusted host collector can read signal name, source, age and endpoint generation from the private buffer. A lookup endpoint may differ from the selected target.
 
 ## Pending real experiment
 

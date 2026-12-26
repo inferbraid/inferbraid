@@ -52,14 +52,14 @@ func TestRejectDuplicateMountDeclarations(t *testing.T) {
 			}
 		}
 	}
-	good := json.RawMessage(`{"l2Pipeline":{"score":[{"config":{"x":[{"x":9007199254740993},{"x":1}],"X":true}}]}}`)
+	good := json.RawMessage(`{"l2Pipeline":{"score":[{"active":"weighted@builtin","config":{"weights":{"x":9007199254740993,"X":1}}}]}}`)
 	accepted := requestJSONHeaders(t, operator.Handler(), http.MethodPut, ns+"/pools/pool", "operator", "", good, crdHeaders)
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("authorized Operator PUT: %d %s", accepted.Code, accepted.Body)
 	}
 	putRevision(t, server.Handler(), ns+"/pools/pool", good)
 	got := requestJSON(t, server.Handler(), http.MethodGet, ns+"/pools/pool", "test-token", "", nil)
-	if got.Code != http.StatusOK || !bytes.Contains(got.Body.Bytes(), []byte("9007199254740993")) || !bytes.Contains(got.Body.Bytes(), []byte(`"X":true`)) {
+	if got.Code != http.StatusOK || !bytes.Contains(got.Body.Bytes(), []byte("9007199254740993")) || !bytes.Contains(got.Body.Bytes(), []byte(`"X":1`)) {
 		t.Fatalf("config changed: %s", got.Body)
 	}
 }

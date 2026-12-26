@@ -35,6 +35,7 @@ spec:
             - --tls-key-file=/var/run/inferbraid-identity/tls.key
             - --watch-namespace=$(WATCH_NAMESPACE)
             - --release-group=default
+            - --credential-secret=key=token:value
             - --health-address=:8081
           env:
             - name: WATCH_NAMESPACE

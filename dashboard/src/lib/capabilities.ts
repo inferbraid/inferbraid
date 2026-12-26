@@ -24,6 +24,7 @@ export interface Capabilities {
 
 export const telemetryActions = {
   'telemetry.overview': 'telemetry.read',
+  'telemetry.executions': 'telemetry.logs.read',
   'telemetry.logs': 'telemetry.logs.read',
   'telemetry.callerKeyStats': 'telemetry.caller-keys.read',
   'observer.export': 'telemetry.export',
@@ -60,6 +61,13 @@ export function actionIssue(view: Capabilities, key: string, namespace?: string,
   const feature = view.features[key]
   if (feature.supported === false) return unsupported
   if (feature.supported !== true) return unknownSupport
+}
+
+// These read endpoints apply the grant on the server. A grant for any scope
+// permits opening the view, never an unscoped mutation or telemetry lookup.
+export function scopedReadIssue(view: Capabilities, key: string, namespace?: string, group?: string) {
+  const feature = view.features[key]
+  return actionIssue(view, key, namespace || feature?.namespaces?.[0], group || feature?.releaseGroups?.[0])
 }
 
 // An unchanged lease may be renewed without discarding unsaved form edits.

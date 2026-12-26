@@ -100,6 +100,10 @@ func (s *Server) handleTelemetryLogs(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, unavailableError("built-in telemetry is not enabled"))
 		return
 	}
+	if r.URL.Query().Has("requestId") && (namespace == "" || strings.TrimSpace(r.URL.Query().Get("releaseGroup")) == "") {
+		writeAPIError(w, invalidArgumentError("explicit request scope required"))
+		return
+	}
 	from, to, err := telemetryWindow(r)
 	if err != nil {
 		writeAPIError(w, invalidArgumentError(err.Error()))
@@ -143,6 +147,13 @@ func (s *Server) handleTelemetryLogs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeServiceError(w, err)
 		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("requestId"))
+	for _, row := range page.Items {
+		if namespace != "" && row.Namespace != namespace || releaseGroup != "" && row.ReleaseGroup != releaseGroup || id != "" && row.RequestID != id {
+			denied(w)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, page)
 }

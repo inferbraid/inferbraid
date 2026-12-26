@@ -4,6 +4,8 @@
 
 本页列出当前可用的功能和后续方向。**已实现**以表格所述范围为准；**实验性**表示已有部分实现，但还未纳入 Core 正式支持范围；**规划中**不代表承诺交付时间。
 
+[Admin 范围授权、执行证据与插件影响](admin-evidence.zh-CN.md)
+
 [治理评估与投递计数器](governance-evaluation.zh-CN.md)
 
 ## 当前可用
@@ -51,9 +53,13 @@
 
 推理响应在首次写入前附带宿主随机生成的 `X-Request-ID`，覆盖错误、未匹配路由和 SSE。ID 不授予查询权限。宿主可选的内部缓冲区分别记录固定版本的执行、接收者和传输证据。调度可能在工作线程返回前超时。缺失的记录或版本保持未知。缓冲区超限即丢弃，不保证持久交付。
 
+[Node SDK 与代理验证](../examples/node/README.zh-CN.md)覆盖本地已发布 Chat 入口。Dashboard 执行与影响查询需兼容的 Admin 支持。
+
 ### Admin 发布可见范围
 
-`GET /admin/v1/capabilities` 返回短时有效、不可缓存的当前授权视图。除 `telemetry.overview`、`telemetry.logs`、`telemetry.callerKeyStats`、`observer.export` 外，功能键使用动作名。缺少功能键不授予权限，空范围列表需配合全域标志判断。查询能力指内置读取接口，来源版本标识该接口的契约版本。缺少证据时，实际应用、时间覆盖、水位和丢弃数返回 null。暂不支持导出。每次请求均重新鉴权。
+`GET /admin/v1/capabilities` 返回短时有效、不可缓存的当前授权视图。除 `telemetry.overview`、`telemetry.logs`、`telemetry.executions`、`telemetry.callerKeyStats`、`observer.export` 外，功能键使用动作名。缺少功能键不授予权限，空范围列表需配合全域标志判断。查询能力指内置读取接口，来源版本标识该接口的契约版本。缺少证据时，实际应用、时间覆盖、水位和丢弃数返回 null。持有 `telemetry.export` 的调用者只能看到 `observer.export` 在本组授权域中的状态。经核验的已提交计划中，入口匹配且版本固定的外置 ConsumeEvents 挂载证明已启用，当前匹配的有效准入证明已应用。两者均不证明投递、落库或本地可查。每次请求均重新鉴权。
+
+持有组级 `status.read` 时可查询 `GET /admin/v1/release-groups/{group}/status`。组内至少有一个成员，且所有当前会话均已应用相同的提交版本与计划摘要、准入有效时，顶层 `converged` 才为 true。明确未收敛时返回 false。字段缺失表示未知，包括会话过期或本 CP 无法验证会话。全局状态仍需全局权限。
 
 发布详情、创建和重放省略逐实例记录。拆分状态、诊断和发布组状态以 `memberSummary` 返回聚合数。已应用要求匹配已提交版本和摘要，已准入还须就绪且准入同一版本。缺失证据不能当作零。绑定的 Operator 核对组、提交版本和摘要，并要求 `admission` 中准入数与已应用数相等且大于零。原始会话证据仅用于受控验收。历史列表和详情仅投影允许读取的选择项。预览保留 v1 结构，去除执行数据，摘要指向内部候选。投影和历史分页均不能证明完整性。服务端核对持久化基线、新编译的候选、历史目标及其隐式依赖。回滚需同时拥有 `releases.create` 和 `release.rollback`，以新 revision 复现已提交计划。不可变副本缺失时拒绝替换。机器凭据不能访问能力视图、预览、历史列表或回滚。
 

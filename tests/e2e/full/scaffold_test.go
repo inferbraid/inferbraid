@@ -79,7 +79,7 @@ func TestScaffoldScoreRelease(t *testing.T) {
 		pluginv1.RegisterL2Server(server, picker)
 	})
 	catalogFile := filepath.Join(dir, "plugins.json")
-	raw, err := json.Marshal([]map[string]any{{
+	raw, err := developmentCatalog([]map[string]any{{
 		"name": "demo-score", "version": "v1", "implementationId": "example/demo-score/1",
 		"category": "l2", "stages": []string{"Score"}, "socket": scoreSocket,
 	}, {
@@ -93,7 +93,9 @@ func TestScaffoldScoreRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) {
+	storePath := tempStore(t)
+	process := startFullProcess(t, storePath, func(opt *app.ServeOptions) {
+		opt.DevelopmentPlugins = true
 		opt.PluginCatalogFile = catalogFile
 	})
 	t.Cleanup(func() { process.stop(t) })
@@ -208,7 +210,16 @@ func TestScaffoldScoreRelease(t *testing.T) {
 			return failed.State == "Failed"
 		})
 		n := len(failed.History)
-		if n < 2 || failed.History[n-2].Status != "Warming" || !strings.Contains(failed.History[n-1].Reason, "external plugin rejected mount config") {
+		// Admin intentionally omits raw failure details. Verify the cause against
+		// the test-owned ledger without returning the reason through Admin.
+		var ledger struct {
+			Releases map[string]struct{ FailureReason string }
+		}
+		if err := json.Unmarshal(fixtureLedger(t, storePath), &ledger); err != nil {
+			t.Fatal(err)
+		}
+		reason := ledger.Releases[failed.ID].FailureReason
+		if n < 2 || failed.History[n-2].Status != "Warming" || failed.History[n-1].Reason != "" || !strings.Contains(reason, "external plugin rejected mount config") {
 			t.Fatalf("unexpected failure: %+v", failed.History)
 		}
 		t.Logf("failed candidate: %+v", failed.History)

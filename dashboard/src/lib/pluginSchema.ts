@@ -136,7 +136,7 @@ export function schemaForPlugin(
   active: string,
 ): Record<string, unknown> | undefined {
   const plugin = findPlugin(catalog, active)
-  return plugin?.configSchema
+  return approvedSchema(plugin) ? plugin?.configSchema : undefined
 }
 
 export function findPlugin(
@@ -161,4 +161,22 @@ export function mountActive(plugin: BuiltinPluginInfo): string {
   return plugin.runtime === 'builtin'
     ? `${plugin.name}@builtin`
     : pluginKey(plugin)
+}
+
+export function approvedSchema(plugin?: BuiltinPluginInfo) {
+  if (plugin?.schemaStatus !== 'approved' || plugin.sensitivePolicy !== 'deny') return false
+  const schema = plugin.configSchema
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false
+  let remaining = 512
+  function bounded(value: unknown, depth: number): boolean {
+    if (--remaining < 0 || depth > 12) return false
+    if (typeof value === 'string') return value.length <= 4096
+    if (!value || typeof value !== 'object') return true
+    for (const key in value) {
+      if (key.length > 256 || ['$ref', '$dynamicRef', '__proto__', 'prototype', 'constructor'].includes(key) ||
+          !bounded((value as Record<string, unknown>)[key], depth + 1)) return false
+    }
+    return true
+  }
+  return bounded(schema, 0)
 }

@@ -35,11 +35,17 @@ func TestEngineScoreComparison(t *testing.T) {
 	}
 	t.Setenv("IB_A4_RECEIPTS", receipt)
 	socket := filepath.Join(dir, "score.sock")
-	quotaProcess(t, "/score1", "-socket", socket)
+	stopScore := quotaProcess(t, "/score1", "-socket", socket)
 	awaitGovernance(t, func() bool { _, err := os.Stat(socket); return err == nil })
 	catalog := filepath.Join(dir, "plugins.json")
-	data := fmt.Sprintf(`[{"name":"stream-score","version":"v1","implementationId":"example/stream-score/1","category":"l2","stages":["Score"],"socket":%q}]`, socket)
-	if err := os.WriteFile(catalog, []byte(data), 0600); err != nil {
+	data, err := developmentCatalog([]map[string]any{{
+		"name": "stream-score", "version": "v1", "implementationId": "example/stream-score/1",
+		"category": "l2", "stages": []string{"Score"}, "socket": socket,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catalog, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	facts := attribution.New(512)
@@ -68,9 +74,10 @@ func TestEngineScoreComparison(t *testing.T) {
 	set := putFullDeclarations(t, client, host.admin, endpoints[0].Address, endpoints[1].Address, "self_hosted")
 	ns := host.admin + "/admin/v1/namespaces/default"
 	rev := putDeclaration(t, client, ns+"/plugins/stream-score/versions/v1", "", adminv1.PluginVersionSpec{Category: "l2", Carrier: "grpc", ImplementationID: "example/stream-score/1", Stages: []string{"Score"}})
-	var base string
+	var base, baseline string
+	var staticSelection []adminv1.ResourceSelection
 	var receipts strings.Builder
-	for _, arm := range []string{"weighted", "engine", "external"} {
+	for _, arm := range []string{"weighted", "engine", "external", "restore"} {
 		pool := adminv1.BackendPoolSpec{
 			Kind: "self_hosted", Protocol: adminv1.PluginMount{Active: "openai-chat@builtin"}, UpstreamAuth: "none", UpstreamModel: "mock-a",
 			Capabilities: map[string]string{"operation": "openai.chat", "streaming": "true"}, StaticEndpoints: endpoints,
@@ -83,12 +90,24 @@ func TestEngineScoreComparison(t *testing.T) {
 		case "external":
 			pool.L2Pipeline.Score = []adminv1.PluginMount{{Active: "stream-score@v1", Config: json.RawMessage(`{"preferredId":"a","weight":1}`)}}
 		}
-		set.poolA = putDeclaration(t, client, ns+"/pools/pool-a", set.poolA, pool)
-		sel := selections(set)
+		sel := staticSelection
+		if arm != "restore" {
+			set.poolA = putDeclaration(t, client, ns+"/pools/pool-a", set.poolA, pool)
+			sel = selections(set)
+		}
 		if arm == "external" {
 			sel = append(sel, adminv1.ResourceSelection{Kind: "PluginVersion", Namespace: "default", Name: "stream-score@v1", Revision: rev})
 		}
+		previous := base
 		base = submitQuota(t, client, host, adminv1.ReleaseRequest{RequestID: "compare-" + arm, ReleaseGroup: fullGroup, BaseRevision: base, Selections: sel})
+		if arm == "weighted" {
+			baseline = base
+			// Replay the original versions, including the route's zero-weight target.
+			staticSelection = sel
+		}
+		if arm == "restore" && (base == baseline || base == previous) {
+			t.Fatal("static restore must use a new revision")
+		}
 		if arm == "engine" {
 			// The next round begins after the scheduler has stored the first batch.
 			deadline := time.Now().Add(12 * time.Second)
@@ -100,7 +119,11 @@ func TestEngineScoreComparison(t *testing.T) {
 			}
 		}
 		var counts [2]int
-		for range 32 {
+		requests := 32
+		if arm == "restore" {
+			requests = 1
+		}
+		for range requests {
 			beforeA, beforeB := mocks[0].ChatRequests.Load(), mocks[1].ChatRequests.Load()
 			resp := chat(t, client, host.dataURL)
 			_ = resp.Body.Close()
@@ -152,7 +175,31 @@ func TestEngineScoreComparison(t *testing.T) {
 			}
 			counts[want]++
 		}
-		t.Logf("%s A=%d B=%d cumulative Score RPCs=%d", arm, counts[0], counts[1], strings.Count(receipts.String(), "\n"))
+		t.Logf("%s A=%d B=%d cumulative Score RPCs=%d revision=%s", arm, counts[0], counts[1], strings.Count(receipts.String(), "\n"), base)
+		if arm == "external" {
+			stopScore()
+			beforeA, beforeB := mocks[0].ChatRequests.Load(), mocks[1].ChatRequests.Load()
+			resp := chat(t, client, host.dataURL)
+			_ = resp.Body.Close()
+			id := resp.Header.Get("X-Request-Id")
+			failed := false
+			for len(facts.Records()) > 0 {
+				r := <-facts.Records()
+				if r.RequestID != id || r.Revision != base {
+					continue
+				}
+				if r.Phase == "target_selected" || r.Phase == "score_skipped" {
+					t.Fatal(r)
+				}
+				if r.Implementation == "stream-score" && r.Stage == "Score" && r.Phase == "returned" && r.Result == "error" {
+					failed = true
+				}
+			}
+			if resp.StatusCode != http.StatusServiceUnavailable || !failed || mocks[0].ChatRequests.Load() != beforeA || mocks[1].ChatRequests.Load() != beforeB {
+				t.Fatalf("required scorer unavailable: status=%d failure evidence=%t upstream deltas=(%d,%d)", resp.StatusCode, failed, mocks[0].ChatRequests.Load()-beforeA, mocks[1].ChatRequests.Load()-beforeB)
+			}
+			t.Log("required Score unavailable: 503, zero upstream calls")
+		}
 	}
 }
 

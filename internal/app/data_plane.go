@@ -119,6 +119,9 @@ func serveDataPlane(ctx context.Context, opt ServeOptions) error {
 		RequestTimeout: opt.RequestTimeout,
 		AllowLoopback:  opt.AllowLoopback,
 	})
+	if opt.EnableTelemetry {
+		startEvidence(ctx, &opt, runtime)
+	}
 	telRuntime, err := startTelemetryRuntime(ctx, opt, runtime)
 	if err != nil {
 		return err

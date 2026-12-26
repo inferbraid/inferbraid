@@ -1,0 +1,22 @@
+# Optional, deliberately unbound. Bind only in the watched namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: inferbraid-credential-maintainer
+rules:
+  - apiGroups: ["inferbraid.com"]
+    resources: ["credentials"]
+    resourceNames: ["key"]
+    verbs: ["get", "update", "patch"]
+---
+# Target changes can redirect upstream credentials. Only trusted platform
+# maintainers may edit these objects or the workloads selected by a pool.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: inferbraid-target-maintainer
+rules:
+  - apiGroups: ["inferbraid.com"]
+    resources: ["backendpools", "modelroutes"]
+    resourceNames: ["mock"]
+    verbs: ["get", "update", "patch"]

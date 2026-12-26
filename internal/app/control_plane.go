@@ -26,6 +26,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/control/release"
 	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	ctrlsync "github.com/inferbraid/inferbraid/internal/control/sync"
+	"github.com/inferbraid/inferbraid/internal/control/telemetry"
 	"github.com/inferbraid/inferbraid/internal/control/withdrawal"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin"
@@ -81,6 +82,7 @@ type remoteSession struct {
 }
 
 type controlPlaneRuntime struct {
+	evidence      *telemetry.ExecutionStore
 	store         storeapi.Store
 	group         string
 	serviceID     string
@@ -175,6 +177,7 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 		}
 	}
 	adminServer.Coordinator = coordinator
+	adminServer.LiveAdmissions = runtime.liveAdmissions
 	adminServer.Revocations = revocationAuthority
 	adminServer.CallerKeys = callerKeyAuthority
 	adminServer.DiscoveryAuthority = discoveryAuthority
@@ -188,6 +191,9 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 		RequestTimeout: opt.RequestTimeout,
 		AllowLoopback:  opt.AllowLoopback,
 	})
+	if err := bindRestricted(adminServer, opt); err != nil {
+		return err
+	}
 	telRuntime, err := startTelemetryRuntime(ctx, opt, nil)
 	if err != nil {
 		return err
@@ -199,6 +205,8 @@ func serveControlPlane(ctx context.Context, opt ServeOptions) error {
 	}()
 	if telRuntime != nil {
 		adminServer.TelemetryStore = telRuntime.store
+		runtime.evidence = &telemetry.ExecutionStore{}
+		adminServer.Executions = runtime.evidence
 	}
 	adminServer.ReleaseSubmitter = submitter
 	adminServer.Withdrawals = withdrawalSvc
@@ -412,7 +420,9 @@ func (c *controlPlaneRuntime) handleExchange(w http.ResponseWriter, r *http.Requ
 			})
 			return
 		}
+		c.mu.Lock()
 		session.generation = ack.SessionGeneration
+		c.mu.Unlock()
 		if err := c.bindings.BindSession(identity, ack.SessionGeneration); err != nil {
 			writeAppJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session_bind_failed"})
 			return
@@ -1016,4 +1026,23 @@ func controlPriority(message syncv1.ControlMessage) int {
 	default:
 		return 3
 	}
+}
+
+// The durable coordinator owns grants. A local session proves freshness only
+// for its exact generation. Other replicas' sessions remain unknown.
+func (c *controlPlaneRuntime) liveAdmissions(s release.Snapshot) bool {
+	if s.ReleaseGroup != c.group {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	seen := make(map[string]bool, len(s.Members))
+	for _, session := range c.sessions {
+		member, ok := s.Members[session.instanceID]
+		if ok && session.group == s.ReleaseGroup && session.generation == member.SessionGeneration && !session.lastSeen.After(now) && now.Sub(session.lastSeen) <= sessionIdleLimit {
+			seen[session.instanceID] = true
+		}
+	}
+	return len(seen) == len(s.Members)
 }

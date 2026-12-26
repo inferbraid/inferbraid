@@ -154,7 +154,7 @@ func TestExternalProtobufScorerThroughAdminRelease(t *testing.T) {
 
 // Only the test harness may read the fixture ledger. Public group status
 // intentionally cannot supply the generation used for withdrawal.
-func migrationAdmission(t *testing.T, path string, active adminv1.Release, state controlrelease.MemberState) string {
+func fixtureLedger(t *testing.T, path string) []byte {
 	t.Helper()
 	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}).String()
 	db, err := sql.Open("sqlite", dsn)
@@ -166,6 +166,11 @@ func migrationAdmission(t *testing.T, path string, active adminv1.Release, state
 	if err := db.QueryRowContext(t.Context(), `SELECT payload FROM objects WHERE namespace='_system' AND kind='release_group_state' AND name=?`, fullGroup).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
+	return raw
+}
+func migrationAdmission(t *testing.T, path string, active adminv1.Release, state controlrelease.MemberState) string {
+	t.Helper()
+	raw := fixtureLedger(t, path)
 	var ledger struct {
 		ReleaseGroup, DesiredRevision, DesiredPlanDigest string
 		Members                                          map[string]controlrelease.MemberRecord
@@ -199,7 +204,7 @@ func runScorerMigration(t *testing.T, upgrade func(*app.ServeOptions)) {
 		pluginv1.RegisterL1Server(server, poolPolicy)
 	})
 	catalogFile := filepath.Join(dir, "plugins.json")
-	raw, err := json.Marshal([]map[string]any{{
+	raw, err := developmentCatalog([]map[string]any{{
 		"name": "demo-score", "version": "v1", "implementationId": "example/scorer/1",
 		"category": "l2", "stages": []string{"Filter", "Score"}, "socket": socket,
 	}, {

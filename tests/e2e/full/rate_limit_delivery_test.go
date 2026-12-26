@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestRateLimitDelivery(t *testing.T) {
 		awaitGovernance(t, func() bool { _, err := os.Stat(sock); return err == nil })
 	}
 	catalog := filepath.Join(dir, "catalog.json")
-	raw, err := json.Marshal(plugins)
+	raw, err := developmentCatalog(plugins)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,9 @@ func TestRateLimitDelivery(t *testing.T) {
 		cfg := json.RawMessage(fmt.Sprintf(`{"namespace":"default","maxRpm":100,"maxConcurrent":%d}`, limit))
 		route := adminv1.ModelRouteSpec{Model: "mock-gpt", OperationID: "openai.chat", Targets: []adminv1.RouteTarget{{Pool: "pool-a", Weight: 100}}, RequestAdmitPipeline: []adminv1.PluginMount{{Active: "admit@" + version, Config: cfg}}}
 		set.route = putDeclaration(t, client, process.admin+ns+"/entries/chat/routes/mock-gpt", set.route, route)
-		return append(selections(set), adminv1.ResourceSelection{Namespace: "default", Kind: "PluginVersion", Name: "admit@" + version, Revision: rev})
+		// Rollback must replay the exact selected declarations, excluding unused pool-b.
+		selected := slices.DeleteFunc(selections(set), func(v adminv1.ResourceSelection) bool { return v.Kind == "BackendPool" && v.Name == "pool-b" })
+		return append(selected, adminv1.ResourceSelection{Namespace: "default", Kind: "PluginVersion", Name: "admit@" + version, Revision: rev})
 	}
 	first := configure("v1", 1)
 	v1 := publish("install", "", first)
@@ -119,7 +122,9 @@ func TestRateLimitDelivery(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("upstream did not observe cancellation")
 	}
-	v2 := publish("upgrade", v1, configure("v2", 4))
+	// Keep the previous version declaration in the replacement, mounting only v2.
+	next := append(configure("v2", 4), first[len(first)-1])
+	v2 := publish("upgrade", v1, next)
 	check(200, 2)
 	rollback := publish("rollback", v2, first)
 	if rollback == v1 || rollback == v2 {

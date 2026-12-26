@@ -514,9 +514,9 @@ func (s *compileState) compileRoutes() {
 					}
 				}
 			}
+			binding := PipelineScope(ns, s.plan.ReleaseGroup, routeKey, entryID, "Select", 0, selectMount)
 			stage, ok := s.compileMount(ns, selectMount, mountContext{
-				mountID:      scopedName(ns, "route-"+routeKey) + "-select",
-				scope:        scopedResource(ns, "route/"+entryID+"/"+routeKey),
+				mountID: binding.MountID, scope: binding.Resource,
 				stage:        "Select",
 				category:     "l1",
 				resource:     resource,
@@ -552,7 +552,6 @@ func (s *compileState) compileRoutePipeline(
 	namespace, entryID, routeKey, resource string,
 	spec adminv1.ModelRouteSpec,
 ) {
-	scope := scopedResource(namespace, "route/"+entryID+"/"+routeKey)
 	stages := []struct {
 		name   string
 		field  string
@@ -566,9 +565,9 @@ func (s *compileState) compileRoutePipeline(
 	}
 	for _, stage := range stages {
 		for i, mount := range stage.mounts {
+			binding := PipelineScope(namespace, s.plan.ReleaseGroup, routeKey, entryID, stage.name, i, mount)
 			compiled, ok := s.compileMount(namespace, mount, mountContext{
-				mountID:   mountID(mount, scopedName(namespace, "route-"+routeKey)+"-"+strings.ToLower(stage.name), i),
-				scope:     scope,
+				mountID: binding.MountID, scope: binding.Resource,
 				stage:     stage.name,
 				category:  "l1",
 				resource:  resource,
@@ -770,9 +769,9 @@ func (s *compileState) compilePoolPipeline(namespace, resource string, pool admi
 			s.addIssue(IssueStageConflict, resource, "spec.l2Pipeline.pick", "only one final picker is allowed")
 		}
 		for i, mount := range stage.mounts {
+			binding := PipelineScope(namespace, s.plan.ReleaseGroup, pool.Meta.Name, "", stage.name, i, mount)
 			compiled, ok := s.compileMount(namespace, mount, mountContext{
-				mountID:   mountID(mount, poolPrefix+"-"+strings.ToLower(stage.name), i),
-				scope:     scope,
+				mountID: binding.MountID, scope: binding.Resource,
 				stage:     stage.name,
 				category:  "l2",
 				resource:  resource,
@@ -1134,6 +1133,12 @@ func (s *compileState) validatePublishableMount(
 		return false
 	}
 	return true
+}
+
+// ScoreConfig returns only the bytes delivered to the scorer and bound by installation approvals.
+func ScoreConfig(raw json.RawMessage) (json.RawMessage, error) {
+	_, _, config, err := scoreOptions(raw, false)
+	return config, err
 }
 
 // scoreOptions extracts compiler-owned aggregation metadata from a Score
@@ -1735,4 +1740,18 @@ func cloneRaw(input json.RawMessage) json.RawMessage {
 
 func contains(values []string, value string) bool {
 	return slices.Contains(values, value)
+}
+
+// PipelineScope derives the same resource and mount identity used for L1/L2 compilation.
+func PipelineScope(namespace, group, name, entry, stage string, index int, mount adminv1.PluginMount) registry.MountScope {
+	resource, prefix := "pool/"+name, name
+	if entry != "" {
+		resource, prefix = "route/"+entry+"/"+name, "route-"+name
+	}
+	fallback := scopedName(namespace, prefix) + "-" + strings.ToLower(stage)
+	id := mountID(mount, fallback, index)
+	if stage == "Select" {
+		id = fallback
+	}
+	return registry.MountScope{Namespace: namespace, ReleaseGroup: group, Resource: scopedResource(namespace, resource), MountID: id, Stage: stage}
 }

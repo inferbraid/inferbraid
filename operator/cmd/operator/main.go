@@ -19,6 +19,7 @@ import (
 	"github.com/inferbraid/inferbraid/operator/internal/kubeclient"
 	"github.com/inferbraid/inferbraid/operator/internal/manager"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 )
@@ -26,6 +27,7 @@ import (
 var version = "dev"
 
 type config struct {
+	grants            kubeclient.SecretGrants
 	adminEndpoint     string
 	identityTokenFile string
 	tlsCAFile         string
@@ -56,6 +58,8 @@ func main() {
 	)
 	flag.StringVar(&cfg.healthAddress, "health-address", ":8081", "health probe listen address")
 	flag.StringVar(&cfg.releaseGroup, "release-group", "", "dedicated release group managed by this namespace")
+	cfg.grants = make(kubeclient.SecretGrants)
+	flag.Func("credential-secret", "allowed Credential=Secret:key binding (repeatable, default deny)", cfg.grants.Add)
 	flag.Parse()
 
 	if err := run(cfg); err != nil {
@@ -68,10 +72,10 @@ func run(cfg config) error {
 	if cfg.adminEndpoint == "" {
 		return errors.New("--admin-endpoint is required")
 	}
-	if cfg.watchNamespace == "" {
-		return errors.New("--watch-namespace is required")
+	if len(validation.IsDNS1123Label(cfg.watchNamespace)) != 0 {
+		return errors.New("--watch-namespace must be a valid namespace name")
 	}
-	if cfg.releaseGroup == "" {
+	if strings.TrimSpace(cfg.releaseGroup) == "" || strings.TrimSpace(cfg.releaseGroup) != cfg.releaseGroup {
 		return errors.New("--release-group is required")
 	}
 	token, err := readToken(cfg.identityTokenFile)
@@ -144,7 +148,7 @@ func run(cfg config) error {
 }
 
 func newController(cfg config, kube dynamic.Interface, admin *adminclient.Client, resync time.Duration) *manager.Manager {
-	return manager.New(cfg.watchNamespace, cfg.releaseGroup, kubeclient.New(kube), admin, resync)
+	return manager.New(cfg.watchNamespace, cfg.releaseGroup, kubeclient.New(kube), admin, resync, cfg.grants)
 }
 
 func healthHandler(ready func() bool) http.Handler {
@@ -164,13 +168,18 @@ func healthHandler(ready func() bool) http.Handler {
 
 func readToken(path string) (string, error) {
 	if path == "" {
-		return "", nil
+		return "", errors.New("--identity-token-file is required")
 	}
 	value, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read control-plane identity token: %w", err)
 	}
-	return strings.TrimSpace(string(value)), nil
+	defer clear(value)
+	token := strings.TrimSpace(string(value))
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return "", errors.New("expected one Operator bearer token")
+	}
+	return token, nil
 }
 
 func controlPlaneHTTPClient(cfg config) (*http.Client, error) {

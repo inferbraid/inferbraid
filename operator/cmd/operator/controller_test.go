@@ -46,7 +46,7 @@ func TestControllerPublishesAndWatchesWithoutGuessingSourceOrAdmission(t *testin
 		}
 		return false, nil, nil
 	})
-	control := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 50*time.Millisecond)
+	control := newController(config{grants: testGrants(), watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 50*time.Millisecond)
 	probe := healthHandler(control.Ready)
 	if got := probeCode(probe, "/readyz"); got != http.StatusServiceUnavailable {
 		t.Fatalf("readiness before start = %d", got)
@@ -172,7 +172,7 @@ func TestControllerUsesExplicitCoreSelectionsAndRotatesOnlyReferencedSecret(t *t
 			"data":     map[string]any{"value": "ZmFrZS1vbGQ="},
 		}},
 	)
-	control := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
+	control := newController(config{grants: testGrants(), watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
 	done := make(chan struct{})
 	go func() { defer close(done); control.Run(ctx) }()
 	defer func() { cancel(); <-done }()
@@ -219,7 +219,7 @@ func TestControllerUsesExplicitCoreSelectionsAndRotatesOnlyReferencedSecret(t *t
 	cancel()
 	<-done
 	restartedCtx, stop := context.WithCancel(t.Context())
-	restarted := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
+	restarted := newController(config{grants: testGrants(), watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); restarted.Run(restartedCtx) }()
 	defer func() { stop(); <-stopped }()
@@ -255,7 +255,7 @@ func TestInventoryRefusalAndEmptyNamespacePreservePlan(t *testing.T) {
 		Spec:       v1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{MatchMode: "by_model"}},
 	}, "Entry"))
 	entries := kube.Resource(v1alpha1.GroupVersion.WithResource("entries")).Namespace("team")
-	control := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
+	control := newController(config{grants: testGrants(), watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
 	done := make(chan struct{})
 	go func() { defer close(done); control.Run(ctx) }()
 	defer func() { cancel(); <-done }()
@@ -274,7 +274,7 @@ func TestInventoryRefusalAndEmptyNamespacePreservePlan(t *testing.T) {
 	<-done
 	api.mu.Lock()
 	defer api.mu.Unlock()
-	if api.inventoryReads == 0 || api.requestReads != 0 || len(api.releases) != 0 || api.deletes.Load() != 0 || api.base != "previous" || len(api.registry) != 1 {
+	if api.inventoryReads == 0 || api.requestReads != 0 || len(api.releases) != 0 || api.deletes.Load() != 0 || api.base != "previous" || len(api.registry) != 0 {
 		t.Fatal("denied inventory or empty namespace changed the previous plan")
 	}
 }
@@ -287,7 +287,7 @@ func TestControllerReportsDynamicDiscoveryUnavailableWithoutSendingInventory(t *
 		ObjectMeta: metav1.ObjectMeta{Name: "k8s", Namespace: "team", UID: "pool-1", Generation: 1},
 		Spec:       adminv1.BackendPoolSpec{Protocol: adminv1.PluginMount{Active: "openai@builtin"}, Discovery: &adminv1.DiscoverySpec{DefinitionRevision: "v1"}},
 	}, "BackendPool"))
-	control := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
+	control := newController(config{grants: testGrants(), watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 25*time.Millisecond)
 	done := make(chan struct{})
 	go func() { defer close(done); control.Run(ctx) }()
 	defer func() { cancel(); <-done }()
@@ -347,7 +347,7 @@ func TestControllerWatchesPodsAndPushesDynamicDiscoveryWithoutExtraRelease(t *te
 		makePod("qwen-1", "pod-1", "10.0.0.11", false),
 	)
 
-	control := newController(config{watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 50*time.Millisecond)
+	control := newController(config{grants: testGrants(), watchNamespace: "team", releaseGroup: "default"}, kube, api.client, 50*time.Millisecond)
 	done := make(chan struct{})
 	go func() { defer close(done); control.Run(ctx) }()
 	defer func() { cancel(); <-done }()
@@ -747,5 +747,54 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 	default:
 		t.Errorf("unexpected Admin call: %s %s", r.Method, r.URL.Path)
 		notFound()
+	}
+}
+
+func TestScopeFailureStopsWholeSnapshot(t *testing.T) {
+	for _, tc := range []string{"credential", "secret", "key", "service", "group", "inventory"} {
+		t.Run(tc, func(t *testing.T) {
+			api := newAdminFixture(t)
+			api.base = "previous"
+			meta := func(name string) metav1.ObjectMeta {
+				return metav1.ObjectMeta{Name: name, Namespace: "team", UID: types.UID(name), Generation: 1}
+			}
+			c := &v1alpha1.Credential{ObjectMeta: meta("key"), Spec: v1alpha1.CredentialSpec{SecretRef: v1alpha1.SecretKeyReference{Name: "token", Key: "value"}}}
+			pool := &v1alpha1.BackendPool{ObjectMeta: meta("mock")}
+			entry := &v1alpha1.Entry{ObjectMeta: meta("chat"), Spec: v1alpha1.EntrySpec{AuthMode: "trusted", EntrySpec: adminv1.EntrySpec{MatchMode: "by_model"}}}
+			switch tc {
+			case "credential":
+				c.Name = "other"
+			case "secret":
+				c.Spec.SecretRef.Name = "other"
+			case "key":
+				c.Spec.SecretRef.Key = "other"
+			case "service":
+				pool.Spec.Discovery = &adminv1.DiscoverySpec{Source: "service", ServiceName: "mock"}
+			case "group":
+				entry.Spec.ReleaseGroup = "other"
+			case "inventory":
+				api.registry["other"] = adminv1.ResourceSelection{Namespace: "other"}
+			}
+			kube := testKube(t, declaration(t, c, "Credential"), declaration(t, pool, "BackendPool"), declaration(t, entry, "Entry"))
+			control := newController(config{watchNamespace: "team", releaseGroup: "default", grants: testGrants()}, kube, api.client, 25*time.Millisecond)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			go func() { defer close(done); control.Run(ctx) }()
+			waitFor(t, func() bool {
+				obj, err := kube.Resource(v1alpha1.GroupVersion.WithResource("credentials")).Namespace("team").Get(ctx, c.Name, metav1.GetOptions{})
+				return err == nil && conditionMatches(t, obj, "Degraded", metav1.ConditionTrue, 1)
+			})
+			cancel()
+			<-done
+			for _, a := range kube.Actions() {
+				if a.GetResource().Resource == "secrets" {
+					t.Fatal("unauthorized Secret access")
+				}
+			}
+			if len(api.objects) != 0 || len(api.releases) != 0 || api.base != "previous" || api.deletes.Load() != 0 {
+				t.Fatal("scope failure changed Admin state")
+			}
+		})
 	}
 }

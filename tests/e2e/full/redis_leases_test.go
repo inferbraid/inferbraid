@@ -72,7 +72,7 @@ func startQuotaHost(t *testing.T, dir, version, impl string) *fullProcess {
 			add(name, "v1", "example/"+name+"/1", "observer", "ConsumeEvents", name+".sock")
 		}
 	}
-	manifest, err := json.Marshal(entries)
+	manifest, err := developmentCatalog(entries)
 	if err != nil {
 		t.Fatal(err)
 	}

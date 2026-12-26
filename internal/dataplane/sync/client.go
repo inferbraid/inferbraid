@@ -901,3 +901,17 @@ func supportsCapability(available []string, requirement planv1.CapabilityRequire
 func contains(values []string, target string) bool {
 	return slices.Contains(values, target)
 }
+
+// MatchesAdmission checks the active plan and its local admission under one lock.
+func (c *Client) MatchesAdmission(instance, group string, grant syncv1.AdmissionGranted) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.draining != nil || !c.admitted || c.instanceID != instance || c.releaseGroup != group || c.sessionGeneration != grant.SessionGeneration || c.admissionGeneration != grant.AdmissionGeneration {
+		return false
+	}
+	p, ok := c.holder.Load()
+	return ok && p.ReleaseGroup == group && p.Revision == grant.Revision && p.Digest == grant.PlanDigest
+}
