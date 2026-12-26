@@ -10,7 +10,7 @@ INFERBRAID_NODE_E2E=1 go test ./tests/e2e -run '^TestNodeSDK$' -count=1
 go test ./internal/app -run '^TestCancelledStreamFinishesPinnedLease$' -count=1
 ```
 
-第一项测试用临时 SQLite 和随机回环端口发布合成入口。本地反向代理设置虚拟 Host，注入伪造 ID。错误 Host（404）和错误密钥（401）均为零上游，JSON 和 SSE 各到达 mock 一次。SDK 通过 `.withResponse()` 或 `APIError.headers` 读取响应头，收到首段内容后取消流。独立租约测试在切版后取消旧流，检查上游停止、原持有者完成清理和排空。
+第一项测试用临时 SQLite 和随机回环端口发布合成入口。本地反向代理设置虚拟 Host，注入伪造 ID。错误 Host（404）和错误密钥（401）均为零上游，每个获准请求均只到达模拟上游一次。流式测试还覆盖 gzip 协商，并验证 HTTP 200 后若上游未发 `[DONE]` 就正常断开，SDK 迭代也会报错。此时应丢弃不完整的回答，避免自动重放已到达上游的请求。SDK 通过 `.withResponse()` 或 `APIError.headers` 读取响应头，收到首段内容后取消流。独立租约测试在切版后取消旧流，检查上游停止、原持有者完成清理和排空。
 
 ## 使用已发布的本地入口
 
