@@ -43,7 +43,9 @@ export function RouteForm({
   const [maxAttempts, setMaxAttempts] = useState(() => failoverMaxAttempts(route.spec.l1Pipeline))
   const l1Options = withCurrent(l1Presets.map((preset) => preset.id), [l1Preset])
   const readOnlySource = isCrdSource(route.meta.source)
-  const locked = disabled || busy || readOnlySource
+  const select = draft.l1Pipeline?.select ?? []
+  const invalidSelect = !Array.isArray(select) || select.length > 1 || (select.length === 1 && !select[0]?.active)
+  const locked = disabled || busy || readOnlySource || invalidSelect
   const entryOptions = withCurrent(entries ?? [], [route.entryId])
 
   const [extraL1, setExtraL1] = useState<StagePipeline>({})
@@ -56,7 +58,7 @@ export function RouteForm({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    if (readOnlySource) return
+    if (locked) return
     if (!draft.operationId?.trim()) {
       setFormError('operationId is required')
       return
@@ -75,8 +77,7 @@ export function RouteForm({
     setBusy(true)
     setFormError(null)
     try {
-      // Only mounts explicitly added through the catalog editor survive a
-      // preset replacement; an explicit preset otherwise replaces a custom pipeline.
+      // Preserve custom stages verbatim, including fields unknown to this client.
       const next: ModelRouteSpec = {
         ...draft,
         targets: nextTargets,
@@ -216,7 +217,7 @@ export function RouteForm({
         L1 scheduling
         <select
           value={l1Preset}
-          disabled={locked}
+          disabled={locked || l1Preset === 'custom'}
           data-testid="field-route-l1-preset"
           onChange={(ev) => {
             setL1Preset(ev.target.value)
@@ -235,8 +236,10 @@ export function RouteForm({
       </label>
       <p className="muted text-xs">
         {l1PresetById(l1Preset)?.description
-          ?? 'This pipeline is kept as-is unless you choose a preset to replace it.'}
+          ?? 'Custom stage order and configuration are preserved. Preset replacement is disabled.'}
       </p>
+      {invalidSelect ? <p role="alert">Read-only. Expected at most one explicit L1 Select mount.</p>
+        : select.length ? <p>L1 Select · {select[0].active} (preserved)</p> : null}
       <PluginMountSelector
         label="L1 Filter plugins (catalog-driven)"
         catalog={builtinPlugins}
@@ -244,7 +247,7 @@ export function RouteForm({
         stages={['Filter']}
         mounts={draft.l1Pipeline?.filter ?? []}
         onChange={(mounts) => patchL1({ filter: mounts })}
-        disabled={locked}
+        disabled={locked || l1Preset === 'custom'}
         description="Only publishable L1 plugins declaring the Filter stage appear here; configuration uses the same Schema editor as the plugin center."
         testId="route-l1-mounts"
       />

@@ -68,7 +68,7 @@ const resources = {
 const blue = { releaseGroup: 'blue', desiredRevision: '', converged: false }
 const green = { releaseGroup: 'green', desiredRevision: 'actual-green-base', converged: true }
 
-function setup(readStatus: () => unknown, publishStatuses: number[] = [], snapshot = resources) {
+function setup(readStatus: () => unknown, publishStatuses: number[] = [], snapshot: unknown = resources) {
   const requests: ReleaseRequest[] = []
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = new URL(String(input), 'http://dashboard.local')
@@ -111,6 +111,39 @@ async function showAdvanced(user: Awaited<ReturnType<typeof openPublish>>) {
 }
 
 describe('Dashboard release requests against Admin response shapes', () => {
+  const picker = { meta: meta('default', 'picker'), spec: { version: 'v2' } }
+  function selectSnapshot(select: { active: string }[], plugins = [picker]) {
+    return {
+      ...resources,
+      routes: [{ ...resources.routes[0], spec: { l1Pipeline: { select } } }],
+      plugins: [...plugins, { ...picker, meta: meta('other', 'picker') }, { ...picker, spec: { version: 'v1' } }],
+    }
+  }
+
+  it('previews a Select-only dependency at the exact namespace and version without enabling publish', async () => {
+    const requests = setup(() => ({ releaseGroups: [blue] }), [], selectSnapshot([{ active: 'picker@v2' }]))
+    const user = await openPublish()
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await screen.findByText(/Preview only\./)
+    expect(requests[0].selections.filter((item) => item.kind === 'plugin')).toEqual([
+      { namespace: 'default', kind: 'plugin', name: 'picker@v2', revision: 'rev-picker' },
+    ])
+    expect(screen.getByTestId('publish-button')).toBeDisabled()
+    expect(requests).toHaveLength(1)
+  })
+
+  it.each([
+    selectSnapshot([{ active: 'picker@v2' }], []),
+    selectSnapshot([{ active: 'picker@v2' }], [picker, picker]),
+    selectSnapshot([{ active: 'picker@v2' }, { active: 'weighted@builtin' }]),
+  ])('stops before HTTP for unresolved or ambiguous Select', async (snapshot) => {
+    const requests = setup(() => ({ releaseGroups: [blue] }), [], snapshot)
+    const user = await openPublish()
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(await screen.findByTestId('publish-message')).toHaveTextContent('L1 Select')
+    expect(requests).toEqual([])
+  })
+
   it('uses the selected group and sends only its routes and referenced declarations to preview and publish', async () => {
     const requests = setup(() => ({ releaseGroups: [blue, green] }))
     const user = await openPublish()

@@ -29,7 +29,7 @@ interface StageOption {
   active: string
   label: string
   plugin?: BuiltinPluginInfo
-  /** Already stored mount kept editable even when the catalog no longer offers it. */
+  /** Already stored mount kept visible even when the catalog no longer offers it. */
   retained?: boolean
 }
 
@@ -48,7 +48,7 @@ export function L2StageEditor({ pipeline, builtinPlugins, disabled, onChange }: 
         Start from a preset (optional)
         <select
           value={preset}
-          disabled={disabled}
+          disabled={disabled || (preset === 'custom' && Object.keys(pipeline).length > 0)}
           data-testid="field-pool-l2-preset"
           onChange={(event) => {
             const next = l2PresetById(event.target.value)
@@ -85,7 +85,7 @@ export function L2StageEditor({ pipeline, builtinPlugins, disabled, onChange }: 
                       <input
                         type="checkbox"
                         checked={checked}
-                        disabled={disabled || (option.retained && !checked)}
+                        disabled={disabled || option.retained}
                         data-testid={`l2-${stage}-${option.active}`}
                         onChange={(event) => {
                           onChange(toggleL2Mount(
@@ -110,11 +110,8 @@ export function L2StageEditor({ pipeline, builtinPlugins, disabled, onChange }: 
                 .filter((option) => pipelineHasMount(pipeline, stage, option.active))
                 .map((option) => {
                   const mount = (pipeline[stage] ?? []).find((item) => item.active === option.active)
-                  if (!mount) return null
+                  if (!mount || option.retained) return null
                   const schema = schemaForPlugin(builtinPlugins, option.active)
-                  // Publishable plugins always get an editor (JSON fallback when
-                  // the Admin catalog has no configSchema); retained mounts keep
-                  // their existing config editable as raw JSON.
                   if (!option.plugin && !schema && mount.config === undefined) return null
                   return (
                     <div key={`${stage}-${option.active}-config`} className="mt-2 rounded-lg border border-slate-200 p-3">

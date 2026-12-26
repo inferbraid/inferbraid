@@ -92,12 +92,13 @@ export function EntryForm({
   // older Admin returns no plugin catalog at all.
   const dynamicAuth = authPlugins(builtinPlugins).map(mountActive)
   const dynamicObservers = observerPlugins(builtinPlugins).map(mountActive)
-  const authOptions = withPlugin(dynamicAuth.length ? dynamicAuth : [...builtinAuthPlugins], savedAuth?.active)
+  const authOptions = withPlugin(builtinPlugins ? dynamicAuth : [...builtinAuthPlugins], savedAuth?.active)
   const [observers, setObservers] = useState<string[]>(() => observerActives(entry.spec.observerPlugins))
-  const observerOptions = withCurrent(dynamicObservers.length ? dynamicObservers : [...builtinObserverPlugins], observers)
+  const observerOptions = withCurrent(builtinPlugins ? dynamicObservers : [...builtinObserverPlugins], observers)
     .filter((item) => !isHostManagedMount(item))
   const readOnlySource = isCrdSource(entry.meta.source)
-  const locked = disabled || busy || readOnlySource
+  const duplicateObserver = new Set(observers).size !== observers.length
+  const locked = disabled || busy || readOnlySource || duplicateObserver
   const childRoutes = (routes ?? []).filter((route) =>
     route.entryId === entry.meta.name && route.namespace === entry.meta.namespace,
   )
@@ -121,7 +122,7 @@ export function EntryForm({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    if (readOnlySource) return
+    if (locked) return
     const activeAuthMode = entryAuthMode === 'public' && authMode === 'anonymous' ? 'plugin' : authMode
     const auth = resolvePrimaryAuth(activeAuthMode, authPlugin, authDirty, draft.primaryAuth, { keyRows, useGlobalKeys, jwt, forward })
     if (auth.error) {
@@ -184,6 +185,7 @@ export function EntryForm({
           Entry · {entry.meta.namespace} · <code data-testid="entry-revision">{revision}</code>
         </p>
       </div>
+      {duplicateObserver && <p role="alert">Read-only. Multiple observer mounts share the same plugin.</p>}
       {readOnlySource ? (
         <p className="warn" role="status" data-testid="crd-readonly-warning">
           This resource is managed by a Kubernetes CRD (source.kind = crd). It is read-only here; change the CRD source for lasting edits.
@@ -374,7 +376,7 @@ export function EntryForm({
                 <input
                   type="checkbox"
                   checked={checked}
-                  disabled={locked}
+                  disabled={locked || Boolean(builtinPlugins && !dynamicObservers.includes(plugin))}
                   data-testid={`observer-${plugin}`}
                   onChange={(event) => {
                     setObservers((prev) => (
@@ -393,7 +395,7 @@ export function EntryForm({
         {observers.map((plugin) => {
           const schema = schemaForPlugin(builtinPlugins, plugin)
           const known = Boolean(findPlugin(builtinPlugins, plugin))
-          if (!schema && !known && observerMount(plugin).config === undefined) return null
+          if (!known || !dynamicObservers.includes(plugin)) return null
           return (
             <div key={`${plugin}-config`} className="mt-2 rounded-lg border border-slate-200 p-3" data-testid={`observer-config-${plugin}`}>
               <p className="muted mb-2 text-xs"><code>{plugin}</code> configuration</p>

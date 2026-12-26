@@ -47,6 +47,7 @@ const guides: Record<ResourceKind, { body: string; next?: { view: WorkspaceView;
 export interface ResourceWorkspaceProps {
   view: ResourceKind
   resources: ListedResource[]
+  catalogLocked?: boolean
   builtinPlugins?: BuiltinPluginInfo[]
   status: Status
   selectedKey?: string
@@ -73,7 +74,7 @@ export interface ResourceWorkspaceProps {
 }
 
 export function ResourceWorkspace({
-  view, resources, builtinPlugins = [], status, selectedKey, selectedResource, refreshing, onRefresh, onCreate, onSelect,
+  view, resources, catalogLocked, builtinPlugins = [], status, selectedKey, selectedResource, refreshing, onRefresh, onCreate, onSelect,
   onCloseInspector, onDeleteRequest, onDeleteRequestWithReferences, onOpenView, loading, error, client,
   onProbeUpstream, onSyncModels, pools, routes, children,
 }: ResourceWorkspaceProps) {
@@ -131,6 +132,7 @@ export function ResourceWorkspace({
   }, [probeUpstream])
 
   const rowExtras = useMemo<((resource: ListedResource) => ReactNode) | undefined>(() => {
+    if (catalogLocked) return undefined
     if (view === 'pool' && probeAvailable) {
       return (resource) => {
         const key = `${resource.meta.namespace}/${resource.meta.name}`
@@ -184,12 +186,13 @@ export function ResourceWorkspace({
       }
     }
     return undefined
-  }, [view, probeAvailable, pools, routes, resources, probes, onSelect, openCreate, openViewWithRouteFilter, probePool])
+  }, [catalogLocked, view, probeAvailable, pools, routes, resources, probes, onSelect, openCreate, openViewWithRouteFilter, probePool])
 
   return (
     <>
       <KindPage
         kind={view}
+        catalogLocked={catalogLocked}
         resources={resources}
         builtinPlugins={builtinPlugins}
         routes={routes}
@@ -274,12 +277,13 @@ export function ResourceWorkspace({
 }
 
 function KindPage({
-  kind, resources, builtinPlugins, routes, query, onQuery, selectedKey, selectedResource, refreshing, onRefresh, onCreate,
+  kind, resources, catalogLocked, builtinPlugins, routes, query, onQuery, selectedKey, selectedResource, refreshing, onRefresh, onCreate,
   onOpenPreset, onSelect, onCloseInspector, onDeleteRequest, onOpenView, loading, error, children, rowExtras,
   routeFilter, onRouteFilter,
 }: {
   kind: ResourceKind
   resources: ListedResource[]
+  catalogLocked?: boolean
   builtinPlugins: BuiltinPluginInfo[]
   routes?: ModelRoute[]
   query: string
@@ -314,7 +318,7 @@ function KindPage({
     return true
   })
   const guide = guides[kind]
-  const canCreate = kind !== 'plugin'
+  const canCreate = kind !== 'plugin' && (!catalogLocked || kind === 'credential')
   const label = resourceKindLabels[kind].toLowerCase()
   const entryNames = Array.from(new Set(kind === 'route'
     ? resources.filter((item) => item.kind === 'entry').map((item) => item.meta.name)
@@ -330,7 +334,7 @@ function KindPage({
           </button>
         ) : null}
       </section>
-      {kind === 'pool' ? (
+      {kind === 'pool' && !catalogLocked ? (
         <section className="panel panel-body" data-testid="provider-presets">
           <h2 className="text-base font-semibold">Provider presets</h2>
           <p className="muted text-xs">Front-end templates only. Each opens a prefilled new-pool EditorDialog and saves a standard BackendPoolSpec draft.</p>
@@ -350,7 +354,7 @@ function KindPage({
           </div>
         </section>
       ) : null}
-      {kind === 'plugin' ? (
+      {kind === 'plugin' && !catalogLocked ? (
         <BuiltinPluginsSection plugins={builtinPlugins} refreshing={refreshing} onRefresh={onRefresh} />
       ) : null}
       <section className="panel min-w-0 overflow-hidden" aria-labelledby="inventory-title" aria-busy={refreshing}>

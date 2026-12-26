@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, LoaderCircle, RefreshCw, WandSparkles } from 'lucide-react'
 import type { AdminClient } from '../api/client'
-import { AdminAPIError } from '../api/client'
 import type {
   ListedResource,
   ResourceKind,
@@ -9,7 +8,7 @@ import type {
   TelemetryOverview,
   TelemetryTopEntry,
 } from '../api/types'
-import { ErrorCodes } from '../api/types'
+import { queryFailure, telemetryIssue } from '../lib/availability'
 import type { WorkspaceView } from '../components/SideNav'
 import { HorizontalBarList, type HorizontalBarItem } from '../components/charts/HorizontalBarList'
 import { TimeSeriesChart } from '../components/charts/TimeSeriesChart'
@@ -38,14 +37,13 @@ const setupSteps: { view: WorkspaceView; title: string; body: string; kind?: Res
   { view: 'publish', title: 'Publish', body: 'Preview locks these drafts. Publish is what makes them live.' },
 ]
 
-const DISABLED_NOTE = 'Built-in request telemetry is off (telemetry_disabled). This is a configured degradation, not a collection failure: Admin retains no redacted request details. Gateway convergence and the setup guide below are still live. Start the gateway with --enable-telemetry to populate Overview KPIs and Request Logs, or export events with an external Observer.'
 
 export interface OverviewPageProps {
   client: AdminClient
   resources: ListedResource[]
   status: Status
   onOpenView: (view: WorkspaceView, filter?: LogsDeepLinkFilter) => void
-  onWizard: () => void
+  onWizard?: () => void
   /** Shared namespace context; App keeps it in sync with Request Logs. */
   namespace?: string
   /** Applied namespace change, mirrored by App into the hash route. */
@@ -67,7 +65,6 @@ export function OverviewPage({
   const [namespaceDraft, setNamespaceDraft] = useState(namespace ?? '')
   const [appliedNamespace, setAppliedNamespace] = useState(namespace ?? '')
   const [autoRefresh, setAutoRefresh] = useState(false)
-  const [telemetryEnabled, setTelemetryEnabled] = useState<boolean | null>(null)
   const [overview, setOverview] = useState<TelemetryOverview | null>(null)
   const [telemetryNote, setTelemetryNote] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -83,19 +80,17 @@ export function OverviewPage({
   const load = useCallback(async () => {
     const id = ++requestSeq.current
     setLoading(true)
+    setOverview(null)
+    setTelemetryNote(null)
     setError(null)
     try {
       const telemStatus = await client.getTelemetryStatus()
       if (id !== requestSeq.current) return
-      if (!telemStatus.enabled) {
-        setTelemetryEnabled(false)
-        setOverview(null)
-        setTelemetryNote(telemStatus.reason === 'telemetry_disabled'
-          ? DISABLED_NOTE
-          : (telemStatus.reason ?? 'Built-in telemetry is not available.'))
+      const issue = telemetryIssue(telemStatus)
+      if (issue) {
+        setTelemetryNote(issue)
         return
       }
-      setTelemetryEnabled(true)
       setTelemetryNote(null)
       const bounds = windowBounds(timeWindow)
       const data = await client.getTelemetryOverview({
@@ -107,13 +102,7 @@ export function OverviewPage({
       setOverview(data)
     } catch (err) {
       if (id !== requestSeq.current) return
-      if (err instanceof AdminAPIError && err.code === ErrorCodes.Unavailable) {
-        setTelemetryEnabled(false)
-        setOverview(null)
-        setTelemetryNote(err.message)
-      } else {
-        setError(err instanceof Error ? err.message : 'Failed to load telemetry overview.')
-      }
+      setError(queryFailure(err))
     } finally {
       if (id === requestSeq.current) setLoading(false)
     }
@@ -161,7 +150,7 @@ export function OverviewPage({
               The wizard creates the four drafts in order if you are setting up a route for the first time.
             </p>
           </div>
-          <button type="button" className="btn btn-primary" data-testid="open-policy-wizard" onClick={onWizard}>
+          <button type="button" className="btn btn-primary" disabled={!onWizard} data-testid="open-policy-wizard" onClick={onWizard}>
             <WandSparkles size={16} aria-hidden="true" /> Add routing policy
           </button>
         </div>
@@ -276,20 +265,20 @@ export function OverviewPage({
       </div>
 
       {error ? <p className="banner banner-error" role="alert">{error}</p> : null}
-      {loading && telemetryEnabled === null ? (
+      {loading ? (
         <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> Loading traffic summary…</p>
       ) : null}
 
-      {telemetryEnabled === false || telemetryNote ? (
+      {telemetryNote ? (
         <section className="panel panel-body" data-testid="telemetry-disabled">
           <p className="eyebrow text-accent">Observe · degraded</p>
-          <h2 className="mt-1">Built-in request logs are not enabled</h2>
+          <h2 className="mt-1">Built-in request telemetry</h2>
           <p className="mt-1 text-sm text-slate-700">{telemetryNote}</p>
-          <p className="muted mt-2 text-xs">Gateway convergence below remains available; no telemetry collection failure is implied.</p>
+          <p className="muted mt-2 text-xs">Gateway convergence and configuration remain available.</p>
         </section>
       ) : null}
 
-      {telemetryEnabled && overview ? (
+      {overview ? (
         <>
           <section className="panel panel-body" data-testid="telemetry-kpis" aria-label="Traffic summary">
             <p className="eyebrow text-accent">{WINDOW_LABELS[timeWindow]} window</p>
@@ -367,7 +356,7 @@ export function OverviewPage({
         </>
       ) : null}
 
-      {telemetryEnabled === false || telemetryNote ? convergence : null}
+      {telemetryNote || error ? convergence : null}
       {guidance}
     </div>
   )

@@ -134,7 +134,10 @@ export class AdminClient {
 
   async listBuiltinPlugins(): Promise<BuiltinPluginInfo[]> {
     const res = await this.request<{ plugins?: BuiltinPluginInfo[] }>('GET', '/admin/v1/plugins')
-    return res.plugins ?? []
+    if (!Array.isArray(res.plugins) || res.plugins.some((plugin) => !plugin?.name)) {
+      throw new Error('Invalid plugin catalog')
+    }
+    return res.plugins
   }
 
   async getEntry(ns: string, id: string): Promise<Entry> {
@@ -321,8 +324,9 @@ export class AdminClient {
       'GET',
       `/admin/v1/telemetry/logs${qs ? `?${qs}` : ''}`,
     )
+    if (!Array.isArray(page.items)) throw new Error('Invalid telemetry logs response')
     return {
-      items: (page.items ?? []).map((row) => coerceTelemetryLog(row as Record<string, unknown>)),
+      items: page.items.map((row) => coerceTelemetryLog(row as Record<string, unknown>)),
       nextCursor: page.nextCursor,
     }
   }
@@ -340,7 +344,10 @@ export class AdminClient {
       'GET',
       `/admin/v1/telemetry/caller-keys/stats${qs ? `?${qs}` : ''}`,
     )
-    return { window: res.window ?? query?.window ?? '24h', items: res.items ?? [] }
+    if (!Array.isArray(res.items) || (query?.window && res.window !== query.window)) {
+      throw new Error('Invalid telemetry statistics response')
+    }
+    return { window: res.window ?? '24h', items: res.items }
   }
 
   async listReleaseHistory(query?: {
@@ -413,7 +420,7 @@ export class AdminClient {
 
     if (res.status === 401 || res.status === 403) {
       const api = await readError(res, res.status === 401 ? ErrorCodes.Unauthorized : ErrorCodes.Forbidden)
-      throw new AdminAPIError(api)
+      throw new AdminAPIError({ ...api, status: res.status })
     }
 
     if (!accepted.includes(res.status)) {

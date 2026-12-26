@@ -281,6 +281,12 @@ describe('preserving plugin mounts in resource forms', () => {
 
   it.each([
     ['external Match and Filter', externalL1],
+    ['ordered custom stages and Select', {
+      ...externalL1,
+      filter: [...externalL1.filter, { active: 'another@v2', config: [false, 0, null] }],
+      select: [{ active: 'picker@v2', mountId: 'one', config: { nested: ['b', 'a'] } }],
+      future: [{ active: 'future@v1' }],
+    } as ModelRouteSpec['l1Pipeline']],
     ['external stages alongside builtin Failover', { ...externalL1, failover: [failover] }],
     ['custom builtin Failover order', { failover: [{ ...failover, config: { ...failoverConfig, order: ['backup', 'primary'] } }] }],
     ['custom builtin Failover config', { failover: [{ ...failover, config: { ...failoverConfig, retryOn: ['custom_failure'] } }] }],
@@ -295,11 +301,19 @@ describe('preserving plugin mounts in resource forms', () => {
     await screen.findByText(/draft saved/i)
     expect(writes).toEqual([expect.objectContaining({ model: 'updated', l1Pipeline })])
     expect(screen.getByTestId('field-route-l1-preset')).toHaveValue('custom')
+    expect(screen.getByTestId('field-route-l1-preset')).toBeDisabled()
   })
 
-  it('lets an explicit builtin preset replace a custom L1 pipeline and remain editable', async () => {
+  it('rejects multiple explicit Select mounts even on direct submit', () => {
+    const writes = renderRoute({ select: [{ active: 'a@v1' }, { active: 'b@v1' }] })
+    expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled()
+    fireEvent.submit(screen.getByTestId('route-form'))
+    expect(writes).toEqual([])
+  })
+
+  it('keeps editable presets for routes without custom mounts', async () => {
     const user = userEvent.setup()
-    const writes = renderRoute(externalL1)
+    const writes = renderRoute({})
     await user.selectOptions(screen.getByTestId('field-route-l1-preset'), 'weights-failover')
     await user.click(screen.getByRole('button', { name: 'Save draft' }))
     await screen.findByText(/draft saved/i)
@@ -343,5 +357,36 @@ describe('preserving plugin mounts in resource forms', () => {
     await user.click(screen.getByRole('button', { name: 'Save draft' }))
     await screen.findByText(/draft saved/i)
     expect(writes).toEqual([expect.objectContaining({ upstreamModel: 'updated', l2Pipeline })])
+  })
+})
+
+describe('catalog availability', () => {
+  it.each([
+    [403, 'Access denied'],
+    [404, 'Support unknown'],
+    [503, 'Query unavailable'],
+    [200, 'The catalog is empty'],
+  ] as const)('keeps the route read-only with catalog status %s and still queries telemetry', async (status, message) => {
+    const fixture = createAdminFixtureFetch(createDefaultFixtureState())
+    const user = userEvent.setup()
+    const writes: string[] = []
+    render(<App useFixture fetchImpl={async (input, init) => {
+      if (String(input).endsWith('/plugins')) {
+        return Response.json(status === 200 ? { plugins: [] } : { message: 'private' }, { status })
+      }
+      if (init?.method === 'PUT') writes.push(String(input))
+      return fixture(input, init)
+    }} />)
+    await user.type(screen.getByTestId('token-input'), 'test-token')
+    await user.click(screen.getByRole('button', { name: /sign in/i }))
+    await screen.findByTestId('telemetry-kpis')
+    await user.click(screen.getByTestId('type-tab-route'))
+    expect(screen.getByText(new RegExp(message))).toBeInTheDocument()
+    expect(screen.queryByText('private')).toBeNull()
+    await user.click(screen.getAllByTestId(/^resource-row-route-/)[0])
+    const form = await screen.findByTestId('route-form')
+    expect(form.querySelector('button[type=submit]')).toBeDisabled()
+    fireEvent.submit(form)
+    expect(writes).toEqual([])
   })
 })
