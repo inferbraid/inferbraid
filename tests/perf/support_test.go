@@ -268,6 +268,7 @@ func putDeclaration(t *testing.T, client *http.Client, target, ifMatch string, v
 }
 
 type declarationSet struct {
+	model string
 	entry string
 	route string
 	poolA string
@@ -327,8 +328,9 @@ func putPerfDeclarations(
 		},
 	}
 	return declarationSet{
+		model: route.Model,
 		entry: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/entries/chat", "", entry),
-		route: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/entries/chat/routes/mock-gpt", "", route),
+		route: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/entries/chat/routes/"+route.Model, "", route),
 		poolA: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/pools/pool-a", "", poolA),
 		poolB: putDeclaration(t, client, adminURL+"/admin/v1/namespaces/default/pools/pool-b", "", poolB),
 	}
@@ -337,7 +339,7 @@ func putPerfDeclarations(
 func selections(set declarationSet) []adminv1.ResourceSelection {
 	return []adminv1.ResourceSelection{
 		{Namespace: "default", Kind: "Entry", Name: "chat", Revision: set.entry},
-		{Namespace: "default", Kind: "ModelRoute", Name: "mock-gpt", Revision: set.route},
+		{Namespace: "default", Kind: "ModelRoute", Name: set.model, Revision: set.route},
 		{Namespace: "default", Kind: "BackendPool", Name: "pool-a", Revision: set.poolA},
 		{Namespace: "default", Kind: "BackendPool", Name: "pool-b", Revision: set.poolB},
 	}
