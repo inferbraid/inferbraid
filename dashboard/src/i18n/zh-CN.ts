@@ -39,9 +39,9 @@ export const zhCN: Record<TranslationKey, string> = {
   'locale.zhCN': '简体中文',
 
   'page.overview.title': '监控大盘',
-  'page.overview.description': '启用内置遥测后展示流量 KPI，并提供新建路由的推荐配置顺序。',
+  'page.overview.description': '查看授权范围内的流量和网关配置。',
   'page.logs.title': '请求日志',
-  'page.logs.description': '脱敏的终态请求事实。需要在网关主机启用 --enable-telemetry。',
+  'page.logs.description': '在授权范围内查询脱敏请求记录。',
   'page.models.title': '模型目录',
   'page.models.description': '由路由声明汇总的已发布模型名，以及调用方快速接入代码片段。',
   'page.caller-keys.title': '调用方 API 密钥',

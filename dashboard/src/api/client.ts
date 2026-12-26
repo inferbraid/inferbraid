@@ -1,3 +1,5 @@
+import { gatewayExplain, gatewayRelease, gatewayStatus } from './projections'
+import { actionIssue, current, denied, expired, grantKey, type Capabilities } from '../lib/capabilities'
 import { parseConfigJson } from '../lib/configJson'
 import type {
   APIError,
@@ -81,8 +83,49 @@ export class AdminClient {
     this.fetchImpl = opts.fetchImpl ?? fetch.bind(globalThis)
   }
 
+  private access?: Capabilities
+  private invalidated?: () => void
+  private active?: () => boolean
+  private grantsChanged?: () => void
+
+  forSession(access: Capabilities, invalidated: () => void, active: () => boolean, grantsChanged?: () => void) {
+    const scoped = new AdminClient({ baseUrl: this.baseUrl, getToken: this.getToken, fetchImpl: this.fetchImpl })
+    scoped.access = access
+    scoped.active = active
+    scoped.grantsChanged = grantsChanged
+    scoped.invalidated = invalidated
+    return scoped
+  }
+
+  renew(access: Capabilities) {
+    this.access = access
+  }
+
+  can(action: string, namespace?: string, group?: string): boolean {
+    return !this.access || !actionIssue(this.access, action, namespace, group)
+  }
+
+  // Check the session grant again before a side effect. Admin still enforces each request.
+  private async requireAction(action: string, namespace?: string, group?: string) {
+    if (!this.access) return
+    if (!this.can(action, namespace, group) || actionIssue(await this.getCapabilities(), action, namespace, group)) {
+      throw new AdminAPIError({ code: 'forbidden', status: 403, message: denied })
+    }
+  }
+
+  async getCapabilities(): Promise<Capabilities> {
+    const view = await this.request<Capabilities>('GET', '/admin/v1/capabilities')
+    if (this.active?.() === false) throw new AdminAPIError({ code: 'expired', status: 409, message: expired })
+    if (this.access && this.grantsChanged && (!current(view) || grantKey(this.access) !== grantKey(view))) {
+      this.grantsChanged()
+      throw new AdminAPIError({ code: 'forbidden', status: 403, message: denied })
+    }
+    if (!current(view)) throw new AdminAPIError({ code: 'expired', status: 409, message: expired })
+    return view
+  }
+
   async getStatus(): Promise<Status> {
-    return this.request<Status>('GET', '/admin/v1/status')
+    return gatewayStatus(await this.request<Status>('GET', '/admin/v1/status'))
   }
 
   async checkSession(): Promise<boolean> {
@@ -114,7 +157,7 @@ export class AdminClient {
     if (res.status === 401 || res.status === 403) {
       throw new AdminAPIError(await readError(res, res.status === 401 ? ErrorCodes.Unauthorized : ErrorCodes.Forbidden))
     }
-    throw new AdminAPIError(await readError(res, mapStatusCode(res.status)))
+    throw new AdminAPIError({ ...await readError(res, mapStatusCode(res.status)), status: res.status })
   }
 
   async deleteSession(): Promise<void> {
@@ -146,6 +189,7 @@ export class AdminClient {
   }
 
   async putEntry(ns: string, id: string, spec: EntrySpec & { authMode?: 'public' | 'trusted' }, ifMatch?: string): Promise<Entry> {
+    await this.requireAction('entries.write', ns)
     return this.request<Entry>('PUT', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(id)}`, {
       preserveConfig: true,
       body: spec,
@@ -154,6 +198,7 @@ export class AdminClient {
   }
 
   async deleteEntry(ns: string, id: string, ifMatch?: string): Promise<void> {
+    await this.requireAction('entries.delete', ns)
     await this.request<void>('DELETE', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(id)}`, {
       ifMatch,
       expectEmpty: true,
@@ -165,6 +210,7 @@ export class AdminClient {
   }
 
   async putRoute(ns: string, entryId: string, name: string, spec: ModelRouteSpec, ifMatch?: string): Promise<ModelRoute> {
+    await this.requireAction('routes.write', ns)
     return this.request<ModelRoute>('PUT', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(entryId)}/routes/${enc(name)}`, {
       preserveConfig: true,
       body: spec,
@@ -173,6 +219,7 @@ export class AdminClient {
   }
 
   async deleteRoute(ns: string, entryId: string, name: string, ifMatch?: string): Promise<void> {
+    await this.requireAction('routes.delete', ns)
     await this.request<void>('DELETE', `/admin/v1/namespaces/${enc(ns)}/entries/${enc(entryId)}/routes/${enc(name)}`, {
       ifMatch,
       expectEmpty: true,
@@ -184,6 +231,7 @@ export class AdminClient {
   }
 
   async putPool(ns: string, name: string, spec: BackendPoolSpec, ifMatch?: string): Promise<BackendPool> {
+    await this.requireAction('pools.write', ns)
     return this.request<BackendPool>('PUT', `/admin/v1/namespaces/${enc(ns)}/pools/${enc(name)}`, {
       preserveConfig: true,
       body: spec,
@@ -192,6 +240,7 @@ export class AdminClient {
   }
 
   async deletePool(ns: string, name: string, ifMatch?: string): Promise<void> {
+    await this.requireAction('pools.delete', ns)
     await this.request<void>('DELETE', `/admin/v1/namespaces/${enc(ns)}/pools/${enc(name)}`, {
       ifMatch,
       expectEmpty: true,
@@ -208,6 +257,7 @@ export class AdminClient {
     write: CredentialWrite,
     ifMatch?: string,
   ): Promise<Credential> {
+    await this.requireAction('credentials.write', ns)
     return this.request<Credential>('PUT', `/admin/v1/namespaces/${enc(ns)}/credentials/${enc(name)}`, {
       body: { ...write, material: encodeMaterial(write.material) },
       ifMatch,
@@ -215,6 +265,7 @@ export class AdminClient {
   }
 
   async deleteCredential(ns: string, name: string, ifMatch?: string): Promise<void> {
+    await this.requireAction('credentials.delete', ns)
     await this.request<void>('DELETE', `/admin/v1/namespaces/${enc(ns)}/credentials/${enc(name)}`, {
       ifMatch,
       expectEmpty: true,
@@ -236,6 +287,7 @@ export class AdminClient {
     write: CallerKeyWrite,
     ifMatch?: string,
   ): Promise<CallerKeyWriteResponse> {
+    await this.requireAction('callerKeys.write', ns)
     return this.request<CallerKeyWriteResponse>('PUT', `/admin/v1/namespaces/${enc(ns)}/caller-keys/${enc(name)}`, {
       body: write,
       ifMatch,
@@ -243,6 +295,7 @@ export class AdminClient {
   }
 
   async deleteCallerKey(ns: string, name: string, ifMatch?: string): Promise<void> {
+    await this.requireAction('callerKeys.delete', ns)
     await this.request<void>('DELETE', `/admin/v1/namespaces/${enc(ns)}/caller-keys/${enc(name)}`, {
       ifMatch,
       expectEmpty: true,
@@ -250,15 +303,17 @@ export class AdminClient {
   }
 
   async previewRelease(req: PreviewRequest): Promise<PreviewResponse> {
+    await this.requireAction('releases.preview', undefined, req.releaseGroup)
     return this.request<PreviewResponse>('POST', '/admin/v1/releases/preview', { body: req })
   }
 
   async createRelease(req: ReleaseRequest): Promise<Release> {
-    return this.request<Release>('POST', '/admin/v1/releases', { body: req, acceptStatuses: [202, 200] })
+    await this.requireAction('releases.create', undefined, req.releaseGroup)
+    return gatewayRelease(await this.request<Release>('POST', '/admin/v1/releases', { body: req, acceptStatuses: [202, 200] }))
   }
 
   async getRelease(id: string): Promise<Release> {
-    return this.request<Release>('GET', `/admin/v1/releases/${enc(id)}`)
+    return gatewayRelease(await this.request<Release>('GET', `/admin/v1/releases/${enc(id)}`))
   }
 
   /**
@@ -266,15 +321,23 @@ export class AdminClient {
    * fixture/backends may return a stub payload.
    */
   async explain(req: ExplainRequest): Promise<ExplainResponse> {
-    return this.request<ExplainResponse>('POST', '/admin/v1/diagnostics/explain', { body: req })
+    await this.requireAction('diagnostics.explain')
+    return gatewayExplain(await this.request<ExplainResponse>('POST', '/admin/v1/diagnostics/explain', { body: req }))
   }
 
   async probeUpstream(namespace: string, req: ProbeUpstreamRequest): Promise<ProbeUpstreamResponse> {
-    return this.request<ProbeUpstreamResponse>(
+    await this.requireAction('diagnostics.probe', namespace)
+    const result = await this.request<ProbeUpstreamResponse>(
       'POST',
       `/admin/v1/namespaces/${enc(namespace)}/diagnostics/probe-upstream`,
       { body: req },
     )
+    const { ok, statusCode, latencyMs, models, modelCount, truncated, errorCode } = result
+    const known = ['invalid_probe_path', 'invalid_endpoint', 'invalid_request', 'credential_unavailable',
+      'response_read_failed', 'target_address_denied', 'control_plane_network_unreachable', 'upstream_probe_failed']
+    return { ok, statusCode, latencyMs, models, modelCount, truncated,
+      probeOrigin: result.probeOrigin === 'control-plane' ? 'control-plane' : 'unknown',
+      errorCode: errorCode && known.includes(errorCode) ? errorCode : undefined }
   }
 
   async getTelemetryStatus(): Promise<TelemetryStatus> {
@@ -338,10 +401,12 @@ export class AdminClient {
   /** Read-only per-subject rollup; never reads the authoritative caller-keys configuration store. */
   async getTelemetryCallerKeyStats(query?: {
     namespace?: string
+    releaseGroup?: string
     window?: string
   }): Promise<TelemetryCallerKeyStats> {
     const params = new URLSearchParams()
     if (query?.namespace) params.set('namespace', query.namespace)
+    if (query?.releaseGroup) params.set('releaseGroup', query.releaseGroup)
     if (query?.window) params.set('window', query.window)
     const qs = params.toString()
     const res = await this.request<{ window?: string; items?: TelemetryCallerKeyStats['items'] }>(
@@ -375,6 +440,7 @@ export class AdminClient {
   }
 
   async createRevocation(req: RevocationRequest): Promise<Revocation> {
+    await this.requireAction('revocations.create', undefined, req.releaseGroup)
     // Forward only documented request fields. createdBy is derived by the Admin
     // server from the authorized token subject, never from the request body.
     const { requestId, releaseGroup, kind, versionId, cancelInFlight, reason } = req
@@ -415,7 +481,9 @@ export class AdminClient {
       body = JSON.stringify(opts.body)
     }
 
+    if (this.active?.() === false || (this.access && !current(this.access))) throw new AdminAPIError({ code: 'expired', status: 409, message: expired })
     const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      cache: 'no-store',
       method,
       headers,
       body,
@@ -424,12 +492,19 @@ export class AdminClient {
     const accepted = opts.acceptStatuses ?? (opts.expectEmpty ? [204, 200] : [200])
 
     if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) this.invalidated?.()
+      else if (path === '/admin/v1/capabilities') this.grantsChanged?.()
       const api = await readError(res, res.status === 401 ? ErrorCodes.Unauthorized : ErrorCodes.Forbidden)
-      throw new AdminAPIError({ ...api, status: res.status })
+      throw new AdminAPIError({ code: api.code, message: res.status === 401 ? 'Unauthorized' : denied, status: res.status })
     }
 
     if (!accepted.includes(res.status)) {
-      throw new AdminAPIError(await readError(res, mapStatusCode(res.status)))
+      const api = await readError(res, mapStatusCode(res.status))
+      if (path.includes('/diagnostics/') || path.startsWith('/admin/v1/releases')) {
+        throw new AdminAPIError({ code: api.code, status: res.status,
+          message: res.status >= 500 ? 'Operation unavailable. Please retry.' : 'Operation rejected. Check permissions and the selected scope.' })
+      }
+      throw new AdminAPIError({ ...api, status: res.status })
     }
 
     if (opts.expectEmpty || res.status === 204) {
@@ -472,7 +547,6 @@ function coerceTelemetryLog(raw: Record<string, unknown>): import('./types').Tel
     tsUnixMs: num('tsUnixMs', 'TSUnixMs'),
     requestId: str('requestId', 'RequestID'),
     releaseGroup: str('releaseGroup', 'ReleaseGroup') || undefined,
-    instanceId: str('instanceId', 'InstanceID') || undefined,
     namespace: str('namespace', 'Namespace') || undefined,
     entryId: str('entryId', 'EntryID') || undefined,
     listener: str('listener', 'Listener') || undefined,

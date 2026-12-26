@@ -9,6 +9,7 @@ export interface PoolProbeState {
 export interface PoolRowActionsProps {
   resource: ListedResource
   external: boolean
+  syncAllowed?: boolean
   probe?: PoolProbeState
   onProbe: () => void
   onSync: () => void
@@ -18,11 +19,11 @@ export interface PoolRowActionsProps {
 const CONTROL_PLANE_UNREACHABLE = 'control_plane_network_unreachable'
 
 /** Inline row actions: no nested dialogs over the pool editor. */
-export function PoolRowActions({ resource, external, probe, onProbe, onSync, onEdit }: PoolRowActionsProps) {
+export function PoolRowActions({ resource, external, syncAllowed = true, probe, onProbe, onSync, onEdit }: PoolRowActionsProps) {
   const name = resource.meta.name
   const ok = Boolean(probe?.result?.ok)
   const models = probe?.result?.models ?? []
-  const canSync = external && ok && models.length > 0
+  const canSync = syncAllowed && external && ok && models.length > 0
   const result = probe?.result
   return (
     <div className="stack gap-1 text-xs" data-testid={`pool-row-actions-${name}`}>
@@ -45,9 +46,8 @@ export function PoolRowActions({ resource, external, probe, onProbe, onSync, onE
       {result ? (
         <p className={result.ok ? 'ok px-2 py-1 wrap-anywhere' : 'error px-2 py-1 wrap-anywhere'} role="status" data-testid={`pool-probe-inline-${name}`}>
           <span className="font-mono">probeOrigin: {result.probeOrigin || 'control-plane'}</span>
-          {' · '}{result.ok ? 'OK' : 'Failed'} · {result.statusCode ?? '—'} · {result.latencyMs ?? '—'} ms · {result.modelCount ?? models.length} models
+          {' · '}{result.ok ? 'OK' : 'Failed'} · {result.statusCode ?? '—'} · {result.latencyMs ?? '—'} ms · {result.modelCount ?? result.models?.length ?? '—'} models
           {!result.ok && result.errorCode === CONTROL_PLANE_UNREACHABLE ? ' · Control-plane network unreachable' : ''}
-          {!result.ok && result.message ? ` · ${result.message}` : ''}
         </p>
       ) : null}
       {probe?.error ? <p className="error px-2 py-1" role="alert">{probe.error}</p> : null}

@@ -55,6 +55,7 @@ const RESOURCE_VIEWS: ReadonlySet<string> = new Set([
 
 /** Only non-sensitive, redacted request-log filters are carried in the hash. */
 export interface LogsHashFilter {
+  releaseGroup?: string
   routeKey?: string
   poolId?: string
   subject?: string
@@ -68,16 +69,18 @@ export interface LogsHashFilter {
 
 export interface HashRoute {
   view: WorkspaceView
+  releaseGroup?: string
   namespace?: string
   name?: string
   logsFilter?: LogsHashFilter
 }
 
 const LOGS_FILTER_FIELDS = [
-  'routeKey', 'poolId', 'subject', 'namespace', 'statusClass', 'operationId', 'requestId', 'from', 'to',
+  'releaseGroup', 'routeKey', 'poolId', 'subject', 'namespace', 'statusClass', 'operationId', 'requestId', 'from', 'to',
 ] as const satisfies readonly (keyof LogsHashFilter)[]
 
 const FILTER_ALIASES: Record<keyof LogsHashFilter, string[]> = {
+  releaseGroup: ['releaseGroup'],
   routeKey: ['routeKey', 'route'],
   poolId: ['poolId', 'pool'],
   subject: ['subject'],
@@ -112,11 +115,13 @@ export function parseHashRoute(hash: string): HashRoute {
       : { view, namespace: parts[1], name: parts[2] }
   }
   // A view-level namespace query keeps Overview and Request Logs in sync.
+  const releaseGroup = view === 'caller-keys' || view === 'overview' ? pickParam(params, 'releaseGroup') : undefined
   const namespace = view === 'logs' ? undefined : pickParam(params, 'namespace', 'ns')
   return {
     view,
     ...(namespace ? { namespace } : {}),
     ...(logsFilter ? { logsFilter } : {}),
+    ...(releaseGroup ? { releaseGroup } : {}),
   }
 }
 
@@ -147,6 +152,9 @@ function formatRoute(route: HashRoute, path: string): string {
     if (qs) base += `?${qs}`
   } else if (route.namespace && !route.name && route.view !== 'logs') {
     base += `?namespace=${encodeURIComponent(route.namespace)}`
+  }
+  if (route.releaseGroup && (route.view === 'overview' || route.view === 'caller-keys')) {
+    base += `${base.includes('?') ? '&' : '?'}releaseGroup=${encodeURIComponent(route.releaseGroup)}`
   }
   return base
 }

@@ -277,6 +277,8 @@ export interface Release {
   state: ReleaseState
   issues?: Issue[]
   members?: ReleaseMemberStatus[]
+  /** Dashboard-only aggregate projected at the HTTP boundary. */
+  memberSummary?: string
   /** Optional detail fields returned by GET /admin/v1/releases/{id}; plan bytes are never returned. */
   committedAt?: string
   history?: ReleaseStatusEvent[]
@@ -286,7 +288,7 @@ export interface Release {
 export interface ReleaseGroupStatus {
   releaseGroup: string
   desiredRevision: string
-  converged: boolean
+  converged?: boolean
 }
 
 export interface Status {

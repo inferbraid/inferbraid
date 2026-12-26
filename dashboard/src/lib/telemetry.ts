@@ -133,6 +133,7 @@ export function statusClassOf(statusCode?: number): '2xx' | '4xx' | '5xx' | unde
 export type LogsFilterField = 'routeKey' | 'poolId' | 'subject'
 
 export interface LogsDeepLinkFilter {
+  releaseGroup?: string
   routeKey?: string
   poolId?: string
   subject?: string
@@ -149,6 +150,7 @@ export function logsDeepLinkFilter(field: LogsFilterField, value: string): LogsD
 /** Hash form of the same deep link, for callers that build URLs directly. */
 export function formatLogsDeepLink(filter?: LogsDeepLinkFilter): string {
   const params = new URLSearchParams()
+  if (filter?.releaseGroup) params.set('releaseGroup', filter.releaseGroup)
   if (filter?.routeKey) params.set('routeKey', filter.routeKey)
   if (filter?.poolId) params.set('poolId', filter.poolId)
   if (filter?.subject) params.set('subject', filter.subject)

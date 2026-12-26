@@ -47,6 +47,8 @@ const guides: Record<ResourceKind, { body: string; next?: { view: WorkspaceView;
 export interface ResourceWorkspaceProps {
   view: ResourceKind
   resources: ListedResource[]
+  canWrite?: boolean
+  canDelete?: boolean
   catalogLocked?: boolean
   builtinPlugins?: BuiltinPluginInfo[]
   status: Status
@@ -66,6 +68,7 @@ export interface ResourceWorkspaceProps {
   /** Enables the pool probe / sync row actions and the model sync writer. */
   client?: AdminClient
   onProbeUpstream?: (namespace: string, request: ProbeUpstreamRequest) => Promise<ProbeUpstreamResponse>
+  canSync?: boolean
   onSyncModels?: (drafts: ModelSyncDraft[]) => Promise<void>
   /** Optional authoritative declarations for accurate references and kinds. */
   pools?: BackendPool[]
@@ -74,7 +77,7 @@ export interface ResourceWorkspaceProps {
 }
 
 export function ResourceWorkspace({
-  view, resources, catalogLocked, builtinPlugins = [], status, selectedKey, selectedResource, refreshing, onRefresh, onCreate, onSelect,
+  view, resources, canWrite = true, canDelete = true, canSync = true, catalogLocked, builtinPlugins = [], status, selectedKey, selectedResource, refreshing, onRefresh, onCreate, onSelect,
   onCloseInspector, onDeleteRequest, onDeleteRequestWithReferences, onOpenView, loading, error, client,
   onProbeUpstream, onSyncModels, pools, routes, children,
 }: ResourceWorkspaceProps) {
@@ -144,6 +147,7 @@ export function ResourceWorkspace({
           <PoolRowActions
             resource={resource}
             external={external}
+            syncAllowed={canSync}
             probe={state}
             onProbe={() => probePool(resource)}
             onSync={() => setSyncTarget({
@@ -156,7 +160,7 @@ export function ResourceWorkspace({
         )
       }
     }
-    if (view === 'entry') {
+    if (view === 'entry' && canSync) {
       return (resource) => {
         const count = (routes ?? []).filter((route) =>
           route.meta.namespace === resource.meta.namespace && route.entryId === resource.meta.name).length
@@ -186,12 +190,14 @@ export function ResourceWorkspace({
       }
     }
     return undefined
-  }, [catalogLocked, view, probeAvailable, pools, routes, resources, probes, onSelect, openCreate, openViewWithRouteFilter, probePool])
+  }, [catalogLocked, canSync, view, probeAvailable, pools, routes, resources, probes, onSelect, openCreate, openViewWithRouteFilter, probePool])
 
   return (
     <>
       <KindPage
         kind={view}
+        canWrite={canWrite}
+        canDelete={canDelete}
         catalogLocked={catalogLocked}
         resources={resources}
         builtinPlugins={builtinPlugins}
@@ -277,12 +283,14 @@ export function ResourceWorkspace({
 }
 
 function KindPage({
-  kind, resources, catalogLocked, builtinPlugins, routes, query, onQuery, selectedKey, selectedResource, refreshing, onRefresh, onCreate,
+  kind, resources, canWrite, canDelete, catalogLocked, builtinPlugins, routes, query, onQuery, selectedKey, selectedResource, refreshing, onRefresh, onCreate,
   onOpenPreset, onSelect, onCloseInspector, onDeleteRequest, onOpenView, loading, error, children, rowExtras,
   routeFilter, onRouteFilter,
 }: {
   kind: ResourceKind
   resources: ListedResource[]
+  canWrite?: boolean
+  canDelete?: boolean
   catalogLocked?: boolean
   builtinPlugins: BuiltinPluginInfo[]
   routes?: ModelRoute[]
@@ -318,7 +326,7 @@ function KindPage({
     return true
   })
   const guide = guides[kind]
-  const canCreate = kind !== 'plugin' && (!catalogLocked || kind === 'credential')
+  const canCreate = canWrite && kind !== 'plugin' && (!catalogLocked || kind === 'credential')
   const label = resourceKindLabels[kind].toLowerCase()
   const entryNames = Array.from(new Set(kind === 'route'
     ? resources.filter((item) => item.kind === 'entry').map((item) => item.meta.name)
@@ -334,7 +342,7 @@ function KindPage({
           </button>
         ) : null}
       </section>
-      {kind === 'pool' && !catalogLocked ? (
+      {kind === 'pool' && canCreate ? (
         <section className="panel panel-body" data-testid="provider-presets">
           <h2 className="text-base font-semibold">Provider presets</h2>
           <p className="muted text-xs">Front-end templates only. Each opens a prefilled new-pool EditorDialog and saves a standard BackendPoolSpec draft.</p>
@@ -408,7 +416,7 @@ function KindPage({
             selectedKey={selectedKey}
             hideKind
             onSelect={onSelect}
-            onDeleteRequest={onDeleteRequest}
+            onDeleteRequest={canDelete ? onDeleteRequest : undefined}
             rowExtras={rowExtras}
           />
         ) : (
