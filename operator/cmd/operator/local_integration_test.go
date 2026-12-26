@@ -293,7 +293,7 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 		if err != nil || view.CommittedRevision == "" {
 			return false
 		}
-		if len(view.Members) == 0 {
+		if view.Admission.AdmittedMembers == 0 {
 			// Scoped status may omit all members. Commit alone cannot prove admission.
 			return conditionMatches(t, value, "Programmed", metav1.ConditionFalse, 1)
 		}
@@ -367,15 +367,12 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 		if err != nil || view.CommittedRevision == "" || view.CommittedRevision == first.CommittedRevision {
 			return false, err
 		}
-		if len(view.Members) == 0 {
+		if view.Admission.AdmittedMembers == 0 {
 			waitReady()
 			return callGateway(ctx, callerToken, http.StatusOK) == "new", nil
 		}
-		for _, member := range view.Members {
-			if member.State == "Ready" && member.AdmissionRevision == view.CommittedRevision &&
-				member.AppliedRevision == view.CommittedRevision {
-				return callGateway(ctx, callerToken, http.StatusOK) == "new", nil
-			}
+		if view.Admission.AppliedMembers == view.Admission.AdmittedMembers {
+			return callGateway(ctx, callerToken, http.StatusOK) == "new", nil
 		}
 		return false, nil
 	}); err != nil {

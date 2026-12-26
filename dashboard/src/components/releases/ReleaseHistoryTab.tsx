@@ -1,3 +1,4 @@
+import { ReleaseLink } from './ReleaseLink'
 import { useContext, useLayoutEffect, useState } from 'react'
 import { LoaderCircle, RotateCcw, Send } from 'lucide-react'
 import type { AdminClient } from '../../api/client'
@@ -28,6 +29,8 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
   const local = useReleaseIntent(client)
   const intent = useContext(ReleaseIntentContext) ?? local
   let current: ResourceSelection[] | null = null
+  const canRollback = ['release.rollback', 'releases.preview', 'releases.create'].every(action =>
+    client.can?.(action, undefined, group) !== false)
   let readOnly = false
   try {
     current = typeof currentSelections === 'function' ? currentSelections(group) : currentSelections ?? null
@@ -84,7 +87,7 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
         <button type="button" className="btn" onClick={() => setRefresh(n => n + 1)} disabled={loading || blocked || !liveGroup}>Refresh history</button>
       </div>
       {!accessDenied && liveGroup ? <p className="muted text-xs" data-testid="release-current-plan">
-        Desired revision <code>{baseRevision || '(none)'}</code> · {liveGroup?.converged ? 'converged' : 'not converged'}
+        Desired revision <code>{baseRevision || '(none)'}</code> · {liveGroup?.converged == null ? 'application unknown' : liveGroup?.converged ? 'converged' : 'not converged'}
         {current ? ` · ${current.length} declaration(s) in the current selection` : ''}.
       </p> : null}
       {problem ? <p role="alert" className="error" data-testid={problem.startsWith('422') ? 'rollback-422' : undefined}>{problem}</p> : null}
@@ -94,7 +97,7 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
       {!accessDenied && intent.pending && intent.pending.releaseGroup === group && liveGroup ? (
         <div className="warn">{intent.message} <button className="btn" disabled={intent.busy} onClick={() => intent.lookup()}>Check original request</button></div>
       ) : null}
-      {published && !problem ? <p role="status" data-testid={`rollback-published-${expanded}`}>Release {published.id} · revision {published.candidateRevision}. {intent.message}
+      {published && !problem ? <p role="status" data-testid={`rollback-published-${expanded}`}><ReleaseLink {...published} /> Release {published.id} · revision {published.candidateRevision}. {intent.message}
         <button className="btn" onClick={() => intent.lookup()}>Refresh release</button></p> : null}
       {accessDenied || error || !liveGroup ? null : loading ? (
         <p className="muted flex items-center gap-2 text-sm"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> Loading…</p>
@@ -122,10 +125,10 @@ export function ReleaseHistoryTab({ client, status, currentSelections, onPublish
                     expanded={isExpanded}
                     current={current}
                     baseRevision={baseRevision}
-                    converged={liveGroup?.converged === true}
+                    converged={liveGroup?.converged}
                     approved={isExpanded && !!intent.lock}
                     blocked={blocked}
-                    readOnly={readOnly || typeof liveGroup?.desiredRevision !== 'string'}
+                    readOnly={!canRollback || readOnly || typeof liveGroup?.desiredRevision !== 'string'}
                     onToggle={() => { intent.invalidate(); setExpanded(isExpanded ? null : item.id) }}
                     onPreview={() => {
                       setExpanded(item.id)
@@ -153,11 +156,10 @@ function ReleaseRow({
   item, expanded, current, baseRevision, converged, approved, blocked, readOnly, onToggle, onPreview, onPublish,
 }: {
   item: ReleaseHistoryItem
-  canRollback: boolean
   expanded: boolean
   current: ResourceSelection[] | null
   baseRevision: string
-  converged: boolean
+  converged?: boolean
   approved: boolean
   blocked: boolean
   readOnly: boolean
@@ -169,7 +171,7 @@ function ReleaseRow({
   return (
     <>
       <tr className="border-b border-slate-100" data-testid={`release-row-${item.id}`}>
-        <td className="py-2 pr-3 font-mono text-xs wrap-anywhere" title={item.id}>{shortId(item.id)}</td>
+        <td className="py-2 pr-3 font-mono text-xs wrap-anywhere" title={item.id}>{shortId(item.id)} <ReleaseLink {...item} /></td>
         <td className="py-2 pr-3 text-xs">{item.committedAt ? new Date(item.committedAt).toLocaleString() : '—'}</td>
         <td className="py-2 pr-3"><span className={`badge whitespace-nowrap ${item.state === 'Converged' ? 'badge-ready' : 'badge-pending'}`}>{item.state}</span></td>
         <td className="py-2 pr-3 font-mono text-xs wrap-anywhere" title={item.candidateRevision}>{shortId(item.candidateRevision)}</td>
@@ -212,7 +214,7 @@ function ReleaseRow({
               <div data-testid={`release-compare-${item.id}`}>
                 <p className="font-semibold">Compare with current state / plan</p>
                 <p className="muted break-all">
-                  Desired revision <code>{baseRevision || '(none)'}</code> · {converged ? 'converged' : 'not converged'} ·
+                  Desired revision <code>{baseRevision || '(none)'}</code> · {converged == null ? 'application unknown' : converged ? 'converged' : 'not converged'} ·
                   this release <code>{item.candidateRevision}</code> · digest <code>{item.planDigest}</code>
                 </p>
                 {current && item.selections ? <SelectionComparison history={selections} current={current} /> : <p className="muted">Current selection is not available in this view.</p>}

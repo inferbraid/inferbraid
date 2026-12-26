@@ -260,7 +260,7 @@ func (s *Server) ServeWriterStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"releaseGroup": group, "committedRevision": snap.CommittedRevision, "committedPlanDigest": snap.CommittedPlanDigest,
-		"revocationWatermark": snap.RevocationWatermark, "admission": groupAdmission(snap),
+		"revocationWatermark": snap.RevocationWatermark, "admission": groupAdmission(snap), "memberSummary": GroupProgress(snap),
 		"members": map[string]any{}, "releases": map[string]any{}, "commitRecords": []any{}, "planReferences": map[string]any{},
 	})
 }

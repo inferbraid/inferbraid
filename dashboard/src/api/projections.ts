@@ -6,7 +6,7 @@ import { blockingIssues } from '../lib/validation'
 // display fields so raw objects cannot leak through a later detail or copy view.
 export function gatewayStatus(value: Status): Status {
   const { releaseGroup, committedRevision, converged, releaseGroups } = value
-  return { releaseGroup, committedRevision, converged,
+  return { releaseGroup, committedRevision, converged, applied: value.applied, appliedRevision: value.appliedRevision,
     releaseGroups: releaseGroups?.map(({ releaseGroup, desiredRevision, converged }) =>
       ({ releaseGroup, desiredRevision, converged })) }
 }

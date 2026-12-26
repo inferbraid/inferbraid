@@ -59,6 +59,9 @@ func startQuotaHost(t *testing.T, dir, version, impl string) *fullProcess {
 	socket := filepath.Join(dir, "quota.sock")
 	catalog := filepath.Join(dir, "catalog.json")
 	manifest := fmt.Sprintf(`[{"name":"rrl","version":%q,"implementationId":%q,"category":"l1","stages":["RequestAdmit"],"socket":%q}]`, version, impl, socket)
+	if os.Getenv("IB_QUOTA_PROBE") == dir {
+		manifest = manifest[:len(manifest)-1] + fmt.Sprintf(`,{"name":"rrl","version":"v2","implementationId":"example/rrl/v2","category":"l1","stages":["RequestAdmit"],"socket":%q}]`, filepath.Join(dir, "second.sock"))
+	}
 	if err := os.WriteFile(catalog, []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -80,25 +83,33 @@ func registerQuota(t *testing.T, client *http.Client, p *fullProcess, version, i
 
 func publishQuota(t *testing.T, client *http.Client, p *fullProcess, set *declarationSet, plugin adminv1.ResourceSelection, pool, base string) string {
 	t.Helper()
+	req := quotaRequest(t, client, p, set, plugin, pool, base)
+	return submitQuota(t, client, p, req)
+}
+
+func quotaRequest(t *testing.T, client *http.Client, p *fullProcess, set *declarationSet, plugin adminv1.ResourceSelection, pool, base string) adminv1.ReleaseRequest {
+	t.Helper()
 	ns := p.admin + "/admin/v1/namespaces/default"
 	set.route = putDeclaration(t, client, ns+"/entries/chat/routes/mock-gpt", set.route, adminv1.ModelRouteSpec{
 		Model: "mock-gpt", OperationID: "openai.chat", Targets: []adminv1.RouteTarget{{Pool: pool, Weight: 100}}, RequestAdmitPipeline: []adminv1.PluginMount{{Active: plugin.Name, Config: json.RawMessage(`{"namespace":"default","maxRpm":10,"maxConcurrent":1,"leaseTtlMs":2600}`)}},
 	})
-	target := p.admin + "/admin/v1/releases"
-	req := adminv1.ReleaseRequest{
+	return adminv1.ReleaseRequest{
 		RequestID: "redis-" + pool, BaseRevision: base, ReleaseGroup: fullGroup,
 		Selections: append(selections(*set), plugin),
 	}
+}
+func submitQuota(t *testing.T, client *http.Client, p *fullProcess, req adminv1.ReleaseRequest) string {
+	t.Helper()
+	target := p.admin + "/admin/v1/releases"
 	preview := adminRequest(t, client, http.MethodPost, target+"/preview", "", adminv1.PreviewRequest{
-		BaseRevision: req.BaseRevision, ReleaseGroup: req.ReleaseGroup, Selections: req.Selections,
+		RequestID: req.RequestID, BaseRevision: req.BaseRevision, ReleaseGroup: req.ReleaseGroup, Selections: req.Selections,
 	})
 	defer preview.Body.Close()
 	var candidate adminv1.PreviewResponse
-	if err := json.NewDecoder(preview.Body).Decode(&candidate); err != nil || preview.StatusCode != http.StatusOK || candidate.Plan.Revision == "" {
+	if err := json.NewDecoder(preview.Body).Decode(&candidate); err != nil || preview.StatusCode != http.StatusOK || candidate.Plan.Revision == "" || candidate.PreviewRef == "" {
 		t.Fatalf("quota preview status=%d err=%v", preview.StatusCode, err)
 	}
-	// Keep the typed request so the intent-aware adminRequest helper can
-	// obtain the request-bound previewRef for this exact selection and base.
+	req.PreviewRef = candidate.PreviewRef
 	result := adminRequest(t, client, http.MethodPost, target, "", req)
 	defer result.Body.Close()
 	var release adminv1.Release

@@ -50,7 +50,10 @@ schemas do not promise a 400 for every invalid request.
 Snapshot export is namespace-scoped. It masks credential metadata values
 other than normalized scope, omits credential material, and excludes caller
 key secrets and verifiers. It does not generally redact declaration or
-plugin configuration, so `redacted` remains false. Arbitrary declaration
+plugin configuration in the default export (`redacted: false`). The Dashboard
+list request (`X-InferBraid-UI: 1`) receives a reduced view (`redacted: true`)
+without mount configurations, endpoint addresses or free-form labels and
+metadata. Authorized editing uses separate resource reads. Arbitrary declaration
 configuration must not be used to store secrets. For legacy or malformed
 persisted declarations, the export is not a storage integrity check.
 

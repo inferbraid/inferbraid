@@ -1,3 +1,4 @@
+import { ReleaseDetail } from './components/releases/ReleaseLink'
 import { actionIssue, grantKey, type Capabilities } from './lib/capabilities'
 import { useAdminCard } from './lib/useAdminCard'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -241,7 +242,6 @@ function AdminWorkspace({ client: baseClient, access, demo, onSignOut, onGrantsC
   onSignOut: () => void
   onGrantsChanged: () => void
 }) {
-  const t = useT()
   const active = useRef(true)
   useEffect(() => {
     active.current = true
@@ -255,6 +255,15 @@ function AdminWorkspace({ client: baseClient, access, demo, onSignOut, onGrantsC
     onGrantsChanged()
   }))
   useLayoutEffect(() => client.renew(access), [client, access])
+  const query = new URLSearchParams(window.location.search)
+  if (query.has('releaseId')) return <ReleaseDetail client={client} id={query.get('releaseId') ?? ''} group={query.get('releaseGroup') ?? ''} onSignOut={onSignOut} />
+  return <WorkspaceContent client={client} access={access} demo={demo} onSignOut={onSignOut} />
+}
+
+function WorkspaceContent({ client, access, demo, onSignOut }: {
+  client: AdminClient; access: Capabilities; demo: boolean; onSignOut: () => void
+}) {
+  const t = useT()
   const initialHash = useMemo(() => parseHashRoute(typeof window !== 'undefined' ? window.location.hash : ''), [])
   const [view, setView] = useState<WorkspaceView>(initialHash.view)
   const [initialGroup, setInitialGroup] = useState(initialHash.releaseGroup ?? '')

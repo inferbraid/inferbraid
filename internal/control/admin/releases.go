@@ -326,7 +326,7 @@ func (s *Server) compileSelections(
 		if len(grant.Namespaces) != 0 && !grant.Namespaces[key.Namespace] {
 			return planv1.Plan{}, nil, errScope
 		}
-		if action := releaseReads[selectionKey(selection).Kind]; action != "" && !grant.Allows(action, namespace, releaseGroup) {
+		if action := releaseReads[key.Kind]; action != "" && !grant.Allows(action, key.Namespace, releaseGroup) {
 			return planv1.Plan{}, nil, &adminv1.APIError{
 				Code: adminv1.ErrorForbidden, Message: "selected namespace is outside token scope",
 				Status: http.StatusForbidden,

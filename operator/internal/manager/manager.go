@@ -377,16 +377,9 @@ func releaseFacts(generation int64, revision string, release adminv1.Release, vi
 		release.PlanDigest == "" || release.PlanDigest != view.CommittedDigest {
 		return facts
 	}
-	for _, member := range view.Members {
-		if member.State != "Ready" || member.AdmissionGeneration == "" {
-			continue
-		}
-		facts.AdmittedMembers++
-		if member.AdmissionRevision == release.CandidateRevision && member.AppliedRevision == release.CandidateRevision &&
-			member.AppliedPlanDigest == release.PlanDigest {
-			facts.AppliedMembers++
-		}
+	if release.ReleaseGroup != "" && release.ReleaseGroup == view.Group && view.Admission.AdmittedMembers > 0 && view.Admission.AppliedMembers >= 0 && view.Admission.AppliedMembers <= view.Admission.AdmittedMembers {
+		facts.AdmittedMembers = view.Admission.AdmittedMembers
+		facts.AppliedMembers = view.Admission.AppliedMembers
 	}
-	facts.EmptyGroupCommit = len(view.Members) > 0 && facts.AdmittedMembers == 0
 	return facts
 }

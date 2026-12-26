@@ -26,17 +26,21 @@ func TestGatewayProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	journal, err := os.OpenFile(filepath.Join(dir, "events"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	version, socket, flags := "v1", "quota.sock", os.O_CREATE|os.O_EXCL
+	if os.Getenv("IB_QUOTA_V2") == "1" {
+		version, socket, flags = "v2", "second.sock", 0
+	}
+	journal, err := os.OpenFile(filepath.Join(dir, "events"), flags|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer journal.Close()
-	probe := &quotaProbe{file: journal}
+	probe := &quotaProbe{file: journal, version: version}
 	srv := grpc.NewServer(grpc.StatsHandler(probe), grpc.UnaryInterceptor(probe.record))
-	impl := &limiter{cfg: config{Namespace: "default", MaxRPM: 10, MaxConcurrent: 1, LeaseTTLMS: 2600}, store: redisBackend{addr: string(addr)}, name: "rrl", version: "v1", implID: "example/rrl/v1"}
+	impl := &limiter{cfg: config{Namespace: "default", MaxRPM: 10, MaxConcurrent: 1, LeaseTTLMS: 2600}, store: redisBackend{addr: string(addr)}, name: "rrl", version: version, implID: "example/rrl/" + version}
 	pluginv1.RegisterPluginInfoServer(srv, impl)
 	pluginv1.RegisterL1Server(srv, impl)
-	ln, err := listenPrivate(filepath.Join(dir, "quota.sock"))
+	ln, err := listenPrivate(filepath.Join(dir, socket))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,14 +50,15 @@ func TestGatewayProbe(t *testing.T) {
 }
 
 type quotaProbe struct {
-	file *os.File
-	next atomic.Uint64
+	version string
+	file    *os.File
+	next    atomic.Uint64
 }
 
 type quotaConn struct{}
 
 func (p *quotaProbe) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
-	return context.WithValue(ctx, quotaConn{}, p.next.Add(1))
+	return context.WithValue(ctx, quotaConn{}, fmt.Sprintf("%s-%d", p.version, p.next.Add(1)))
 }
 
 func (p *quotaProbe) HandleConn(ctx context.Context, event stats.ConnStats) {

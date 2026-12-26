@@ -170,7 +170,7 @@ Run `go test -v ./tests/e2e/full -run 'TestPolicyBaseline|TestRestrictedSelect'`
 
 ## Try the standalone Score scaffold
 
-Run from the repository root in an isolated Unix environment with Go 1.26.0 and
+Run from the repository root in an isolated Unix environment with Go 1.26.12 and
 `sha256sum` or `shasum`. Only run third-party builds and tests in isolation.
 
 ```bash

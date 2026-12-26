@@ -545,14 +545,13 @@ func (a *adminFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Reques
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/admin/v1/status":
+	case r.Method == http.MethodGet && r.URL.Path == "/admin/v1/release-groups/default/status":
 		reply(200, map[string]any{
 			"releaseGroup": "default", "committedRevision": a.base,
-			"dataPlanes": []map[string]string{{
-				"instanceId": "dp", "sessionGeneration": "session", "state": "Ready",
-				"admissionGeneration": map[bool]string{true: "admission"}[a.admitted.Load()],
-				"admissionRevision":   a.base, "appliedRevision": a.base, "appliedPlanDigest": "digest",
-			}},
+			"admission": adminv1.GroupAdmission{
+				AdmittedMembers: map[bool]int{true: 1}[a.admitted.Load()],
+				AppliedMembers:  map[bool]int{true: 1}[a.admitted.Load()],
+			},
 			"committedPlanDigest": "digest",
 		})
 	case r.Method == http.MethodGet && r.URL.Path == "/admin/v1/release-inventory":

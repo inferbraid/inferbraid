@@ -121,7 +121,7 @@ Linux smoke run and dedicated measurement requirements.
 
 ## Static gateway smoke
 
-Run these from the repository root with Go 1.26.0, Bash, OpenSSL and local Linux
+Run these from the repository root with Go 1.26.12, Bash, OpenSSL and local Linux
 Docker. The second command accepts individual names such as `apisix`. It builds
 a Linux test binary and mounts only the probe, report template and synthetic
 configuration read-only. No host port is published. Image pulls require registry

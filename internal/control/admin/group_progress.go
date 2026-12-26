@@ -2,12 +2,6 @@ package admin
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"strconv"
-
 	"github.com/inferbraid/inferbraid/internal/control/release"
 )
 
@@ -43,23 +37,4 @@ func groupSnapshot(ctx context.Context, reader ReleaseCoordinatorSnapshot) (rele
 		return current.Snapshot(), nil
 	}
 	return reader.Snapshot(), nil
-}
-
-var receiptKey = []byte(rand.Text())
-
-// The v1 Operator counts ready members with a nonempty admission generation.
-// Provide a process-local opaque receipt only for an actual admission. Neither
-// the response-local map keys nor receipts are usable for control operations.
-func operatorProgress(s release.Snapshot) map[string]map[string]string {
-	out := make(map[string]map[string]string, len(s.Members))
-	for id, m := range s.Members {
-		row := map[string]string{"state": string(m.State), "appliedRevision": m.AppliedRevision, "appliedPlanDigest": m.AppliedPlanDigest, "admissionRevision": m.AdmissionRevision}
-		if m.AdmissionGeneration != "" && !m.AwaitingApply {
-			mac := hmac.New(sha256.New, receiptKey)
-			mac.Write([]byte(s.ReleaseGroup + "\x00" + id + "\x00" + m.AdmissionGeneration))
-			row["admissionGeneration"] = "receipt-" + hex.EncodeToString(mac.Sum(nil))
-		}
-		out[strconv.Itoa(len(out))] = row
-	}
-	return out
 }

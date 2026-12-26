@@ -1,3 +1,4 @@
+import { ReleaseLink } from './releases/ReleaseLink'
 import { useLayoutEffect, useState, type ReactNode } from 'react'
 import { ArrowUpRight, ClipboardCheck, RefreshCw, Send, TerminalSquare } from 'lucide-react'
 import type { PreviewRequest, PreviewResponse, ReleaseRequest, Release, ResourceSelection, Status } from '../api/types'
@@ -61,7 +62,7 @@ export function PublishPanel({
     (selectedGroup === undefined && groups.length === 1 ? groups[0] : undefined)
   const releaseGroup = group?.releaseGroup ?? ''
   const baseRevision = group?.desiredRevision ?? ''
-  const restricted = !!group && previewOnly?.(releaseGroup)
+  const restricted = !publishAllowed || (!!group && previewOnly?.(releaseGroup) === true)
   let selections: ResourceSelection[] = []
   let problem = ''
   if (group) {
@@ -140,7 +141,7 @@ export function PublishPanel({
               <p>
                 Desired revision for <strong>{group.releaseGroup}</strong> is{' '}
                 <code title={group.desiredRevision}>{shortRevision(group.desiredRevision)}</code>
-                {' · '}{group.converged ? 'converged' : 'not converged'}.
+                {' · '}{group.converged == null ? 'application unknown' : group.converged ? 'converged' : 'not converged'}.
               </p>
             ) : (
               <p>{group ? 'No desired revision reported.' : 'Select an authorized release group.'}</p>
@@ -150,7 +151,7 @@ export function PublishPanel({
             ) : null}
             {current ? (
               <p className="mt-1">
-                Last publish this session: <strong>{current.state}</strong>, plan{' '}
+                <ReleaseLink {...current} /> Last publish this session: <strong>{current.state}</strong>, plan{' '}
                 <code title={current.candidateRevision}>{shortRevision(current.candidateRevision)}</code>.
               </p>
             ) : null}

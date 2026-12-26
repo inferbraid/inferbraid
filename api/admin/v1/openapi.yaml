@@ -105,7 +105,7 @@ paths:
   /admin/v1/release-groups/{group}/status:
     get:
       summary: Read the status summary for a release group
-      description: Use memberSummary for aggregate progress and authorized release operations for history. The Operator receives a separate limited membership projection.
+      description: Use memberSummary for aggregate progress and authorized release operations for history. Bound Operators receive aggregate admission counts.
       x-inferbraid-permission: status.read
       parameters:
         - in: path
@@ -270,8 +270,9 @@ paths:
       description: >
         Exports current declarations within the authorized scope. Each collection also
         requires its resource read permission. Denied collections are returned as empty arrays.
-        There is no general-purpose redaction of declaration or plugin configuration:
-        the redacted flag is false. Credentials contain only version metadata,
+        The default export retains plugin configuration. Dashboard list requests with
+        X-InferBraid-UI set to 1 omit mount configuration, endpoint addresses and
+        free-form metadata and set redacted to true. Credentials contain only version metadata,
         and supported caller-key fields are returned without secret material or verifiers.
       x-inferbraid-permission: snapshot.read
       responses:
@@ -1410,7 +1411,7 @@ components:
         version: { type: string }
         redacted:
           type: boolean
-          description: Currently false; built-in secret handling does not mean all declaration content is redacted.
+          description: True for the reduced Dashboard list projection.
         resources:
           $ref: "#/components/schemas/SnapshotResources"
     SnapshotResources:
@@ -2418,16 +2419,7 @@ components:
         releases: {type: object, maxProperties: 0}
         commitRecords: {type: array, maxItems: 0, items: {type: object}}
         planReferences: {type: object, maxProperties: 0}
-    ReleaseGroupMember:
-      type: object
-      additionalProperties: false
-      required: [appliedRevision, appliedPlanDigest, admissionRevision, state]
-      properties:
-        state: {type: string}
-        appliedRevision: {type: string}
-        appliedPlanDigest: {type: string}
-        admissionRevision: {type: string}
-        admissionGeneration: {type: string, description: Process-local opaque proof of admission for the v1 Operator.}
+
     ReleaseGroupPrepare:
       type: object
       required: [releaseId, releaseGroup, candidateRevision, planDigest]

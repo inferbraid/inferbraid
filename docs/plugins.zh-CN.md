@@ -151,7 +151,7 @@ Linux 下执行 `go test -v ./tests/e2e/full -run 'TestPolicyBaseline|TestRestri
 
 ## 试用独立 Score 脚手架
 
-在隔离的 Unix 环境中，从仓库根目录执行以下命令。需要 Go 1.26.0 及
+在隔离的 Unix 环境中，从仓库根目录执行以下命令。需要 Go 1.26.12 及
 `sha256sum` 或 `shasum`。第三方构建与测试只能在隔离环境执行。
 
 ```bash

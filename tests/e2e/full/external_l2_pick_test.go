@@ -86,6 +86,29 @@ func (p *testExternalPicker) Pick(_ context.Context, req *pluginv1.L2DecisionReq
 	}, nil
 }
 
+type faultScorer struct {
+	*testScorer
+	server *grpc.Server
+	fault  atomic.Value
+}
+
+func (s *faultScorer) Score(ctx context.Context, req *pluginv1.L2DecisionRequest) (*pluginv1.ScoreResponse, error) {
+	switch s.fault.Load() {
+	case "disconnect":
+		s.calls.Add(1)
+		// Drop the UDS transport while the required RPC is in flight.
+		go s.server.Stop()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	case "timeout":
+		s.calls.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	default:
+		return s.testScorer.Score(ctx, req)
+	}
+}
+
 func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("UDS peer identity verification requires Linux")
@@ -94,8 +117,9 @@ func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.
 	dir := t.TempDir()
 	scoreSocket := filepath.Join(dir, "score.sock")
 	pickSocket := filepath.Join(dir, "pick.sock")
-	scorer, picker := &testScorer{}, &testExternalPicker{}
+	scorer, picker := &faultScorer{testScorer: &testScorer{}}, &testExternalPicker{}
 	serveProtoPlugin(t, scoreSocket, func(server *grpc.Server) {
+		scorer.server = server
 		pluginv1.RegisterPluginInfoServer(server, scorer)
 		pluginv1.RegisterL2Server(server, scorer)
 	})
@@ -147,7 +171,7 @@ func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.
 			{ID: "preferred", Generation: "1", Address: preferredURL, Selectable: true, Capabilities: map[string]string{"role": "decode"}},
 		},
 		L2Pipeline: adminv1.StagePipeline{
-			Score: []adminv1.PluginMount{{Active: "demo-score@v1", Config: json.RawMessage(`{"endpoint":"preferred","weight":1}`)}},
+			Score: []adminv1.PluginMount{{Active: "demo-score@v1", TimeoutMillis: 200, Config: json.RawMessage(`{"endpoint":"preferred","weight":1}`)}},
 			Pick:  []adminv1.PluginMount{{Active: "demo-pick@v1", Config: json.RawMessage(`{"mode":"highest"}`)}},
 		},
 	})
@@ -215,8 +239,11 @@ func TestExternalProtobufL2PickWithAggregatedScoresAndPlanFailClosed(t *testing.
 		{"zero", []*pluginv1.CandidateScore{score("first", 0), score("preferred", 1)}, true},
 		{"partial", []*pluginv1.CandidateScore{score("preferred", 0.5)}, true},
 		{"normal", []*pluginv1.CandidateScore{score("first", 0.25), score("preferred", 0.75)}, true},
+		{"timeout", nil, false},
+		{"disconnect", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			scorer.fault.Store(tc.name)
 			scorer.override.Store(&pluginv1.ScoreResponse{Scores: tc.scores})
 			beforeScore, beforePick := scorer.calls.Load(), picker.calls.Load()
 			beforeFirst, beforePreferred := first.ChatRequests.Load(), preferred.ChatRequests.Load()

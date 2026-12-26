@@ -9,7 +9,7 @@ comparisons. No PR 29 dependency.
 
 ## Safe reproduction
 
-Run from the repository root with Go 1.26.0 and Python 3.12+. The optional
+Run from the repository root with Go 1.26.12 and Python 3.12+. The optional
 smoke uses one generator process and two Python processes listening only on
 fresh loopback ports. Each arm uses two JSON requests, one connection at a
 time, a new mock and forwarding stub, and no database. The summary must be

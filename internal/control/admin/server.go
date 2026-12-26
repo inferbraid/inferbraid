@@ -306,9 +306,6 @@ func (s *Server) handleReleaseGroupStatus(w http.ResponseWriter, r *http.Request
 		"memberSummary": GroupProgress(snap),
 		"releases":      map[string]any{}, "commitRecords": []any{}, "planReferences": map[string]any{},
 	}
-	if grant.AllowCRDSource {
-		out["members"] = operatorProgress(snap)
-	}
 	writeJSON(w, http.StatusOK, out)
 }
 

@@ -296,6 +296,8 @@ export interface ReleaseGroupStatus {
 }
 
 export interface Status {
+  applied?: boolean
+  appliedRevision?: string
   releaseGroups?: ReleaseGroupStatus[] | null
   /** Legacy split Admin status fields. */
   releaseGroup?: string

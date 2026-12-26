@@ -48,12 +48,61 @@ func TestRedisStreamAcrossRelease(t *testing.T) {
 		PrimaryAuth: &adminv1.PluginMount{Active: "api-key@builtin", Config: json.RawMessage(fmt.Sprintf(`{"keys":{%q:"full-user",%q:"second-user"}}`, fullAPIKey, secondKey))},
 	})
 	plugin := registerQuota(t, client, host, "v1", "example/rrl/v1")
-	first := publishQuota(t, client, host, &set, plugin, "pool-a", "")
+	v2 := registerQuota(t, client, host, "v2", "example/rrl/v2")
+	initial := quotaRequest(t, client, host, &set, plugin, "pool-a", "")
+	first := submitQuota(t, client, host, initial)
 	redis := watchQuota(t, addr)
 	a.open(t, client, host.dataURL, fullAPIKey)
 	one := redis.held(t, "full-user")
 	renewed := redis.waitRenew(t, one)
-	second := publishQuota(t, client, host, &set, plugin, "pool-b", first)
+	candidate := quotaRequest(t, client, host, &set, v2, "pool-b", first)
+	// Keep the registered v1 declaration in the full replacement. Only v2 is mounted.
+	candidate.Selections = append(candidate.Selections, plugin)
+	failed := candidate
+	failed.RequestID = "missing-v2"
+	target := host.admin + "/admin/v1/releases"
+	preview := adminRequest(t, client, http.MethodPost, target+"/preview", "", adminv1.PreviewRequest{RequestID: failed.RequestID, ReleaseGroup: fullGroup, BaseRevision: first, Selections: failed.Selections})
+	defer preview.Body.Close()
+	raw, _ := io.ReadAll(preview.Body)
+	var plan adminv1.PreviewResponse
+	if json.Unmarshal(raw, &plan) != nil || plan.PreviewRef == "" {
+		t.Fatalf("failed candidate preview: %d %.300s", preview.StatusCode, raw)
+	}
+	failed.PreviewRef = plan.PreviewRef
+	response := adminRequest(t, client, http.MethodPost, target, "", failed)
+	raw, _ = io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if response.StatusCode != 202 {
+		t.Fatalf("prepare submission: %d %.300s", response.StatusCode, raw)
+	}
+	awaitGovernance(t, func() bool {
+		r := adminRequest(t, client, http.MethodGet, target+"/"+failed.RequestID, "", nil)
+		defer r.Body.Close()
+		var detail adminv1.Release
+		return r.StatusCode == 200 && json.NewDecoder(r.Body).Decode(&detail) == nil && detail.ID == failed.RequestID && detail.State == "Failed"
+	})
+	waitAdmitted(t, client, host.admin, first)
+	checkQuotaRoute(t, client, host.dataURL, secondKey, a, b, 2, 0)
+	journal := filepath.Join(dir, "events")
+	var prior string
+	awaitGovernance(t, func() bool {
+		data, err := os.ReadFile(journal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.SplitSeq(string(data), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 3 && fields[1] == "OnFinish" && fields[2] != one.id {
+				prior = fields[2]
+				return true
+			}
+		}
+		return false
+	})
+	t.Setenv("IB_QUOTA_V2", "1")
+	quotaProcess(t, "/probe", "-test.run=^TestGatewayProbe$")
+	awaitGovernance(t, func() bool { _, err := os.Stat(filepath.Join(dir, "second.sock")); return err == nil })
+	second := submitQuota(t, client, host, candidate)
 	if first == second {
 		t.Fatal("release did not advance")
 	}
@@ -73,24 +122,55 @@ func TestRedisStreamAcrossRelease(t *testing.T) {
 	for final.expiry-one.expiry <= 2600 {
 		final = redis.waitRenew(t, final)
 	}
-	journal := filepath.Join(dir, "events")
-	before := quotaEvents(t, journal, one.id, two.id)
+
+	before := quotaEvents(t, journal, one.id, prior, two.id)
 	old, current := before[one.id], before[two.id]
 	if old.conn == current.conn || old.closed || old.released || !current.finished {
 		t.Fatalf("unexpected state while K1 is held: %+v", before)
 	}
 	a.finish(t)
-	awaitGovernance(t, func() bool { return quotaEvents(t, journal, one.id, two.id)[one.id].closed })
-	events := quotaEvents(t, journal, one.id, two.id)
+	awaitGovernance(t, func() bool { return quotaEvents(t, journal, one.id, prior, two.id)[one.id].closed })
+	events := quotaEvents(t, journal, one.id, prior, two.id)
 	old, current = events[one.id], events[two.id]
 	if !old.finished || old.renewals < 2 || current.closed {
 		t.Fatalf("unexpected final state: %+v", events)
 	}
-	redis.checkRemovals(t, one, two)
-	if a.server.ChatRequests.Load() != 1 || b.server.ChatRequests.Load() != 1 {
+	previous := two
+	previous.id = prior
+	redis.checkRemovals(t, one, previous, two)
+	if a.server.ChatRequests.Load() != 2 || b.server.ChatRequests.Load() != 1 {
 		t.Fatal("expected exactly one inference on each backend")
 	}
-	t.Logf("revisions %s -> %s, A/B calls 1/1, retired connection %s, current %s, renewals %d, one removal per lease", first, second, old.conn, current.conn, old.renewals)
+	// Replay the historical selection, which excludes unreferenced pool-b.
+	initial.Selections = slices.DeleteFunc(initial.Selections, func(s adminv1.ResourceSelection) bool { return s.Kind == "BackendPool" && s.Name == "pool-b" })
+	initial.RequestID = "redis-rollback"
+	initial.BaseRevision = second
+	restored := submitQuota(t, client, host, initial)
+	if restored == first || restored == second {
+		t.Fatal("rollback must create a new revision")
+	}
+	checkQuotaRoute(t, client, host.dataURL, secondKey, a, b, 3, 1)
+	t.Logf("rollback revision %s, final calls A/B 3/1", restored)
+	t.Logf("revisions %s -> %s, pre-rollback A/B calls 2/1, retired connection %s, current %s, renewals %d, one removal per lease", first, second, old.conn, current.conn, old.renewals)
+}
+
+func checkQuotaRoute(t *testing.T, client *http.Client, url, key string, a, b *quotaStream, wantA, wantB int64) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/v1/chat/completions", strings.NewReader(`{"model":"mock-gpt","messages":[{"role":"user","content":"check"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = fullHost
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	r, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	if _, err := io.Copy(io.Discard, r.Body); err != nil || r.StatusCode != 200 || a.server.ChatRequests.Load() != wantA || b.server.ChatRequests.Load() != wantB {
+		t.Fatalf("route status=%d calls=%d/%d err=%v", r.StatusCode, a.server.ChatRequests.Load(), b.server.ChatRequests.Load(), err)
+	}
 }
 
 type quotaLifecycle struct {
