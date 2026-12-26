@@ -17,6 +17,12 @@ go test -count=1 ./tests/e2e/full -run '^Test(EngineLoadGateway|ExternalProtobuf
 
 The fixture holds L1, two endpoints, 64 request IDs and weighted Pick constant. Compare equal weights, optional queue Score (1 / (1 + waiting)) and a static equal-score stub. A backlog of 99 on A shifts picks toward B. Equal queues, missing series, timeout, expiry, generation replacement and fractional counts must reproduce baseline picks exactly. The separate mock gateway tests cover engine selection and external protobuf Score independently. Required capability gaps reject preparation. Required scorer failures close the request.
 
+## Linux gateway comparison
+
+Run `bash scripts/test-a4-engine.sh` with Go 1.26.12 and Docker. The script builds the standalone A2 stream-score module in a temporary directory, adds a test-only RPC receipt and runs a network-isolated Linux container. A missing test, skipped fixture or missing receipt fails the script.
+
+One gateway publishes three revisions against the same mock pair with fixed L1, candidate IDs, generations, equal static weights and top-two weighted Pick. Each arm sends 32 identical synthetic Chat inputs. The baseline has no scorer, the builtin reads queues of 99 and 0, and the UDS scorer prefers A. The test checks each host-generated request seed against the selected target and exactly one upstream call. Only the external arm must produce one matching RPC receipt per request with both candidates and no attributes. Counts vary with host IDs. This verifies development-mode RPC wiring with simulated engines. Receipt I/O excludes this fixture from timing comparisons.
+
 ## Host evidence
 
 Join private attribution records by revision, request, attempt and mount where applicable. One `engine_lookup` summarizes the oldest fresh sample or first failed lookup, with metric, source, endpoint, generation and age in milliseconds when known. Withdrawal age dates the withdrawal. Missing means no matching key. Neither fact proves a timeout. `score_skipped` records an empty or degraded optional stage. Other stages may still contribute. `target_selected` identifies the chosen generation before transport. Keep plugin claims separate. Never infer fallback from scores or dropped records.
@@ -25,4 +31,4 @@ The host checks two source keys per candidate (maximum 512) under one read lock.
 
 ## Pending real experiment
 
-Use [TestP1Replay](../tests/perf/p1_driver_test.go) with [frozen jobs](../tests/perf/p1/README.md) against each separately configured gateway. The driver does not provision replicas. Pin two identical GPUs, engine image digest, model revision, verified metric units and cadence, L1 and candidate generations. Replace the stub with an independently built static scorer. Compare balanced and one-sided backlog at 60% and 90% of common sustainable capacity. Repeat fault cases. Archive raw latency, throughput, errors, queue skew, GPU utilization and attribution drops. No performance or production claim until paired runs and guardrails pass. Restore static routing with a new revision.
+Use [TestP1Replay](../tests/perf/p1_driver_test.go) with [frozen jobs](../tests/perf/p1/README.md) against each separately configured gateway. The driver does not provision replicas. Pin two identical GPUs, engine image digest, model revision, verified metric units and cadence, L1 and candidate generations. Use a separately built static scorer without the test receipt. Compare balanced and one-sided backlog at 60% and 90% of common sustainable capacity. Repeat fault cases. Archive raw latency, throughput, errors, queue skew, GPU utilization and attribution drops. No performance or production claim until paired runs and guardrails pass. Restore static routing with a new revision.
