@@ -35,6 +35,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - id: channel
         env:
@@ -104,14 +105,10 @@ jobs:
           make check-api test-contract
           git diff --check
 
-  publish:
+  package:
     needs: pre-publish
     if: needs.pre-publish.outputs.publish == 'true' && !contains(github.ref_name, '-')
-    concurrency: release-${{ github.ref }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      packages: write
     env:
       VERSION: ${{ github.ref_name }}
       IMAGE: ghcr.io/${{ github.repository }}/core
@@ -119,6 +116,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
@@ -146,53 +144,52 @@ jobs:
           INFERBRAID_PUBLIC_DRILL_ARTIFACT_DIR: dist
         run: ./scripts/verify-public-release.sh
 
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push versioned Core image
-        id: image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/core/Dockerfile
-          build-args: |
-            VERSION=${{ env.VERSION }}
-            BINARY=dist/inferbraid-${{ env.VERSION }}-linux-amd64
-          push: true
-          tags: |
-            ${{ env.IMAGE }}:${{ env.VERSION }}
-
-      - name: Write image digest asset
-        env:
-          DIGEST: ${{ steps.image.outputs.digest }}
+      - name: Build the versioned image without registry credentials
         run: |
-          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "unexpected image digest: $DIGEST" >&2
-            exit 1
-          fi
-          printf '%s\n' "$DIGEST" >"dist/core-image-${VERSION}.digest"
-          (cd dist && sha256sum "core-image-${VERSION}.digest" >"core-image-${VERSION}.digest.sha256")
+          docker build --file deploy/core/Dockerfile --build-arg "VERSION=$VERSION" \
+            --build-arg "BINARY=dist/inferbraid-$VERSION-linux-amd64" \
+            --tag "$IMAGE:$VERSION" .
+          docker save "$IMAGE:$VERSION" -o dist/core.tar
 
-      - name: Render release notes
-        env:
-          DIGEST: ${{ steps.image.outputs.digest }}
-        run: ./scripts/render-release-notes.sh "$VERSION" "$DIGEST" dist/RELEASE_NOTES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Publish GitHub Release
+  publish:
+    needs: [pre-publish, package]
+    if: >-
+      needs.pre-publish.outputs.publish == 'true' && github.run_attempt == 1 &&
+      github.event.created && !github.event.deleted && !github.event.forced &&
+      github.ref_protected && !contains(github.ref_name, '-') &&
+      vars.RELEASE_OWNER_ID != '' && github.actor_id == vars.RELEASE_OWNER_ID &&
+      github.triggering_actor == github.actor
+    concurrency: release-${{ github.ref }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: core-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist
+
+      - name: Verify live state and publish once
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "$VERSION" --verify-tag \
-            --title "InferBraid Core $VERSION" \
-            --notes-file dist/RELEASE_NOTES.md \
-            dist/inferbraid-"${VERSION}"-linux-amd64 \
-            dist/inferbraid-"${VERSION}"-linux-amd64.sha256 \
-            dist/inferbraid-"${VERSION}"-linux-amd64.buildinfo \
-            dist/core-image-"${VERSION}".digest \
-            dist/core-image-"${VERSION}".digest.sha256
+          RELEASE_OWNER_ID: ${{ vars.RELEASE_OWNER_ID }}
+          TAG_CREATED: ${{ github.event.created }}
+          TAG_DELETED: ${{ github.event.deleted }}
+          TAG_FORCED: ${{ github.event.forced }}
+        run: python3 scripts/publish-core.py
 
   public-verify:
     needs: publish
@@ -201,6 +198,8 @@ jobs:
       VERSION: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Verify anonymous binary download and digest-addressed image in a clean environment
         env:

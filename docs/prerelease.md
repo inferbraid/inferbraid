@@ -8,6 +8,34 @@ Only the owner may issue a new final tag. Do not rerun historical workflows
 from before this guard. Run `python3 -B scripts/tests/test_release_channel.py`
 offline to check routing and replay.
 
+## Final tag permissions and race limits
+
+The owner must independently confirm all of the following before issuing a
+final tag. Missing authorization disables publishing.
+
+- Set the repository variable `RELEASE_OWNER_ID` to the approved numeric
+  GitHub account ID. Restrict variable changes, tag creation and workflow
+  changes to trusted maintainers. Require reviewed commits and tag rules
+  blocking movement, deletion and bypass. The protected-ref flag alone
+  cannot prove those rules. Older tagged workflow definitions remain a risk.
+- Grant the workflow access to an existing readable GHCR package and
+  exclusive permission to publish version tags. Verify overwrite protection
+  or enforce a single writer externally. Unknown package visibility stops
+  publication, including first-time provisioning.
+- The write job accepts only the original owner's first attempt. It checks
+  the live peeled commit, releases including drafts and registry manifest
+  before pushing, then checks again against the pushed digest before
+  create-only publication with `--verify-tag --latest=false`. Latest remains
+  a separate owner decision. Never replay the job.
+
+These checks cannot lock GitHub and GHCR together. Concurrent external writes
+between checks can still race. On any uncertain push, partial draft or late
+conflict, stop and have the owner reconcile the tag, digest, assets and Latest.
+Never automatically overwrite, delete or resume. Read-only builds and disabled
+checkout credential persistence reduce exposure. The write job still trusts
+the reviewed tagged publisher, artifact and Actions. Require independent
+supply-chain approval before tagging.
+
 ## Local signing request
 
 Use a fresh clean checkout of the approved commit, isolated Docker and a
