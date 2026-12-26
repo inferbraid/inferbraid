@@ -2,7 +2,7 @@
 import json
 import sys
 
-from verdict import arm, load, summarize
+from verdict import arm, load, report_numbers, summarize
 
 CONTRASTS = ("G-P", "B-G", "E-B", "M-G", "P-D", "G-D", "B-D", "E-D", "M-D")
 
@@ -26,4 +26,4 @@ if __name__ == "__main__":
     c, plan = lock["registration"]["cells"][key], lock["plans"][key]
     table = {k: summarize(arm(c, plan, t), plan["seconds"], True)
              for k, t in load(traces).items()}
-    print(json.dumps(dict(round=table, differences=differences(table)), sort_keys=True))
+    print(json.dumps(report_numbers(dict(round=table, differences=differences(table))), sort_keys=True))

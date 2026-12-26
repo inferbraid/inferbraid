@@ -1,4 +1,5 @@
 from fractions import Fraction
+import json
 import unittest
 from pathlib import Path
 from random import Random
@@ -92,9 +93,132 @@ class Verdict(unittest.TestCase):
         result = v.cell_result(lock, "bypass", e)
         self.assertEqual(result["state"], "pending")
         self.assertIn("unverified injection 0A", result["missing"])
-        for pair in e["pairs"]:
-            pair["A"]["observedFault"] = "none"
-        self.assertEqual(v.cell_result(lock, "bypass", e)["state"], "pass")
+        # The old float pipeline turned an exact 2 ms increase into
+        # 2.0000000000000036 ms and failed the ten-pair family.
+        reg["cells"] = {"pilot": c, "bypass": b}
+        lock = v.freeze(reg)
+        raw = synthetic(lock)
+        raw["cells"]["bypass"] = e
+        for key, cell in raw["cells"].items():
+            cell.update(probes=[True], recoverySeconds=30)
+            for i, pair in enumerate(cell["pairs"]):
+                for side in "AB":
+                    job = v.job(lock, key, i, side)
+                    ns = 32_000_002 if key == "bypass" and side == "B" else 30_000_002
+                    pair[side].update(Job=job, observedFault=job["Fault"],
+                                      Arrivals=[x | dict(Total=ns) for x in pair[side]["Arrivals"]])
+        result = v.replay(lock, raw, raw["lock"])
+        self.assertEqual(result["state"], "pass", result)
+        self.assertEqual(result["cells"]["bypass"]["intervals"]["extra"], (2, 2))
+
+    def test_invalid_sidecars(self):
+        reg = fixture()
+        reg["cells"] = {"pilot": reg["cells"]["pilot"]}
+        lock = v.freeze(reg)
+        for field, value in [("observedFault", "uds"), ("observedFault", None),
+                             ("cpu", 1e308), *((k, True) for k in v.RESOURCES)]:
+            with self.subTest(field=field, value=value):
+                raw = synthetic(lock)
+                for pair in raw["cells"]["pilot"]["pairs"]:
+                    if field == "observedFault":
+                        pair["A"][field] = value
+                    else:
+                        for side in "AB":
+                            for resource in pair[side]["resources"]:
+                                resource[field] = value
+                result = v.replay(lock, raw, raw["lock"])
+                self.assertEqual(result["state"], "pending")
+                json.dumps(result, allow_nan=False)
+
+        reg["cells"]["other"] = dict(reg["cells"]["pilot"])
+        lock = v.freeze(reg)
+        raw = synthetic(lock)
+        raw["cells"]["other"] = dict(violations=["duplicate"])
+        raw["cells"]["pilot"]["pairs"][0]["A"]["resources"][0]["cpu"] = 1e308
+        result = v.replay(lock, raw, raw["lock"])
+        self.assertEqual(result["cells"]["pilot"]["state"], "pending")
+        self.assertEqual(result["cells"]["other"]["state"], "fail")
+        self.assertEqual(result["state"], "fail")
+        json.dumps(result, allow_nan=False)
+
+    def test_budget_edges(self):
+        c = fixture()["cells"]["pilot"]
+        c.update(against="candidate", fault="uds", refFault="none")
+        c["slo"].update(ttft=1500, ttft95=1000, gap=100)
+
+        def measured(ns):
+            x = sample(0) | dict(Total=ns)
+            if c["mode"] == "sse":
+                x.update(Stream=True, Total=100_000_000, FirstByte=1,
+                         FirstContent=ns, LastContent=ns, Terminal=ns+1, ContentFrames=1)
+            b = v.block() | dict(cpu=1, rss=1, bytes=1, allocs=1)
+            v.arrival(x, c, b)
+            return b
+
+        for mode in ("json", "sse"):
+            c.update(mode=mode)
+            for base in (10_000_000, 20_000_000, 30_000_002):
+                for offset in (-1, 0, 1):
+                    delta = min(base//10, 2_000_000)+offset
+                    draw = [(measured(base), measured(base+delta))]
+                    values = v.statistic(c, draw, 1)
+                    for key, allowed in (("extra", delta <= 2_000_000),
+                                         ("bypassRatio", delta*10 <= base)):
+                        state = stats.compare((values[key],)*2, *v.limits(c)[key])
+                        self.assertEqual(state, "pass" if allowed else "fail")
+            for base in (3_000_000, 4_000_000, 30_000_020):
+                for offset in (-1, 0, 1):
+                    ns = base + max(200_000, base//20) + offset
+                    draw = [(measured(base), measured(ns))]
+                    other = c | dict(against="parent", fault="none")
+                    key = "ttft99" if mode == "sse" else "total99"
+                    self.assertEqual(v.statistic(other, draw, 1)[key], Fraction(offset, 10**6))
+
+    def test_deadline_and_slo_edges(self):
+        c = fixture()["cells"]["pilot"]
+        for offset in (-1, 0, 1):
+            for boundary in (4_000_000_000, 5_000_000_000):
+                b = v.block()
+                ns = boundary+offset
+                v.arrival(sample(0) | dict(Total=ns), c, b)
+                self.assertEqual(b["good"], int(ns <= 4_000_000_000))
+                self.assertEqual(b["timeout"], int(ns >= 5_000_000_000))
+        c.update(mode="sse", multi=True)
+        c["slo"].update(ttft=1500, gap=100, frame95=60, ttft95=1000)
+        for offset in (-1, 0, 1):
+            b = v.block() | dict(cpu=1, rss=1, bytes=1, allocs=1)
+            x = sample(0) | dict(Stream=True, FirstByte=1, FirstContent=2,
+                                 LastContent=300_000_002+offset, ContentFrames=4,
+                                 OutputTokens=6, Terminal=400_000_000, Total=500_000_000)
+            v.arrival(x, c, b)
+            self.assertEqual(b["good"], int(offset <= 0))
+            frame = v.summarize([b], 1, True)["frame95"]
+            self.assertEqual(frame, 60+Fraction(offset, 5_000_000))
+            self.assertEqual(stats.compare((frame, frame), 60),
+                             "pass" if offset <= 0 else "fail")
+
+    def test_resource_and_rate_edges(self):
+        c = fixture()["cells"]["pilot"]
+        c.update(against="parent")
+        a = v.block() | dict(n=100, good=100, cpu=100, rss=100, bytes=100, allocs=100,
+                             data={"total": [1_000_000]})
+        for offset in (-1, 0, 1):
+            b = a | dict(good=95+offset, cpu=110+offset)
+            result = v.statistic(c, [(a, b)], 3)
+            for key, allowed in (("ratio", offset >= 0), ("cpu", offset <= 0)):
+                self.assertEqual(stats.compare((result[key],)*2, *v.limits(c)[key]),
+                                 "pass" if allowed else "fail")
+
+    def test_strict_and_inclusive(self):
+        for lower in (False, True):
+            for strict in (False, True):
+                for offset in (-1, 0, 1):
+                    value = Fraction(1_100_000+offset, 1_000_000)
+                    expected = (offset > 0 if lower else offset < 0) or (offset == 0 and not strict)
+                    self.assertEqual(stats.compare((value, value), 1.1, lower, strict=strict),
+                                     "pass" if expected else "fail")
+        self.assertEqual(stats.compare((1, 1.1), 1.1, strict=True), "pending")
+        self.assertEqual(stats.compare((1.1, 2), 1.1, True, strict=True), "pending")
 
     def test_failure_precedence(self):
         reg = fixture()
@@ -166,7 +290,7 @@ class Verdict(unittest.TestCase):
         c = fixture()["cells"]["pilot"]
         b = v.block()
         v.arrival(sample(0), c, b)
-        self.assertEqual(b["data"], {"total": [1.]})
+        self.assertEqual(b["data"], {"total": [1_000_000]})
         for flag in ("TimedOut", "Missed", "ReadError", "Truncated", "Failed"):
             v.arrival(sample(1) | {flag: True}, c, b)
         v.arrival(sample(1) | {"Total": 5000000000}, c, b)
@@ -182,8 +306,8 @@ class Verdict(unittest.TestCase):
         c.update(multi=True)
         x.update(ContentFrames=2, LastContent=999999, Terminal=1000000)
         v.arrival(x, c, b)
-        self.assertAlmostEqual(b["data"]["frame"][0], .999799/31)
-        self.assertEqual(b["data"]["gap"], [.999799])
+        self.assertEqual(b["data"]["frame"][0], Fraction(999799, 31))
+        self.assertEqual(b["data"]["gap"], [999799])
 
     def test_evidence(self):
         lock = v.freeze(fixture())

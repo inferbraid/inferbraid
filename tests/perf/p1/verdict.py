@@ -6,10 +6,11 @@ import math
 import sys
 from pathlib import Path
 from random import Random
-from statistics import fmean
+from fractions import Fraction
 
-from stats import bootstrap, compare, rare, require, schedule
+from stats import bootstrap, compare, exact, rare, require, schedule
 
+NS_PER_MS = 1_000_000
 MODES = ("off", "builtin", "external", "both")
 PATHS = ("D", "P", "G", "B", "E", "M")
 RESOURCES = ("cpu", "rss", "bytes", "allocs")
@@ -27,8 +28,9 @@ def load_evidence(path):
 
 def stable(means, seconds, longest):
     require(seconds >= max(90, 2*longest) and len(means) == 3, "short warmup")
-    avg = fmean(means)
-    require(avg > 0 and all(abs(v-avg) <= .05*avg for v in means), "unstable warmup")
+    means = list(map(exact, means))
+    total = sum(means)
+    require(total > 0 and all(20*abs(3*v-total) <= total for v in means), "unstable warmup")
 
 
 def metrics(c):
@@ -122,14 +124,18 @@ def arrival(x, c, b):
     require(x["Stream"] is (c["mode"] == "sse"), "wrong stream cell")
     require(all(type(x[k]) is bool for k in
                 ("Failed", "Missed", "ReadError", "Truncated", "TimedOut")), "outcome flags")
-    timeout = x["TimedOut"] or x["Total"] >= c["deadline"]*1e9
+    clocks = ["Total", "DispatchDelay"]
+    if x["Stream"]:
+        clocks.extend(("FirstByte", "FirstContent", "LastContent", "Terminal"))
+    require(all(type(x[k]) is int and x[k] >= 0 for k in clocks), "invalid nanoseconds")
+    timeout = x["TimedOut"] or x["Total"] >= exact(c["deadline"])*10**9
     b["timeout"] += timeout
     b["cut"] += x["Truncated"]
     if timeout or x["Missed"] or x["Failed"] or x["ReadError"] or x["Truncated"]:
         b["errors"] += 1
         return
     require(0 < x["Total"] and 0 <= x["DispatchDelay"] <= x["Total"], "invalid clock")
-    values = {"total": x["Total"]/1e6}
+    values = {"total": x["Total"]}
     tokens = x["OutputTokens"]
     if tokens is None:
         b["missing"] += 1
@@ -140,17 +146,17 @@ def arrival(x, c, b):
         first, last, frames = x["FirstContent"], x["LastContent"], x["ContentFrames"]
         require(x["DispatchDelay"] <= x["FirstByte"] <= first <= last <= x["Terminal"]
                 <= x["Total"] and first > 0 and frames >= 1, "invalid stream")
-        values.update(byte=x["FirstByte"]/1e6, ttft=first/1e6)
+        values.update(byte=x["FirstByte"], ttft=first)
         if frames >= 2:
-            values["gap"] = (last-first)/1e6/(frames-1)
+            values["gap"] = Fraction(last-first, frames-1)
             require(tokens is not None, "missing usage")
             if tokens >= 2:
-                values["frame"] = (last-first)/1e6/(tokens-1)
+                values["frame"] = Fraction(last-first, tokens-1)
                 if c["engine"]:
                     require(x["EngineMs"] > 0, "missing engine timing")
-                    values["engine"] = x["EngineMs"]
+                    values["engine"] = exact(x["EngineMs"])*NS_PER_MS
         require(("frame" in values) == c["multi"], "TPOT applicability mismatch")
-    b["good"] += all(v <= c["slo"][k] for k, v in values.items()
+    b["good"] += all(v <= exact(c["slo"][k])*NS_PER_MS for k, v in values.items()
                      if k in ("total", "ttft", "gap"))
     for k, v in values.items():
         b["data"].setdefault(k, []).append(v)
@@ -171,8 +177,8 @@ def arm(c, plan, trace):
         for values in b["data"].values():
             values.sort()
         for k in RESOURCES:
-            require(resource[k] >= 0, "invalid resource")
-            b[k] = resource[k]
+            require(nonnegative(resource[k]), "invalid resource "+k)
+            b[k] = exact(resource[k])
     return blocks
 
 
@@ -199,12 +205,15 @@ def summarize(blocks, seconds, detail=False, needed=None):
     errors = sum(b["errors"] for b in blocks)
     ok = n-errors
     require(ok, "no valid observations")
-    result = dict(rps=sum(b["good"] for b in blocks)/seconds,
+    result = dict(rps=Fraction(sum(b["good"] for b in blocks), seconds),
                   rss=max(b["rss"] for b in blocks))
     for k in ("cpu", "bytes", "allocs"):
-        result[k] = sum(b[k] for b in blocks)/ok
+        total = sum(b[k] for b in blocks)
+        require(math.isfinite(total), "resource sum overflow: "+k)
+        result[k] = Fraction(total, ok)
     result["cpu"] *= 1000
     if detail:
+        require(all(math.isfinite(x) for x in result.values()), "resource summary overflow")
         result.update(completed=ok/seconds, error=errors/n,
                       timeout=sum(b["timeout"] for b in blocks)/n,
                       cut=sum(b["cut"] for b in blocks)/n,
@@ -214,7 +223,7 @@ def summarize(blocks, seconds, detail=False, needed=None):
         values = [b["data"].get(k, []) for b in blocks]
         for p in ((50, 95, 99) if detail else (95, 99)):
             if detail or k+str(p) in needed:
-                result[k+str(p)] = pooled_rank(values, p)
+                result[k+str(p)] = Fraction(pooled_rank(values, p), NS_PER_MS)
     return result
 
 
@@ -229,11 +238,11 @@ def statistic(c, draw, seconds):
             delta = b[k]-a[k]
             if c["against"] == "aa":
                 delta = abs(delta)
-            out[k] = delta-max(.2, .05*a[k])
+            out[k] = delta-max(Fraction(1, 5), a[k]/20)
         elif k.endswith("95"):
             out[k] = b[k]
         elif k in RESOURCES:
-            out[k] = b[k]/a[k]
+            out[k] = Fraction(b[k], a[k])
         elif k == "extra":
             out[k] = b[tail]-a[tail]
         elif k == "bypassRatio":
@@ -276,15 +285,27 @@ def evaluate(c, plan, runs, m, aa):
         if a[1]-b[0] > .001:
             states["errorDelta"] = "pending"
         for k in ("cpu", "rss", "bytes", "allocs", "ratio"):
-            if ci[k][0] < (1/1.10 if k != "ratio" else .95) or ci[k][1] > (1.10 if k != "ratio" else 1/.95):
+            floor = Fraction(19, 20) if k == "ratio" else Fraction(10, 11)
+            if ci[k][0] < floor or ci[k][1] > 1/floor:
                 states[k] = "pending"
     state = combine(list(states.values()))
     if aa and state != "pass":
         state = "pending"
     deltas = [{k: y[k]-x[k] for k in x.keys() & y.keys()
                if x[k] is not None and y[k] is not None} for x, y in report]
-    return dict(state=state, intervals=ci, checks=states, rounds=report,
-                deltas=deltas, errorArms=[a, b])
+    return report_numbers(dict(state=state, intervals=ci, checks=states, rounds=report,
+                               deltas=deltas, errorArms=[a, b]))
+
+
+def report_numbers(value):
+    """Convert exact statistics to JSON numbers only after all decisions."""
+    if isinstance(value, Fraction):
+        return float(value)
+    if isinstance(value, dict):
+        return {k: report_numbers(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return type(value)(map(report_numbers, value))
+    return value
 
 
 def digest(obj):
@@ -401,7 +422,8 @@ def cell_result(lock, key, evidence):
                 expected = job(lock, key, i, side)
                 if not isinstance(trace, dict) or trace.get("Job") != expected:
                     missing.append(f"wrong job {i}{side}")
-                elif c["fault"] != "none" and trace.get("observedFault") != expected["Fault"]:
+                elif ((c["fault"] != "none" or "observedFault" in trace)
+                      and trace.get("observedFault") != expected["Fault"]):
                     missing.append(f"unverified injection {i}{side}")
     if not failures and not missing:
         try:
@@ -424,7 +446,10 @@ def replay(lock, raw, expected):
         inputs = {}
     for key, c in reg["cells"].items():
         try:
-            cells[key] = cell_result(lock, key, inputs.get(key))
+            result = cell_result(lock, key, inputs.get(key))
+            # A malformed summary must not poison strict export of the family.
+            json.dumps(result, allow_nan=False)
+            cells[key] = result
         except (ValueError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError) as err:
             cells[key] = dict(state="pending", reason=str(err))
     states = [v["state"] for v in cells.values() if v["state"] != "na"]

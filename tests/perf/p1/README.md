@@ -224,3 +224,20 @@ the planned condition and does not inject faults or attest to them.
 
 Bootstrap nearest ranks use exact fractions 1/(20m) and (20m−1)/(20m).
 For m=22 and 44,000 replicates, the one-based ranks are 100 and 43,900.
+
+## Exact decision boundaries
+
+Keep driver times in integer nanoseconds through selection of the pooled
+order statistic. Frame and token intervals retain rational denominators.
+Compare exact differences, rates and ratios to decimal budgets before
+converting report values to JSON numbers. No epsilon is applied. For
+example, 30,000,002 ns to 32,000,002 ns meets both the inclusive 2 ms
+and 10% bypass limits. One more nanosecond breaches the absolute limit.
+At 20,000,000 ns both limits bind. Per-request SLOs include equality,
+while arrival at the deadline counts as a timeout.
+
+Every supplied observedFault must agree with the job, even on healthy
+cells. Fault comparisons still require independent observations on both
+arms. Resource counters must be finite nonnegative numbers. Booleans,
+overflowing aggregates and non-serializable summaries leave the affected
+cell pending. A hard failure in another cell remains visible.

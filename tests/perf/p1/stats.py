@@ -88,10 +88,21 @@ def rare(k, n, a):
     return 1-upper(n-k, n, a), upper(k, n, a)
 
 
-def compare(interval, limit, lower=False):
-    lo, hi = interval
+def exact(value):
+    """Interpret a configured decimal number without its binary rounding error."""
+    if type(value) is float:
+        return Fraction(str(value))
+    require(type(value) in (int, Fraction), "invalid numeric observation")
+    return value
+
+
+def compare(interval, limit, lower=False, *, strict=False):
+    lo, hi = map(exact, interval)
+    limit = exact(limit)
     if lower:
-        return compare((-hi, -lo), -limit)
+        lo, hi, limit = -hi, -lo, -limit
+    if strict:
+        return "pass" if hi < limit else "fail" if lo >= limit else "pending"
     return "pass" if hi <= limit else "fail" if lo > limit else "pending"
 
 
