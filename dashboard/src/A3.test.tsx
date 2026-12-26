@@ -91,8 +91,8 @@ describe('scoped execution and declarations', () => {
 
 describe('scoped release verification', () => {
   it.each([
-    [undefined, 'r1', 'Committed at r1 · application unverified'],
-    [false, 'r1', 'Committed at r1 · application unverified'],
+    [undefined, 'r1', 'Committed at r1 · application unknown'],
+    [false, 'r1', 'Committed at r1 · not converged'],
     [true, 'r1', 'Entry and route applied at r1'],
     [true, 'r2', 'No matching evidence in this history page.'],
   ] as const)('checks explicit convergence %s and current group revision %s', async (converged, committedRevision, expected) => {

@@ -14,7 +14,7 @@ go test ./internal/app -run '^TestCancelledStreamFinishesPinnedLease$' -count=1
 
 ## 使用已发布的本地入口
 
-在 Models → Quick connect 核对 listener，有权限时点击 Verify release。历史页须包含已收敛版本，且入口和路由声明版本均匹配。未匹配不能判定。构建 Dashboard 时通过 `VITE_DATA_BASE_URL` 指定对外协议和端口，单靠 listener 名称无法推导。使用具体入口域名和路径前缀，再追加 SDK 的 `/v1`。例如本地 OpenAI Chat 入口采用 API Key 认证、前缀 `/sdk`、端口 18080，可在本机 hosts 或本地 DNS 配置 `127.0.0.1 chat.example.test`。仅使用本地合成调用方密钥。
+在 Models → Quick connect 核对 listener，有权限时点击 Verify release。核对同组已提交版本及入口和路由声明版本，当前组明确返回 converged=true 才显示已应用。false 表示未收敛，缺证时应用状态未知。构建 Dashboard 时通过 `VITE_DATA_BASE_URL` 指定对外协议和端口，单靠 listener 名称无法推导。使用具体入口域名和路径前缀，再追加 SDK 的 `/v1`。例如本地 OpenAI Chat 入口采用 API Key 认证、前缀 `/sdk`、端口 18080，可在本机 hosts 或本地 DNS 配置 `127.0.0.1 chat.example.test`。仅使用本地合成调用方密钥。
 
 ```sh
 export INFERBRAID_BASE_URL=http://chat.example.test:18080/sdk/v1

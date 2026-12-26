@@ -14,7 +14,7 @@ The first test publishes a synthetic Entry with a temporary SQLite store and ran
 
 ## Use a local published Entry
 
-In Models → Quick connect, check the listener and use Verify release when authorized. The history page must contain the converged revision and match both declaration revisions. An absent match is inconclusive. Set the public scheme and port with `VITE_DATA_BASE_URL` at Dashboard build time. A listener name alone cannot supply them. Use a concrete Entry host and prefix, then append the SDK's `/v1`. For a local OpenAI Chat Entry with API key authentication, prefix `/sdk` and port 18080, map `127.0.0.1 chat.example.test` in the local hosts file or local DNS. Use a synthetic local caller key only.
+In Models → Quick connect, check the listener and use Verify release when authorized. Verify release checks the committed revision in the same group and both declaration revisions. Application requires an explicit current converged=true. False means not converged. Missing evidence leaves application unknown. Set the public scheme and port with `VITE_DATA_BASE_URL` at Dashboard build time. A listener name alone cannot supply them. Use a concrete Entry host and prefix, then append the SDK's `/v1`. For a local OpenAI Chat Entry with API key authentication, prefix `/sdk` and port 18080, map `127.0.0.1 chat.example.test` in the local hosts file or local DNS. Use a synthetic local caller key only.
 
 ```sh
 export INFERBRAID_BASE_URL=http://chat.example.test:18080/sdk/v1

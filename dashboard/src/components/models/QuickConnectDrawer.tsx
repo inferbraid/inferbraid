@@ -23,7 +23,7 @@ export function QuickConnectDrawer({
   onClose: () => void
   onOpenPlayground?: (model: string) => void
 }) {
-  const [evidence, setEvidence] = useState('Application unverified')
+  const [evidence, setEvidence] = useState('Application unknown')
   async function verify() {
     if (!client || !row?.releaseGroup || !row.committedRevision) return
     setEvidence('Checking…')
@@ -37,7 +37,8 @@ export function QuickConnectDrawer({
         item.namespace === row.namespace && [kind, kind === 'entry' ? 'Entry' : 'ModelRoute'].includes(item.kind) && item.name === name && item.revision === revision)
       setEvidence(matches('entry', row.entryId, row.entryRevision) && matches('route', row.routeName, row.revision)
         ? (group?.converged === true ? 'Entry and route applied at ' + row.committedRevision
-          : 'Committed at ' + row.committedRevision + ' · application unverified')
+          : 'Committed at ' + row.committedRevision +
+            (group?.converged === false ? ' · not converged' : ' · application unknown'))
         : 'No matching evidence in this history page.')
     } catch (error) { setEvidence(queryFailure(error)) }
   }
