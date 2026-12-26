@@ -3,6 +3,7 @@ package integration_test
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -42,8 +43,9 @@ func TestSplitExternalPluginRevocationThroughGateway(t *testing.T) {
 func runSplitRevocation(t *testing.T, catalog, trust string, calls func() int) {
 	dir := t.TempDir()
 	certificates := testutil.NewTestCertificates(t)
+	dsn := "sqlite://" + filepath.Join(dir, "shared.db")
 	cp, adminURL, controlURL := startControlProcess(t, app.ServeOptions{
-		Mode: "cp", StoreDSN: "sqlite://" + filepath.Join(dir, "shared.db"), ReleaseGroup: integrationGroup,
+		Mode: "cp", StoreDSN: dsn, ReleaseGroup: integrationGroup,
 		TLSCertFile: certificates.ServerCertPath, TLSKeyFile: certificates.ServerKeyPath, TLSCAFile: certificates.CAPath,
 		WrappingKeyFile:   writeFixture(t, dir, "wrapping.key", []byte("fixture-key-00000000000000000000")),
 		AdminTokenFile:    writeFixture(t, dir, "admin.token", []byte(adminToken)),
@@ -74,6 +76,11 @@ func runSplitRevocation(t *testing.T, catalog, trust string, calls func() int) {
 	publishSplitScorerPlan(t, admin, adminURL, affectedURL, unaffectedURL)
 	waitProcessStatus(t, data, dataURL+"/readyz", dp, http.StatusOK)
 
+	evidence := sessionEvidenceReader(t, dsn)
+	member := evidence().Members["dp-plugin"]
+	if !member.admitted(member.AppliedRevision) || member.AppliedRevision == "" {
+		t.Fatal("missing initial admission")
+	}
 	started := time.Now()
 	response := splitRevocationChat(t, data, dataURL, "mock-gpt", true)
 	defer response.Body.Close()
@@ -97,7 +104,10 @@ func runSplitRevocation(t *testing.T, catalog, trust string, calls func() int) {
 		VersionID: "default/" + scorerName + "@" + scorerVersion, CancelInFlight: true,
 	})
 	defer revoke.Body.Close()
-	expectSplitRevocationStatus(t, revoke, http.StatusAccepted)
+	var receipt adminv1.Revocation
+	if revoke.StatusCode != http.StatusAccepted || json.NewDecoder(revoke.Body).Decode(&receipt) != nil || receipt.Watermark == "" || receipt.Watermark == "0" {
+		t.Fatalf("missing accepted revocation watermark, HTTP %d", revoke.StatusCode)
+	}
 	select {
 	case observed := <-affected.Cancellations():
 		if !observed.Cancelled || time.Since(started) >= streamBudget/2 {
@@ -107,6 +117,7 @@ func runSplitRevocation(t *testing.T, catalog, trust string, calls func() int) {
 		t.Fatal("split gateway did not cancel the active upstream stream")
 	}
 
+	t.Logf("upstream cancellation after %s", time.Since(started))
 	blocked := splitRevocationChat(t, data, dataURL, "mock-gpt", false)
 	defer blocked.Body.Close()
 	expectSplitRevocationStatus(t, blocked, http.StatusServiceUnavailable)
@@ -114,11 +125,39 @@ func runSplitRevocation(t *testing.T, catalog, trust string, calls func() int) {
 		t.Fatalf("revoked inference reached a dependency: model calls=%d, scorer calls=%d",
 			affected.ChatRequests.Load(), calls())
 	}
-	unrelated := splitRevocationChat(t, data, dataURL, "unaffected", false)
+	// An ordinary push cancels the stream before an authoritative refresh
+	// at the new watermark can renew ingress. Group convergence requires
+	// current CP refresh evidence, then DP readiness confirms local admission.
+	type groupStatus struct {
+		Converged           bool
+		CommittedRevision   string
+		RevocationWatermark uint64
+	}
+	waitAdminJSON(t, admin, adminURL+"/admin/v1/release-groups/"+integrationGroup+"/status", "group refreshed at revoked watermark", func(s groupStatus) bool {
+		return s.Converged && s.CommittedRevision == member.AppliedRevision && fmt.Sprint(s.RevocationWatermark) == receipt.Watermark
+	})
+	waitProcessStatus(t, data, dataURL+"/readyz", dp, http.StatusOK)
+	if evidence().Members["dp-plugin"] != member {
+		t.Fatal("session or admission changed during refresh")
+	}
+	t.Logf("revocation watermark=%s, same session ready after %s", receipt.Watermark, time.Since(started))
+	// Bound the pair of one-shot requests inside the fresh admission window.
+	window := time.Now()
+	checkClient := &http.Client{Timeout: time.Second}
+	again := splitRevocationChat(t, checkClient, dataURL, "mock-gpt", false)
+	defer again.Body.Close()
+	var rejection struct{ Error, Reason string }
+	if again.StatusCode != http.StatusServiceUnavailable || json.NewDecoder(again.Body).Decode(&rejection) != nil || rejection.Error != http.StatusText(http.StatusServiceUnavailable) || rejection.Reason != "" {
+		t.Fatalf("post-refresh rejection HTTP %d error=%q reason=%q", again.StatusCode, rejection.Error, rejection.Reason)
+	}
+	if affected.ChatRequests.Load() != 1 || calls() != 1 || unaffected.ChatRequests.Load() != 0 {
+		t.Fatal("post-refresh rejection reached a dependency")
+	}
+	unrelated := splitRevocationChat(t, checkClient, dataURL, "unaffected", false)
 	defer unrelated.Body.Close()
 	expectSplitRevocationStatus(t, unrelated, http.StatusOK)
-	if unaffected.ChatRequests.Load() != 1 {
-		t.Fatal("the unrelated route did not reach its upstream")
+	if time.Since(window) >= 2*time.Second || unaffected.ChatRequests.Load() != 1 || affected.ChatRequests.Load() != 1 || calls() != 1 || evidence().Members["dp-plugin"] != member {
+		t.Fatal("unexpected dependency counts or changed session during unrelated request")
 	}
 }
 
