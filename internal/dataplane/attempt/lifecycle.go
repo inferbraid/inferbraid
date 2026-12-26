@@ -126,11 +126,21 @@ func (c *Coordinator) Maintain(parent context.Context) context.Context {
 	}
 	c.maintainOnce.Do(func() {
 		ctx, cancel := context.WithCancelCause(parent)
+		// A failed renewal or hard expiry stops both merged and split attempts.
+		// Let parent cancellation carry its own cause (e.g. revocation).
+		stop := context.AfterFunc(c.ctx, func() {
+			if parent.Err() == nil {
+				cancel(ErrLeaseLost)
+			}
+		})
 		if c.reserve > 0 {
-			context.AfterFunc(c.ctx, func() { cancel(ErrLeaseLost) })
 			ctx = WithSendWindow(ctx, c.reserve, func() bool { return CanSend(parent) && c.ctx.Err() == nil && !c.HasExpiredLease() })
 		}
-		c.maintainCtx, c.stopMaintain = ctx, cancel
+		c.maintainCtx = ctx
+		c.stopMaintain = func(cause error) {
+			stop()
+			cancel(cause)
+		}
 		c.maintainWG.Go(func() { c.runRenewals(ctx) })
 	})
 	return c.maintainCtx

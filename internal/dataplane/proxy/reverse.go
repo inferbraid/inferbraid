@@ -19,7 +19,11 @@ import (
 
 // AttemptOptions describes a validated, single-endpoint proxy attempt.
 type AttemptOptions struct {
-	ValidateFrame func(string) error
+	// ValidateFrame receives a bounded SSE frame or "" at EOF. A final
+	// frame ends the stream as soon as it has been flushed downstream.
+	ValidateFrame func(string) (final bool, err error)
+	// AllowJSON also accepts non-streaming responses from this adapter.
+	AllowJSON bool
 	// TransformJSON validates a bounded success body before downstream commitment.
 	TransformJSON       func([]byte) ([]byte, error)
 	TargetURL           string
@@ -35,8 +39,8 @@ type AttemptOptions struct {
 	MaxFrameBytes       int
 	Replayable          bool
 	TotalTimeout        time.Duration
-	// UsageSink receives the complete upstream payload after the response ends.
-	// It is only invoked for host-identified OpenAI Chat attempts.
+	// UsageSink receives bounded capture after the response ends. Validated
+	// streams account per frame and pass a nil payload instead.
 	UsageSink func(payload []byte, stream bool)
 }
 
@@ -49,7 +53,8 @@ type Result struct {
 	// BusinessRejected marks a 4xx model rejection, which is not a pool fault.
 	BusinessRejected bool
 	// StreamAborted marks a committed SSE response that ended before its
-	// natural EOF. Client cancellation is not counted as an upstream fault.
+	// protocol terminator or natural EOF. Client cancellation does not
+	// count as an upstream fault.
 	StreamAborted bool
 	// FirstContentLatency is measured from the start of the attempt to the
 	// first downstream write for both JSON and SSE responses.
@@ -113,6 +118,10 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	out.Header = forwardedHeaders(in.Header, options.CallerAuthFields)
 	if options.TransformJSON != nil {
 		out.Header.Set("Accept-Encoding", "identity")
+	} else if options.ValidateFrame != nil {
+		// Let net/http negotiate and decode gzip. Forwarding the caller's
+		// header disables transparent decoding for both SSE and JSON.
+		out.Header.Del("Accept-Encoding")
 	}
 	if requestID := strings.TrimSpace(options.HostRequestID); requestID != "" {
 		out.Header.Set("X-Request-Id", requestID)
@@ -157,8 +166,19 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		options.ValidateFrame = nil
 	case options.ValidateFrame != nil:
-		if !stream {
+		if coding := resp.Header.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
+			if options.UsageSink != nil {
+				options.UsageSink(nil, stream)
+			}
+			return result, errors.New("proxy: unsupported upstream content encoding")
+		}
+		if !stream && !options.AllowJSON {
 			return result, errors.New("proxy: expected event stream")
+		}
+		if stream {
+			// A fixed length can hide an abort after the last upstream byte
+			// but before the required terminal event.
+			resp.Header.Del("Content-Length")
 		}
 	case options.TransformJSON != nil:
 		if stream {
@@ -183,7 +203,7 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	}
 
 	capture := &captureWriter{ResponseWriter: w, started: start}
-	if options.UsageSink != nil && options.ValidateFrame == nil {
+	if options.UsageSink != nil && (!stream || options.ValidateFrame == nil) {
 		capture.maxBytes = 4 << 20
 	}
 	sink := http.ResponseWriter(capture)
@@ -195,8 +215,7 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	if !capture.firstAt.IsZero() {
 		result.FirstContentLatency = capture.firstAt.Sub(start)
 	}
-	if stream && result.Committed && err != nil &&
-		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+	if stream && result.Committed && err != nil && !errors.Is(err, context.Canceled) {
 		result.StreamAborted = true
 	}
 	if options.UsageSink != nil {
@@ -282,8 +301,10 @@ func copySSE(ctx context.Context, w http.ResponseWriter, resp *http.Response, op
 			return committed, ctx.Err()
 		}
 		if frame != "" {
+			var final bool
 			if options.ValidateFrame != nil {
-				if validateErr := options.ValidateFrame(frame); validateErr != nil {
+				var validateErr error
+				if final, validateErr = options.ValidateFrame(frame); validateErr != nil {
 					return committed, validateErr
 				}
 			}
@@ -311,6 +332,9 @@ func copySSE(ctx context.Context, w http.ResponseWriter, resp *http.Response, op
 				if flusher, ok := w.(http.Flusher); ok {
 					flusher.Flush()
 				}
+				if final {
+					return committed, nil
+				}
 				if content {
 					contentDeadline = deadlineFromTimeout(options.StreamIdleTimeout)
 				}
@@ -319,7 +343,7 @@ func copySSE(ctx context.Context, w http.ResponseWriter, resp *http.Response, op
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				if options.ValidateFrame != nil {
-					if validateErr := options.ValidateFrame(""); validateErr != nil {
+					if _, validateErr := options.ValidateFrame(""); validateErr != nil {
 						return committed, validateErr
 					}
 				}

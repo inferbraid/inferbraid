@@ -2,8 +2,9 @@ package httpserver_test
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
-
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,30 +16,45 @@ import (
 	"time"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
+	"github.com/inferbraid/inferbraid/internal/dataplane/attempt"
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
 	"github.com/inferbraid/inferbraid/internal/dataplane/pipeline"
 	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
+	"github.com/inferbraid/inferbraid/internal/dataplane/revocations"
 	"github.com/inferbraid/inferbraid/internal/dataplane/transport"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
 type leaseRecorder struct {
-	mu       sync.Mutex
-	releases int
-	reasons  []plugin.FinishReason
+	mu        sync.Mutex
+	releases  int
+	reasons   []plugin.FinishReason
+	loseLease chan struct{}
 }
 
 func (r *leaseRecorder) Close(context.Context) error { return nil }
 
 func (r *leaseRecorder) RequestAdmit(_ context.Context, in plugin.RequestAdmitInput) (plugin.AdmitResult, error) {
+	ttl := time.Minute
+	if r.loseLease != nil {
+		ttl = 2 * time.Second
+	}
 	return plugin.AdmitResult{Lease: &plugin.Lease{
 		ID: "req-lease", Scope: plugin.LeaseScopeRequest,
-		IdempotencyKey: in.IdempotencyKey, ExpiresAt: time.Now().Add(time.Minute),
+		IdempotencyKey: in.IdempotencyKey, ExpiresAt: time.Now().Add(ttl),
 	}}, nil
 }
 
-func (r *leaseRecorder) RenewLease(_ context.Context, lease plugin.Lease, _ string) (plugin.Lease, error) {
+func (r *leaseRecorder) RenewLease(ctx context.Context, lease plugin.Lease, _ string) (plugin.Lease, error) {
+	if r.loseLease != nil {
+		select {
+		case <-r.loseLease:
+			return plugin.Lease{}, errors.New("renewal rejected")
+		case <-ctx.Done():
+			return plugin.Lease{}, ctx.Err()
+		}
+	}
 	return lease, nil
 }
 
@@ -140,6 +156,7 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 		wantFailure  string
 		wantVisible  bool
 		wantUsageStr string
+		hostCause    error
 	}{
 		{
 			name: "client_cancel", mode: "client_cancel", stream: true,
@@ -148,12 +165,48 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 			wantUsageStr: "partial",
 		},
 		{
+			name: "hard_revocation", mode: "host_cancel", stream: true, hostCause: revocations.ErrRevoked,
+			wantReason: plugin.FinishReasonCanceled, wantType: "request.failed",
+			wantFailure: "version_revoked", wantUsageStr: "partial",
+		}, {
+			name: "authorization_expiry", mode: "host_cancel", stream: true, hostCause: attempt.ErrAuthorizationExpired,
+			wantReason: plugin.FinishReasonCanceled, wantType: "request.failed",
+			wantFailure: "authorization_expired", wantUsageStr: "partial",
+		}, {
+			name: "lost_lease", mode: "lease", stream: true,
+			wantReason: plugin.FinishReasonTimeout, wantType: "request.failed",
+			wantFailure: "lease_unavailable", wantUsageStr: "partial",
+		}, {
 			name: "upstream_abort", mode: "abort", stream: true,
 			wantReason: plugin.FinishReasonFailed, wantType: "request.failed",
 			wantFailure: "stream_aborted", wantVisible: false,
 			wantUsageStr: "partial",
 		},
 		{
+			name: "missing_done", mode: "missing_done", stream: true,
+			wantReason: plugin.FinishReasonFailed, wantType: "request.failed",
+			wantFailure: "stream_aborted", wantUsageStr: "reported",
+		}, {
+			name: "error_after_content", mode: "error", stream: true,
+			wantReason: plugin.FinishReasonFailed, wantType: "request.failed",
+			wantFailure: "stream_aborted", wantUsageStr: "partial",
+		}, {
+			name: "invalid_gzip", mode: "invalid_gzip", stream: true, status: 502,
+			wantReason: plugin.FinishReasonFailed, wantType: "request.failed",
+			wantFailure: "transport_failed", wantUsageStr: "missing",
+		}, {
+			name: "unsupported_encoding", mode: "encoded", stream: true, status: 502,
+			wantReason: plugin.FinishReasonFailed, wantType: "request.failed",
+			wantFailure: "transport_failed", wantUsageStr: "missing",
+		}, {
+			name: "empty_stream", mode: "empty", stream: true, status: 502,
+			wantReason: plugin.FinishReasonFailed, wantType: "request.failed",
+			wantFailure: "transport_failed", wantUsageStr: "missing",
+		}, {
+			name: "timeout_before_content", mode: "heartbeat", stream: true, status: 504,
+			wantReason: plugin.FinishReasonTimeout, wantType: "request.failed",
+			wantFailure: "upstream_timeout", wantUsageStr: "missing",
+		}, {
 			name: "timeout", mode: "timeout", stream: true, wantReason: plugin.FinishReasonTimeout, wantType: "request.failed", wantFailure: "upstream_timeout", wantUsageStr: "partial",
 		}, {
 			name: "truncated_json", mode: "truncated", wantReason: plugin.FinishReasonFailed, wantType: "request.failed", wantFailure: "transport_failed", wantUsageStr: "reported",
@@ -174,6 +227,7 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int64
+			canceled := make(chan struct{}, 1)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				if !tc.stream {
@@ -188,8 +242,32 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 					return
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
+				if tc.mode == "invalid_gzip" || tc.mode == "encoded" {
+					encoding := "gzip"
+					if tc.mode == "encoded" {
+						encoding = "br"
+					}
+					w.Header().Set("Content-Encoding", encoding)
+					_, _ = io.WriteString(w, chatChunk+"data: [DONE]\n\n")
+					return
+				}
 				w.WriteHeader(http.StatusOK)
 				flusher, _ := w.(http.Flusher)
+				switch tc.mode {
+				case "empty":
+					_, _ = io.WriteString(w, ": [DONE]\n\n")
+					return
+				case "heartbeat":
+					_, _ = io.WriteString(w, ": ping\n\n")
+					flusher.Flush()
+					<-r.Context().Done()
+					canceled <- struct{}{}
+					return
+				case "missing_done":
+					// net/http supplies Content-Length for this short response.
+					_, _ = io.WriteString(w, chatChunk+chatUsage)
+					return
+				}
 				// A usage-bearing frame arrives before any interruption.
 				firstUsage := `{"prompt_tokens":4}`
 				if tc.mode == "normal" {
@@ -200,8 +278,11 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 					flusher.Flush()
 				}
 				switch tc.mode {
-				case "client_cancel", "timeout":
+				case "client_cancel", "timeout", "host_cancel", "lease":
 					<-r.Context().Done()
+					canceled <- struct{}{}
+				case "error":
+					_, _ = io.WriteString(w, `data: {"error":{"message":"interrupted"}}`+"\n\ndata: [DONE]\n\n")
 				case "abort":
 					conn, _, err := w.(http.Hijacker).Hijack()
 					if err == nil {
@@ -217,12 +298,29 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 			}))
 			t.Cleanup(upstream.Close)
 			admit := &leaseRecorder{}
+			if tc.mode == "lease" {
+				admit.loseLease = make(chan struct{})
+			}
 			observer := &recordingObserver{events: make(chan plugin.Event, 8)}
 			server := sseTerminalServer(t, upstream.URL, admit, observer)
 			if tc.mode == "timeout" {
 				server.StreamIdleTimeout = 100 * time.Millisecond
 			}
-			gateway := httptest.NewServer(server.Handler())
+			if tc.mode == "heartbeat" {
+				server.FirstContentTimeout = 150 * time.Millisecond
+			}
+			handler := server.Handler()
+			stop := make(chan context.CancelCauseFunc, 1)
+			if tc.hostCause != nil {
+				handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					ctx, cancel := context.WithCancelCause(r.Context())
+					defer cancel(nil)
+					stop <- cancel
+					ctx = attempt.WithSendWindow(ctx, time.Millisecond, func() bool { return true })
+					server.Handler().ServeHTTP(w, r.WithContext(ctx))
+				})
+			}
+			gateway := httptest.NewServer(handler)
 			t.Cleanup(gateway.Close)
 
 			ctx, cancel := context.WithCancel(context.Background())
@@ -238,20 +336,62 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.mode == "client_cancel" {
-				reader := bufio.NewReader(resp.Body)
-				if _, err := reader.ReadString('\n'); err != nil {
-					t.Fatal(err)
+			reader := bufio.NewReader(resp.Body)
+			hostAbort := tc.hostCause != nil || tc.mode == "lease"
+			if tc.mode == "client_cancel" || hostAbort {
+				if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "data: ") {
+					t.Fatalf("first chunk=%q err=%v", line, err)
 				}
-				cancel()
+				switch {
+				case tc.hostCause != nil:
+					(<-stop)(tc.hostCause)
+				case tc.mode == "lease":
+					close(admit.loseLease)
+				default:
+					cancel()
+				}
 			}
-			_, _ = io.ReadAll(resp.Body)
+			data, readErr := io.ReadAll(reader)
 			_ = resp.Body.Close()
+			if tc.stream {
+				switch {
+				case tc.mode == "client_cancel":
+					if !errors.Is(readErr, context.Canceled) {
+						t.Fatalf("cancel read error = %v", readErr)
+					}
+				case hostAbort:
+					if !errors.Is(readErr, io.ErrUnexpectedEOF) || strings.TrimSpace(string(data)) != "" {
+						t.Fatalf("host interrupted stream tail=%q err=%v", data, readErr)
+					}
+				case tc.wantFailure == "stream_aborted" || tc.mode == "timeout":
+					if !errors.Is(readErr, io.ErrUnexpectedEOF) || !strings.HasPrefix(string(data), "data: ") ||
+						strings.Contains(string(data), "data: [DONE]") || strings.Contains(string(data), "error") {
+						t.Fatalf("interrupted stream = %q, err = %v", data, readErr)
+					}
+				case readErr != nil:
+					t.Fatalf("read error = %v", readErr)
+				case tc.status != 0 && !strings.Contains(string(data), `"upstream_failed"`):
+					t.Fatalf("pre-commit error = %s", data)
+				case tc.wantVisible && !strings.HasSuffix(string(data), "data: [DONE]\n\n"):
+					t.Fatalf("missing terminal: %s", data)
+				}
+			}
+			if tc.mode == "client_cancel" || tc.mode == "timeout" || tc.mode == "heartbeat" || hostAbort {
+				select {
+				case <-canceled:
+				case <-time.After(2 * time.Second):
+					t.Fatal("upstream body still open")
+				}
+			}
 			if err := server.WaitObservers(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 
-			events := awaitTerminalEvents(t, observer, tc.wantType, "usage")
+			wantEvents := []string{tc.wantType, "usage"}
+			if hostAbort {
+				wantEvents = append(wantEvents, "stream.aborted")
+			}
+			events := awaitTerminalEvents(t, observer, wantEvents...)
 			terminal := events[tc.wantType]
 			wantStatus := tc.status
 			if wantStatus == 0 {
@@ -303,5 +443,92 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 				t.Fatalf("upstream calls = %d, want 1 (no resend)", calls.Load())
 			}
 		})
+	}
+}
+
+const (
+	chatChunk = `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"model-a","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}],"usage":null}` + "\r\n\r\n" +
+		`data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"model-a","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}` + "\r\n\r\n"
+	chatUsage = `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"model-a","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}` + "\r\n\r\n"
+)
+
+func TestChatGzipUsageAndTerminal(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			want := `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"model-a","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`
+			if stream {
+				want = "event: message\r\n" + chatChunk + chatUsage + "event: message\r\ndata: [DONE]\r\n\r\n"
+			}
+			var calls atomic.Int32
+			closed := make(chan struct{}, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Header.Get("Accept-Encoding") != "gzip" {
+					t.Error("gzip was not negotiated")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				}
+				w.Header().Set("Content-Encoding", "gzip")
+				gz := gzip.NewWriter(w)
+				defer gz.Close()
+				_, _ = io.WriteString(gz, want)
+				if stream {
+					// Leave both gzip and HTTP open past the terminal frame.
+					_ = gz.Flush()
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					closed <- struct{}{}
+				}
+			}))
+			defer upstream.Close()
+			obs := &recordingObserver{events: make(chan plugin.Event, 16)}
+			s := sseTerminalServer(t, upstream.URL, &leaseRecorder{}, obs)
+			s.StreamIdleTimeout = 500 * time.Millisecond
+			gw := httptest.NewServer(s.Handler())
+			defer gw.Close()
+			body := fmt.Sprintf(`{"model":"model-a","messages":[{"role":"user","content":"hi"}],"stream":%t}`, stream)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, gw.URL+"/gateway/v1/chat/completions", strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Host = "chat.example.test"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept-Encoding", "gzip")
+			resp, err := gw.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != 200 || resp.Header.Get("Content-Encoding") != "" || string(data) != want || calls.Load() != 1 {
+				t.Fatalf("status=%d body=%q headers=%v err=%v calls=%d", resp.StatusCode, data, resp.Header, err, calls.Load())
+			}
+			if stream {
+				select {
+				case <-closed:
+				case <-time.After(2 * time.Second):
+					t.Fatal("upstream body still open after [DONE]")
+				}
+			}
+			events := awaitTerminalEvents(t, obs, "request.completed", "usage")
+			u := events["usage"].Payload["usage"].(meta.Usage)
+			if u.Availability != meta.UsageReported || u.TotalTokens == nil || *u.TotalTokens != 3 {
+				t.Fatalf("usage = %+v", u)
+			}
+		})
+	}
+}
+
+func TestChatBoundedStreamUsage(t *testing.T) {
+	c := nativeCase{"openai.chat", "/v1/chat/completions", `{"model":"model-a","messages":[{"role":"user","content":"hi"}],"stream":true}`}
+	c.run(t, "event: error\ndata: {}\n\n", true, 502)
+	c.run(t, "data: broken\n\ndata: [DONE]\n\n", true, 502)
+	c.run(t, "data: "+strings.Repeat("x", 1<<20), true, 502)
+	padding := strings.Repeat(`data: {"choices":[{"delta":{"content":"`+strings.Repeat("x", 128<<10)+`"}}]}`+"\n\n", 33)
+	u := c.run(t, padding+chatChunk+chatUsage+"data: [DONE]\n\n", true, 200)
+	if u.Availability != meta.UsageReported || u.TotalTokens == nil || *u.TotalTokens != 3 {
+		t.Fatalf("usage after 4 MiB = %+v", u)
 	}
 }

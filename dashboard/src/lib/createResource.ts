@@ -129,6 +129,6 @@ function readL2Pipeline(raw: FormDataEntryValue | null, presetId: string): Stage
   return clonePipeline(l2PresetById(presetId)?.pipeline)
 }
 
-function isSegment(value: string): boolean {
+export function isSegment(value: string): boolean {
   return value !== '.' && value !== '..' && /^[^\s/\\]+$/u.test(value)
 }

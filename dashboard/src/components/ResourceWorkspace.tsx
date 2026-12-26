@@ -23,6 +23,10 @@ import { PoolRowActions, type PoolProbeState } from './pools/PoolRowActions'
 import { ProviderPresetDialog } from './pools/ProviderPresetDialog'
 import type { WorkspaceView } from './SideNav'
 
+function poolProbeKey({ meta }: ListedResource) {
+  return JSON.stringify([meta.namespace, meta.name, meta.revision])
+}
+
 const guides: Record<ResourceKind, { body: string; next?: { view: WorkspaceView; label: string } }> = {
   credential: {
     body: 'Write the Authorization value this gateway sends to the model provider. It is write-only, and it is not the key your callers use.',
@@ -96,7 +100,7 @@ export function ResourceWorkspace({
   const [creatingEntryId, setCreatingEntryId] = useState<string | undefined>()
   const [wizard, setWizard] = useState(false)
   const [preset, setPreset] = useState<{ value?: ProviderPreset } | null>(null)
-  const [syncTarget, setSyncTarget] = useState<{ namespace: string; name: string; models: string[] } | null>(null)
+  const [syncTarget, setSyncTarget] = useState<{ namespace: string; name: string; revision: string; upstreamModel?: string; models: string[] } | null>(null)
   const [probes, setProbes] = useState<Record<string, PoolProbeState>>({})
   const [routeFilter, setRouteFilter] = useState('')
   const groups = getReleaseGroups(status)
@@ -126,8 +130,8 @@ export function ResourceWorkspace({
   }
 
   const probePool = useCallback((resource: ListedResource) => {
-    const key = `${resource.meta.namespace}/${resource.meta.name}`
-    setProbes((prev) => ({ ...prev, [key]: { ...prev[key], loading: true, error: undefined } }))
+    const key = poolProbeKey(resource)
+    setProbes((prev) => ({ ...prev, [key]: { loading: true } }))
     void probeUpstream(resource.meta.namespace, { poolName: resource.meta.name })
       .then((result) => setProbes((prev) => ({ ...prev, [key]: { loading: false, result } })))
       .catch((err) => setProbes((prev) => ({
@@ -140,9 +144,10 @@ export function ResourceWorkspace({
     if (catalogLocked) return undefined
     if (view === 'pool' && probeAvailable) {
       return (resource) => {
-        const key = `${resource.meta.namespace}/${resource.meta.name}`
+        const key = poolProbeKey(resource)
         const detailed = pools?.find((pool) =>
-          pool.meta.namespace === resource.meta.namespace && pool.meta.name === resource.meta.name)
+          pool.meta.namespace === resource.meta.namespace && pool.meta.name === resource.meta.name &&
+          pool.meta.revision === resource.meta.revision)
         const external = (detailed?.spec.kind ?? poolKind(resource)) === 'external'
         const state = probes[key]
         return (
@@ -155,6 +160,8 @@ export function ResourceWorkspace({
             onSync={() => setSyncTarget({
               namespace: resource.meta.namespace,
               name: resource.meta.name,
+              revision: resource.meta.revision,
+              upstreamModel: detailed?.spec.upstreamModel,
               models: state?.result?.models ?? [],
             })}
             onEdit={() => onSelect(resource)}
@@ -258,6 +265,8 @@ export function ResourceWorkspace({
         <ModelSyncDialog
           namespace={syncTarget.namespace}
           poolName={syncTarget.name}
+          poolRevision={syncTarget.revision}
+          upstreamModel={syncTarget.upstreamModel}
           models={syncTarget.models}
           entries={namesInNamespace(resources, 'entry', syncTarget.namespace)}
           routes={resources.filter((item) => item.kind === 'route')}

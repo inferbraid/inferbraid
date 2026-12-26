@@ -10,7 +10,7 @@ INFERBRAID_NODE_E2E=1 go test ./tests/e2e -run '^TestNodeSDK$' -count=1
 go test ./internal/app -run '^TestCancelledStreamFinishesPinnedLease$' -count=1
 ```
 
-The first test publishes a synthetic Entry with a temporary SQLite store and random loopback listeners. A local reverse proxy sets the virtual Host and injects a forged ID. Wrong Host (404) and wrong key (401) cause zero inference calls. JSON and SSE each reach the mock once. The SDK reads the response header via `.withResponse()` or `APIError.headers` and cancels after the first content delta. The separate lease test cancels a pinned stream after a release and checks upstream shutdown, original owner finish and drain.
+The first test publishes a synthetic Entry with a temporary SQLite store and random loopback listeners. A local reverse proxy sets the virtual Host and injects a forged ID. Wrong Host (404) and wrong key (401) cause zero inference calls. Each accepted request reaches the mock exactly once. The stream tests also negotiate gzip and check that a clean HTTP EOF before `[DONE]` fails SDK iteration even after HTTP 200. Discard partial answers. Do not automatically replay a request that reached the upstream. The SDK reads the response header via `.withResponse()` or `APIError.headers` and cancels after the first content delta. The separate lease test cancels a pinned stream after a release and checks upstream shutdown, original owner finish and drain.
 
 ## Use a local published Entry
 

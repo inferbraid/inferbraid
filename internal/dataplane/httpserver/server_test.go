@@ -2,6 +2,7 @@ package httpserver_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -128,10 +129,11 @@ func TestPlanRequiredRefusesAbsentPlan(t *testing.T) {
 
 func TestConfiguredStreamDoesNotRewriteAfterCommit(t *testing.T) {
 	t.Parallel()
+	const first = `data: {"choices":[{"delta":{"content":"first"}}]}` + "\n\n"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "data: first\n\n")
+		_, _ = io.WriteString(w, first)
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
@@ -147,12 +149,19 @@ func TestConfiguredStreamDoesNotRewriteAfterCommit(t *testing.T) {
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "http://chat.example.test/gateway/v1/chat/completions",
 		strings.NewReader(`{"model":"model-a"}`))
 	rec := httptest.NewRecorder()
-	server.Handler().ServeHTTP(rec, req)
+	func() {
+		defer func() {
+			if got, ok := recover().(error); !ok || !errors.Is(got, http.ErrAbortHandler) {
+				t.Fatalf("expected transport abort, got %v", got)
+			}
+		}()
+		server.Handler().ServeHTTP(rec, req)
+	}()
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec.Body.String() != "data: first\n\n" {
+	if rec.Body.String() != first {
 		t.Fatalf("body was rewritten after commit: %q", rec.Body.String())
 	}
 }

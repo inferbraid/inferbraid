@@ -14,15 +14,19 @@ type Stream struct {
 	Parse   func(data []byte) (meta.Usage, bool)
 	Usage   meta.Usage
 	NoTotal bool
+	// StopOnTerminal ends the response without waiting for HTTP EOF.
+	StopOnTerminal bool
+	// AllowMessage permits the default SSE event without a JSON type field.
+	AllowMessage bool
 	// Trailer permits a protocol-specific accounting event after completion.
 	Trailer func([]byte) bool
 	done    bool
 }
 
 // Frame validates one bounded event before forwarding. Empty input denotes EOF.
-func (s *Stream) Frame(frame string) error {
+func (s *Stream) Frame(frame string) (final bool, err error) {
 	if frame == "" && !s.done {
-		return errors.New("missing terminal event")
+		return false, errors.New("missing terminal event")
 	}
 	var event string
 	explicit := false
@@ -34,25 +38,25 @@ func (s *Stream) Frame(frame string) error {
 		}
 		name = strings.TrimPrefix(name, " ")
 		if name == "" || name == "error" || (explicit && event != name) {
-			return errors.New("invalid upstream event name")
+			return false, errors.New("invalid upstream event name")
 		}
 		explicit, event = true, name
 	}
 	for data := range meta.SSEData([]byte(frame)) {
-		if explicit {
+		if explicit && (!s.AllowMessage || event != "message") {
 			var envelope struct {
 				Type string `json:"type"`
 			}
 			if json.Unmarshal(data, &envelope) != nil || envelope.Type != event {
-				return errors.New("upstream event name does not match data type")
+				return false, errors.New("upstream event name does not match data type")
 			}
 		}
 		if s.done && (s.Trailer == nil || !s.Trailer(data)) {
-			return errors.New("data after terminal event")
+			return false, errors.New("data after terminal event")
 		}
 		terminal, err := s.Check(data)
 		if err != nil {
-			return err
+			return false, err
 		}
 		s.done = s.done || terminal
 		if u, ok := s.Parse(data); ok {
@@ -72,5 +76,5 @@ func (s *Stream) Frame(frame string) error {
 			}
 		}
 	}
-	return nil
+	return s.StopOnTerminal && s.done, nil
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/anthropicmessages"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/gemini"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaichat"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaiembeddings"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaireponses"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/rerank"
@@ -733,9 +734,13 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			outbound.Header.Del("Anthropic-Version")
 		}
 		var validation *nativejson.Stream
-		var validateFrame func(string) error
+		var validateFrame func(string) (bool, error)
 		if newStream != nil {
 			validation = newStream()
+		} else if operationID == "openai.chat" && planExecutor == nil {
+			validation = openaichat.NewStream()
+		}
+		if validation != nil {
 			validation.Usage.Availability = meta.UsageMissing
 			validateFrame = validation.Frame
 		}
@@ -766,7 +771,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			case "anthropic.messages":
 				usage, _ = meta.ParseAnthropicMessagesUsage(usagePayload, usageStream)
 			}
-			if validation != nil && usageStream {
+			if validation != nil && usageStream && proxyResult.StatusCode >= 200 && proxyResult.StatusCode < 300 {
 				usage = validation.Usage
 			}
 			trace.captureUsage(usage)
@@ -824,6 +829,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				CallerAuthFields: authResult.CredentialHeaders, HostRequestID: requestID,
 				StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
 				TotalTimeout: s.RequestTimeout, UsageSink: usageSink, TransformJSON: transformJSON, ValidateFrame: validateFrame,
+				AllowJSON: operationID == "openai.chat",
 			})
 		}
 		if unbind != nil {
@@ -855,13 +861,14 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				trace.captureFirstToken(proxyResult.FirstContentLatency.Milliseconds(), true)
 				emitFirstToken(emit, requestID, attemptID, entry, route, decision.Pool.ID, proxyResult.FirstContentLatency)
 			}
+			hostCanceled := false
 			switch {
 			case errors.Is(context.Cause(leaseCtx), attempt.ErrAuthorizationExpired):
-				finishReason, failureKind = plugin.FinishReasonCanceled, "authorization_expired"
+				finishReason, failureKind, hostCanceled = plugin.FinishReasonCanceled, "authorization_expired", true
 			case revoked:
-				finishReason, failureKind = plugin.FinishReasonCanceled, "version_revoked"
+				finishReason, failureKind, hostCanceled = plugin.FinishReasonCanceled, "version_revoked", true
 			case errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable), errors.Is(context.Cause(leaseCtx), attempt.ErrLeaseLost):
-				finishReason, failureKind = plugin.FinishReasonTimeout, "lease_unavailable"
+				finishReason, failureKind, hostCanceled = plugin.FinishReasonTimeout, "lease_unavailable", true
 			case errors.Is(proxyErr, context.Canceled):
 				finishReason, failureKind = plugin.FinishReasonCanceled, "client_canceled"
 			case errors.Is(proxyErr, context.DeadlineExceeded):
@@ -881,11 +888,14 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			resultLabel = failureKind
 			trace.recordFailure(decision.Pool.ID, failureKind)
 			emitAttemptFailure(emit, requestID, attemptID, entry, route, decision.Pool.ID, failureKind)
-			if proxyResult.StreamAborted || (revoked && proxyResult.Stream) {
+			// The proxy cannot tell a caller disconnect from a host cancellation.
+			// Only the latter needs an explicit reset of a still-open client stream.
+			hostAbort := hostCanceled && proxyResult.Committed && proxyResult.Stream
+			if proxyResult.StreamAborted || hostAbort {
 				emit(attemptEvent(streamAborted, requestID, attemptID, entry, route, decision.Pool.ID))
 			}
 			emitCapturedUsage()
-			if validation != nil && proxyResult.StreamAborted {
+			if hostAbort || (validation != nil && proxyResult.StreamAborted) {
 				panic(http.ErrAbortHandler)
 			}
 			return

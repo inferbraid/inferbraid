@@ -1,9 +1,9 @@
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { LocaleProvider, LOCALE_STORAGE_KEY } from './i18n'
-import type { AdminClient } from './api/client'
+import { AdminAPIError, type AdminClient } from './api/client'
 import type { BuiltinPluginInfo, ListedResource, ProbeUpstreamResponse } from './api/types'
 import { QuickSetupWizard } from './components/wizard/QuickSetupWizard'
 import type { NewResource } from './lib/createResource'
@@ -44,11 +44,14 @@ function renderWizard(probeResult: ProbeUpstreamResponse = successfulProbe) {
   const onGoPublish = vi.fn()
   const onUnpublished = vi.fn()
   const onRefreshInventory = vi.fn(async () => {})
-  const getRoute = vi.fn(async () => ({
-    meta: { namespace: 'default', name: 'demo-model', revision: 'rev-live', source: { kind: 'api' } },
-    entryId: 'chat',
-    spec: { model: 'demo-model', operationId: 'openai.chat', targets: [{ pool: 'old', weight: 100 }], l1Pipeline: {} },
-  }))
+  const getRoute = vi.fn(async (_namespace: string, _entryId: string, name: string) => {
+    if (name !== 'demo-model') throw new AdminAPIError({ status: 404, code: 'not_found', message: 'Missing' })
+    return {
+      meta: { namespace: 'default', name, revision: 'rev-live', source: { kind: 'api' } },
+      entryId: 'chat',
+      spec: { model: name, operationId: 'openai.chat', targets: [{ pool: 'old', weight: 100 }], l1Pipeline: {} },
+    }
+  })
   const putRoute = vi.fn(async () => ({}))
   const probeUpstream = vi.fn(async () => probeResult)
   const client = { probeUpstream, getRoute, putRoute } as unknown as AdminClient
@@ -68,22 +71,11 @@ function renderWizard(probeResult: ProbeUpstreamResponse = successfulProbe) {
   return { onCreate, onClose, onGoPublish, onUnpublished, onRefreshInventory, probeUpstream, getRoute, putRoute }
 }
 
-async function externalToConfirm(user: ReturnType<typeof userEvent.setup>, options: {
-  probe?: boolean
-  credential?: 'skip' | 'new'
-} = {}) {
+async function externalToConfirm(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByTestId('wizard-path-external'))
-  if (options.credential === 'new') {
-    await user.selectOptions(screen.getByTestId('wizard-credential-mode'), 'new')
-    await user.clear(screen.getByTestId('wizard-credential-name'))
-    await user.type(screen.getByTestId('wizard-credential-name'), 'wizard-key')
-    await user.type(screen.getByTestId('wizard-credential-material'), 'plain-secret-value')
-  }
   await user.click(screen.getByRole('button', { name: 'Continue' }))
-  if (options.probe !== false) {
-    await user.click(screen.getByTestId('wizard-run-probe'))
-    await screen.findByTestId('wizard-probe-result')
-  }
+  await user.click(screen.getByTestId('wizard-run-probe'))
+  await screen.findByTestId('wizard-probe-result')
   await user.click(screen.getByRole('button', { name: 'Continue' }))
 }
 
@@ -126,14 +118,12 @@ describe('Quick Setup Wizard (two onboarding paths)', () => {
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 
-  it('external path probes from control-plane, maps models and writes drafts in dependency order', async () => {
+  it('uses a saved credential and binds a single renamed model without retaining the original route', async () => {
     const user = userEvent.setup()
     const w = renderWizard()
     await user.click(screen.getByTestId('wizard-path-external'))
-    await user.selectOptions(screen.getByTestId('wizard-credential-mode'), 'new')
-    await user.clear(screen.getByTestId('wizard-credential-name'))
-    await user.type(screen.getByTestId('wizard-credential-name'), 'wizard-key')
-    await user.type(screen.getByTestId('wizard-credential-material'), 'plain-secret-value')
+    await user.selectOptions(screen.getByTestId('wizard-credential-mode'), 'existing')
+    await user.selectOptions(screen.getByTestId('wizard-credential-select'), 'upstream-key')
     await user.click(screen.getByRole('button', { name: 'Continue' }))
     await user.click(screen.getByTestId('wizard-run-probe'))
     const result = await screen.findByTestId('wizard-probe-result')
@@ -142,45 +132,60 @@ describe('Quick Setup Wizard (two onboarding paths)', () => {
     expect(result).toHaveTextContent('200')
     expect(result).toHaveTextContent('42 ms')
     expect(result).toHaveTextContent('2 models')
-    expect(w.probeUpstream).toHaveBeenCalledWith('default', expect.objectContaining({
+    expect(w.probeUpstream).toHaveBeenCalledWith('default', {
       kind: 'external', endpoint: 'https://api.openai.com',
-      credentialRef: 'wizard-key', upstreamAuth: 'credential', probePath: '/v1/models',
-    }))
+      credentialRef: 'upstream-key', upstreamAuth: 'credential', probePath: '/v1/models',
+    })
     await user.click(screen.getByRole('button', { name: 'Continue' }))
     expect(screen.getByTestId('wizard-model-mapping')).toBeInTheDocument()
-    await user.selectOptions(screen.getByTestId('wizard-entry-select'), '__new_entry__')
-    await user.clear(screen.getByTestId('wizard-entry-name'))
-    await user.type(screen.getByTestId('wizard-entry-name'), 'chat-wizard')
-    await user.clear(screen.getByTestId('wizard-model-name'))
-    await user.type(screen.getByTestId('wizard-model-name'), 'public-main')
-    await user.click(screen.getByTestId('wizard-sync-model-1'))
-    await user.clear(screen.getByTestId('wizard-sync-name-0'))
-    await user.type(screen.getByTestId('wizard-sync-name-0'), 'public-gpt-4o')
+    expect(screen.queryByTestId('wizard-model-name')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByTestId('wizard-sync-name-0'), { target: { value: 'public-gpt' } })
     await user.click(screen.getByRole('button', { name: 'Write drafts' }))
-
-    expect(await screen.findByTestId('wizard-drafts-written')).toHaveTextContent('Drafts written. Go to Releases to preview and publish.')
+    expect(screen.getByRole('alert')).toHaveTextContent('select only one upstream model')
+    expect(w.onCreate).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId('wizard-sync-model-1'))
+    expect(screen.getByText(/All requests to this pool/)).toHaveTextContent('upstreamModel gpt-4o')
+    await user.click(screen.getByRole('button', { name: 'Write drafts' }))
+    await screen.findByTestId('wizard-drafts-written')
     const drafts = w.onCreate.mock.calls.map(([draft]) => draft)
-    expect(drafts.map((draft) => draft.kind)).toEqual(['credential', 'pool', 'entry', 'route', 'route'])
-    expect(drafts[0]).toMatchObject({ kind: 'credential', name: 'wizard-key', write: { material: 'plain-secret-value' } })
-    expect(drafts[1]).toMatchObject({
-      kind: 'pool', name: 'openai',
-      spec: {
-        kind: 'external', upstreamAuth: 'credential', credentialRef: 'wizard-key',
+    expect(drafts).toMatchObject([
+      { kind: 'pool', name: 'openai', spec: {
+        kind: 'external', upstreamAuth: 'credential', credentialRef: 'upstream-key', upstreamModel: 'gpt-4o',
         staticEndpoints: [{ address: 'https://api.openai.com', selectable: true }], l2Pipeline: {},
-      },
-    })
-    expect(drafts[2]).toMatchObject({ kind: 'entry', name: 'chat-wizard' })
-    expect(drafts[3]).toMatchObject({
-      kind: 'route', name: 'public-main', entryId: 'chat-wizard',
-      spec: { model: 'public-main', targets: [{ pool: 'openai', weight: 100 }] },
-    })
-    expect(drafts[4]).toMatchObject({
-      kind: 'route', name: 'public-gpt-4o', entryId: 'chat-wizard',
-      spec: { model: 'public-gpt-4o', targets: [{ pool: 'openai', weight: 100 }] },
-    })
+      } },
+      { kind: 'route', name: 'public-gpt', entryId: 'chat',
+        spec: { model: 'public-gpt', targets: [{ pool: 'openai', weight: 100 }] } },
+    ])
     expect(w.onUnpublished).toHaveBeenCalled()
     expect(w.onRefreshInventory).toHaveBeenCalled()
-    expect(screen.getByTestId('wizard-written-drafts')).toHaveTextContent(/route default\/public-gpt-4o/)
+  })
+
+  it('never probes an unsaved credential, including a name collision, and writes manual drafts in order', async () => {
+    const user = userEvent.setup()
+    const w = renderWizard()
+    await user.click(screen.getByTestId('wizard-path-external'))
+    await user.selectOptions(screen.getByTestId('wizard-credential-mode'), 'new')
+    await user.type(screen.getByTestId('wizard-credential-material'), 'plain-secret-value')
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('credential name is taken')
+    fireEvent.change(screen.getByTestId('wizard-credential-name'), { target: { value: 'wizard-key' } })
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(screen.getByTestId('wizard-run-probe')).toBeDisabled()
+    expect(screen.getByRole('status')).toHaveTextContent('Save the new credential and pool')
+    await user.click(screen.getByTestId('wizard-run-probe'))
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(w.probeUpstream).not.toHaveBeenCalled()
+    await user.selectOptions(screen.getByTestId('wizard-entry-select'), '__new_entry__')
+    fireEvent.change(screen.getByTestId('wizard-entry-name'), { target: { value: 'chat-wizard' } })
+    fireEvent.change(screen.getByTestId('wizard-model-name'), { target: { value: 'public-main' } })
+    await user.click(screen.getByRole('button', { name: 'Write drafts' }))
+    expect(await screen.findByTestId('wizard-drafts-written')).toHaveTextContent('Drafts written. Go to Releases to preview and publish.')
+    expect(w.onCreate.mock.calls.map(([draft]) => draft)).toMatchObject([
+      { kind: 'credential', name: 'wizard-key', write: { material: 'plain-secret-value' } },
+      { kind: 'pool', name: 'openai', spec: { upstreamAuth: 'credential', credentialRef: 'wizard-key' } },
+      { kind: 'entry', name: 'chat-wizard' },
+      { kind: 'route', name: 'public-main', entryId: 'chat-wizard' },
+    ])
 
     // Zero secret persistence / echo.
     expect(screen.queryByTestId('wizard-credential-material')).not.toBeInTheDocument()
@@ -193,6 +198,54 @@ describe('Quick Setup Wizard (two onboarding paths)', () => {
     await user.click(screen.getByTestId('wizard-go-publish'))
     expect(w.onClose).toHaveBeenCalled()
     expect(w.onGoPublish).toHaveBeenCalled()
+  })
+
+  it('drops probe results and model selections on upstream changes, even when skipping the next probe', async () => {
+    const user = userEvent.setup()
+    const w = renderWizard()
+    await externalToConfirm(user)
+    await user.click(screen.getByTestId('wizard-sync-model-0'))
+    await user.click(screen.getByTestId('editor-dialog-back'))
+    await user.click(screen.getByTestId('editor-dialog-back'))
+    fireEvent.change(screen.getByTestId('wizard-base-url'), { target: { value: 'https://other.example.test' } })
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(screen.queryByTestId('wizard-probe-result')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('wizard-probe-models')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(screen.getByTestId('wizard-no-models')).toBeVisible()
+    expect(screen.getByTestId('wizard-model-name')).toHaveValue('chat-model')
+    await user.click(screen.getByRole('button', { name: 'Write drafts' }))
+    await screen.findByTestId('wizard-drafts-written')
+    expect(w.onCreate.mock.calls.map(([draft]) => draft)).toMatchObject([
+      { kind: 'pool', spec: { staticEndpoints: [{ address: 'https://other.example.test' }] } },
+      { kind: 'route', name: 'chat-model' },
+    ])
+  })
+
+  it('ignores a late response after changing presets and forwards multiple selected models unchanged', async () => {
+    const user = userEvent.setup()
+    const w = renderWizard()
+    let finish!: (result: ProbeUpstreamResponse) => void
+    w.probeUpstream.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await user.click(screen.getByTestId('wizard-path-external'))
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    await user.click(screen.getByTestId('wizard-run-probe'))
+    await user.click(screen.getByTestId('editor-dialog-back'))
+    await user.selectOptions(screen.getByTestId('wizard-preset'), 'qwen')
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    await user.click(screen.getByTestId('wizard-run-probe'))
+    await screen.findByTestId('wizard-probe-result')
+    await act(async () => finish({ ...successfulProbe, models: ['stale'] }))
+    expect(screen.getByTestId('wizard-probe-models')).not.toHaveTextContent('stale')
+    expect(w.probeUpstream).toHaveBeenLastCalledWith('default', expect.objectContaining({
+      endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1', probePath: '/compatible-mode/v1/models',
+    }))
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    await user.click(screen.getByRole('button', { name: 'Write drafts' }))
+    await screen.findByTestId('wizard-drafts-written')
+    const drafts = w.onCreate.mock.calls.map(([draft]) => draft)
+    expect(drafts.map(item => item.name)).toEqual(['qwen', 'gpt-4o', 'gpt-4o-mini'])
+    expect(drafts[0]).not.toHaveProperty('spec.upstreamModel')
   })
 
   it('distinguishes control-plane network unreachable from an upstream channel failure', async () => {
@@ -228,14 +281,40 @@ describe('Quick Setup Wizard (two onboarding paths)', () => {
     await externalToConfirm(user)
     // Default existing entry "chat" and public model "demo-model" match the listed route row.
     expect(screen.getByTestId('wizard-entry-select')).toHaveValue('chat')
-    expect(screen.getByTestId('wizard-model-name')).toHaveValue('demo-model')
+    expect(screen.getByTestId('wizard-sync-name-0')).toHaveValue('demo-model')
     await user.click(screen.getByRole('button', { name: 'Write drafts' }))
+    expect(await screen.findByTestId('route-replacement-review')).toHaveTextContent('old (100) → openai (100)')
+    expect(w.onCreate).not.toHaveBeenCalled()
+    expect(w.putRoute).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Replace targets and write drafts' }))
     expect(await screen.findByTestId('wizard-drafts-written')).toBeInTheDocument()
+    expect(w.getRoute).toHaveBeenCalledTimes(1)
     expect(w.getRoute).toHaveBeenCalledWith('default', 'chat', 'demo-model')
     expect(w.putRoute).toHaveBeenCalledWith('default', 'chat', 'demo-model',
       expect.objectContaining({ model: 'demo-model', targets: [{ pool: 'openai', weight: 100 }] }), 'rev-live')
     expect(w.onCreate.mock.calls.map(([draft]) => draft.kind)).toEqual(['pool'])
     expect(w.onUnpublished).toHaveBeenCalled()
+  })
+
+  it('writes a repeated upstream ID once and never syncs a deselected first model', async () => {
+    const user = userEvent.setup()
+    const w = renderWizard({ ...successfulProbe, models: ['first', 'next', 'next'] })
+    await externalToConfirm(user)
+    await user.click(screen.getByTestId('wizard-sync-model-0'))
+    await user.click(screen.getByRole('button', { name: 'Write drafts' }))
+    await screen.findByTestId('wizard-drafts-written')
+    expect(w.onCreate.mock.calls.map(([draft]) => draft.name)).toEqual(['openai', 'next'])
+  })
+
+  it('stops before creating any draft when a listed route disappears during review', async () => {
+    const user = userEvent.setup()
+    const w = renderWizard({ ...successfulProbe, models: ['fresh', 'demo-model'] })
+    w.getRoute.mockRejectedValue(new AdminAPIError({ status: 404, code: 'not_found', message: 'Missing' }))
+    await externalToConfirm(user)
+    await user.click(screen.getByRole('button', { name: 'Write drafts' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Cannot safely replace default/chat/demo-model')
+    expect(w.putRoute).not.toHaveBeenCalled()
+    expect(w.onCreate).not.toHaveBeenCalled()
   })
 
   it('self_hosted path recommends only publishable L2/Metrics plugins and writes drafts in order', async () => {

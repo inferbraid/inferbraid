@@ -235,13 +235,7 @@ func serveMerged(ctx context.Context, opt ServeOptions) error {
 	revocationAuthority.SetPublisher(hub.PublishRevocations)
 	revocationAuthority.SetWatermarkAdvancer(merged.coordinator.AdvanceRevocationWatermarkTx)
 	revocationAuthority.SetWatermarkObserver(merged.coordinator.ObserveRevocationWatermark)
-	expiryCtx, stopExpiry := context.WithCancel(ctx)
-	go func() {
-		_ = merged.coordinator.RunExpiryLoop(expiryCtx, time.Second)
-	}()
-	go func() {
-		_ = merged.withdrawals.RunExpiryLoop(expiryCtx, time.Second)
-	}()
+	stopExpiry := startExpiryLoops(ctx, merged.coordinator, merged.withdrawals)
 	defer stopExpiry()
 	syncCtx, stopSync := context.WithCancel(ctx)
 	syncDone := make(chan struct{})

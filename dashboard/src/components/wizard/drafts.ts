@@ -121,11 +121,16 @@ export function buildWizardDrafts(input: WizardDraftInput): NewResource[] {
       write: { material: input.credential.material },
     })
   }
+  // The gateway rewrites the model for the entire pool, never per route.
+  const synced = input.syncedModels ?? []
+  const alias = synced.find(item => item.publicName !== item.upstream)
+  if (alias && synced.length !== 1) throw new Error('Aliases require a dedicated pool.')
+  const upstreamModel = input.path === 'external' ? alias?.upstream : input.upstreamModel
   drafts.push(buildPresetResource(input.preset, {
     namespace,
     name: poolName,
     address: input.baseUrl ?? '',
-    ...(input.upstreamModel ? { upstreamModel: input.upstreamModel } : {}),
+    ...(upstreamModel ? { upstreamModel } : {}),
     ...(credentialRef ? { credentialRef } : {}),
     ...(input.path === 'self_hosted' ? { endpoints: input.endpoints } : {}),
     metricsCollectors: input.path === 'external' ? [] : input.metricsCollectors,
@@ -149,10 +154,8 @@ export function buildWizardDrafts(input: WizardDraftInput): NewResource[] {
     })
   }
   const targets = [{ pool: poolName, weight: 100 }]
-  const names = [input.modelName, ...(input.syncedModels ?? []).map((item) => item.publicName)]
-    .map((name) => name.trim())
-    .filter(Boolean)
-  for (const name of new Set(names)) {
+  const names = synced.length ? synced.map(item => item.publicName) : [input.modelName]
+  for (const name of names) {
     drafts.push({
       kind: 'route',
       namespace,

@@ -17,6 +17,7 @@ import (
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	syncv1 "github.com/inferbraid/inferbraid/api/sync/v1"
+	"github.com/inferbraid/inferbraid/internal/control/expiry"
 	"github.com/inferbraid/inferbraid/internal/control/ownership"
 	"github.com/inferbraid/inferbraid/internal/control/revocations"
 	"github.com/inferbraid/inferbraid/internal/plugins/capabilities"
@@ -683,21 +684,8 @@ func (c *Coordinator) HandleNackForSession(ctx context.Context, instanceID, sess
 // ExpireWarming fails an expired candidate and marks unacknowledged gate
 // members Unknown. The original deadline is never extended.
 func (c *Coordinator) ExpireWarming(ctx context.Context, now time.Time) error {
-	return c.mutate(ctx, func(state *groupState, _ store.Txn) error {
-		record := state.Releases[state.WarmingReleaseID]
-		if record == nil || !now.After(record.WarmDeadline) {
-			return nil
-		}
-		for id := range record.Gate {
-			if _, acknowledged := record.PreparedACKs[id]; acknowledged {
-				continue
-			}
-			if member := state.Members[id]; member != nil {
-				member.State = MemberUnknown
-			}
-		}
-		failReleaseLocked(state, record, "warm_deadline_exceeded", now.UTC())
-		return nil
+	return c.updateGroup(ctx, false, func(state *groupState, _ store.Txn) (bool, error) {
+		return expireWarming(state, state.Releases[state.WarmingReleaseID], now), nil
 	})
 }
 
@@ -706,50 +694,36 @@ func (c *Coordinator) ExpireWarming(ctx context.Context, now time.Time) error {
 // desired revision and accepts a late acknowledgement only through the
 // current warming gate.
 func (c *Coordinator) ExpireWarmingAll(ctx context.Context, now time.Time) error {
-	return c.mutate(ctx, func(state *groupState, _ store.Txn) error {
-		ids := make([]string, 0, len(state.Releases))
-		for id := range state.Releases {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			record := state.Releases[id]
-			if record == nil || record.Status != StatusWarming || !now.After(record.WarmDeadline) {
-				continue
+	return c.updateGroup(ctx, false, func(state *groupState, _ store.Txn) (bool, error) {
+		changed := false
+		for _, record := range state.Releases {
+			if expireWarming(state, record, now) {
+				changed = true
 			}
-			for memberID := range record.Gate {
-				if _, acknowledged := record.PreparedACKs[memberID]; acknowledged {
-					continue
-				}
-				if member := state.Members[memberID]; member != nil {
-					member.State = MemberUnknown
-				}
-			}
-			failReleaseLocked(state, record, "warm_deadline_exceeded", now.UTC())
 		}
-		return nil
+		return changed, nil
 	})
 }
 
-// RunExpiryLoop drives deadline advancement without depending on data-plane
-// reports. The caller owns process lifecycle and should start one loop for
-// every release group in merged and split control-plane modes.
-func (c *Coordinator) RunExpiryLoop(ctx context.Context, interval time.Duration) error {
-	if interval <= 0 {
-		interval = time.Second
+func expireWarming(state *groupState, record *ReleaseRecord, now time.Time) bool {
+	if record == nil || record.Status != StatusWarming || !now.After(record.WarmDeadline) {
+		return false
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case now := <-ticker.C:
-			if err := c.ExpireWarmingAll(ctx, now.UTC()); err != nil && ctx.Err() == nil {
-				return err
-			}
+	for id := range record.Gate {
+		if _, acknowledged := record.PreparedACKs[id]; acknowledged {
+			continue
+		}
+		if member := state.Members[id]; member != nil {
+			member.State = MemberUnknown
 		}
 	}
+	failReleaseLocked(state, record, "warm_deadline_exceeded", now.UTC())
+	return true
+}
+
+// RunExpiryLoop retries failed scans until cancellation, independently of DP reports.
+func (c *Coordinator) RunExpiryLoop(ctx context.Context, interval time.Duration) error {
+	return expiry.Run(ctx, "release", interval, c.ExpireWarmingAll)
 }
 
 // AdvanceRevocationWatermark durably advances the independent revocation generation.
@@ -960,6 +934,14 @@ func (c *Coordinator) mutate(ctx context.Context, fn func(*groupState, store.Txn
 // Only Hello can replay its state-only registration after losing a group
 // insert. Other mutations may issue additional transactional writes.
 func (c *Coordinator) mutateGroup(ctx context.Context, retryFirstHello bool, fn func(*groupState, store.Txn) error) error {
+	return c.updateGroup(ctx, retryFirstHello, func(state *groupState, tx store.Txn) (bool, error) {
+		return true, fn(state, tx)
+	})
+}
+
+// A scan with no changes still refreshes the local view from the authoritative
+// transaction. It must not create an empty group or advance a stored revision.
+func (c *Coordinator) updateGroup(ctx context.Context, retryFirstHello bool, fn func(*groupState, store.Txn) (bool, error)) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.loadErr != nil {
@@ -970,7 +952,8 @@ func (c *Coordinator) mutateGroup(ctx context.Context, retryFirstHello bool, fn 
 		if err != nil {
 			return err
 		}
-		if err := fn(next, nil); err != nil {
+		changed, err := fn(next, nil)
+		if err != nil || !changed {
 			return err
 		}
 		next.StateRevision++
@@ -1002,8 +985,13 @@ func (c *Coordinator) mutateGroup(ctx context.Context, retryFirstHello bool, fn 
 			return err
 		}
 		before := current.DesiredReleaseID
-		if err := fn(current, tx); err != nil {
+		changed, err := fn(current, tx)
+		if err != nil {
 			return err
+		}
+		if !changed {
+			committed = current
+			return nil
 		}
 		if before != current.DesiredReleaseID {
 			record := current.Releases[current.DesiredReleaseID]
