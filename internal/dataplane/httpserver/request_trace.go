@@ -14,7 +14,6 @@ type attemptFailureSummary struct {
 // requestTrace accumulates one request's redacted observer summary on the
 // request stack before terminal projection.
 type requestTrace struct {
-	subject       string
 	releaseGroup  string
 	routeKey      string
 	operationID   string
@@ -74,7 +73,6 @@ func enrichTerminalEvent(event observerEvent, trace *requestTrace, kind string) 
 	if trace == nil || (kind != requestCompleted && kind != requestFailed) {
 		return event
 	}
-	event.subject = trace.subject
 	event.releaseGroup = trace.releaseGroup
 	event.routeKey = trace.routeKey
 	event.operationID = trace.operationID

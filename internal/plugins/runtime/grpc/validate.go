@@ -1,7 +1,6 @@
 package grpccarrier
 
 import (
-	"fmt"
 	"math"
 	"slices"
 
@@ -16,10 +15,10 @@ func validateFilterIDs(candidates []plugin.Candidate, ids []string) error {
 	seen := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		if _, ok := allowed[id]; !ok {
-			return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", fmt.Sprintf("filter returned unknown candidate %q", id))
+			return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", "filter returned unknown candidate")
 		}
 		if _, dup := seen[id]; dup {
-			return plugin.NewError(plugin.KindInvalidOutput, "duplicate_candidate", fmt.Sprintf("filter returned duplicate candidate %q", id))
+			return plugin.NewError(plugin.KindInvalidOutput, "duplicate_candidate", "filter returned duplicate candidate")
 		}
 		seen[id] = struct{}{}
 	}
@@ -34,14 +33,14 @@ func validateScores(candidates []plugin.Candidate, scores []plugin.CandidateScor
 	seen := make(map[string]struct{}, len(scores))
 	for _, s := range scores {
 		if _, ok := allowed[s.CandidateID]; !ok {
-			return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", fmt.Sprintf("score for unknown candidate %q", s.CandidateID))
+			return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", "score for unknown candidate")
 		}
 		if _, dup := seen[s.CandidateID]; dup {
-			return plugin.NewError(plugin.KindInvalidOutput, "duplicate_score", fmt.Sprintf("duplicate score for candidate %q", s.CandidateID))
+			return plugin.NewError(plugin.KindInvalidOutput, "duplicate_score", "duplicate score for candidate")
 		}
 		seen[s.CandidateID] = struct{}{}
 		if math.IsNaN(s.Score) || math.IsInf(s.Score, 0) || s.Score < 0 || s.Score > 1 {
-			return plugin.NewError(plugin.KindInvalidOutput, "score_out_of_range", fmt.Sprintf("score for %q must be finite in [0,1]", s.CandidateID))
+			return plugin.NewError(plugin.KindInvalidOutput, "score_out_of_range", "score must be finite in [0,1]")
 		}
 	}
 	return nil
@@ -56,7 +55,7 @@ func validateSelect(candidates []plugin.Candidate, id string) error {
 			return nil
 		}
 	}
-	return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", fmt.Sprintf("select returned unknown candidate %q", id))
+	return plugin.NewError(plugin.KindInvalidOutput, "unknown_candidate", "select returned unknown candidate")
 }
 
 func validatePreferred(candidates []plugin.Candidate, ids []string) error {

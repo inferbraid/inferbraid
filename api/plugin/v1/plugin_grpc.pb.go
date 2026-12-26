@@ -365,8 +365,7 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // L1 stage service for pool-level routing decisions.
-// Live external gRPC status: Match and Filter are LIVE in Core v1; all other
-// RPCs on this service are RESERVED (not enabled for live external mounts).
+// Live RequestAdmit receives authenticated identity. Decision RPCs receive no identity.
 type L1Client interface {
 	RequestAdmit(ctx context.Context, in *AdmitRequest, opts ...grpc.CallOption) (*AdmitResponse, error)
 	Match(ctx context.Context, in *L1DecisionRequest, opts ...grpc.CallOption) (*MatchResponse, error)
@@ -482,8 +481,7 @@ func (c *l1Client) OnFinish(ctx context.Context, in *FinishRequest, opts ...grpc
 // for forward compatibility.
 //
 // L1 stage service for pool-level routing decisions.
-// Live external gRPC status: Match and Filter are LIVE in Core v1; all other
-// RPCs on this service are RESERVED (not enabled for live external mounts).
+// Live RequestAdmit receives authenticated identity. Decision RPCs receive no identity.
 type L1Server interface {
 	RequestAdmit(context.Context, *AdmitRequest) (*AdmitResponse, error)
 	Match(context.Context, *L1DecisionRequest) (*MatchResponse, error)
@@ -1402,8 +1400,7 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Observer service for asynchronous gateway event consumption.
-// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
+// Live asynchronous delivery excludes subject, credentials, raw headers and bodies.
 type ObserverClient interface {
 	ConsumeEvents(ctx context.Context, in *EventBatch, opts ...grpc.CallOption) (*EventAck, error)
 }
@@ -1430,8 +1427,7 @@ func (c *observerClient) ConsumeEvents(ctx context.Context, in *EventBatch, opts
 // All implementations must embed UnimplementedObserverServer
 // for forward compatibility.
 //
-// Observer service for asynchronous gateway event consumption.
-// Live external gRPC status: RESERVED (not enabled for live external mounts in Core v1).
+// Live asynchronous delivery excludes subject, credentials, raw headers and bodies.
 type ObserverServer interface {
 	ConsumeEvents(context.Context, *EventBatch) (*EventAck, error)
 	mustEmbedUnimplementedObserverServer()

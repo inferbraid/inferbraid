@@ -15,6 +15,7 @@ import (
 
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
 	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/observer/accesslog"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol"
 	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
@@ -177,8 +178,8 @@ func TestGatewayObserverTerminalSubjectAndEndpointAreHostIdentities(t *testing.T
 	if terminal.Type == "" {
 		t.Fatal("no terminal event")
 	}
-	if terminal.Payload["subject"] != "caller" {
-		t.Errorf("subject = %#v, want the authenticated subject ID", terminal.Payload["subject"])
+	if _, ok := terminal.Payload["subject"]; ok {
+		t.Errorf("subject = %#v, want no subject on mounted observers", terminal.Payload["subject"])
 	}
 	if terminal.Payload["endpointId"] != "endpoint-a" {
 		t.Errorf("endpointId = %#v, want the selected endpoint", terminal.Payload["endpointId"])
@@ -476,5 +477,124 @@ func waitForObserverDeliveries(t *testing.T, s *httpserver.Server) {
 	defer cancel()
 	if err := s.WaitObservers(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type domainAuth struct {
+	allowingAuth
+	domain string
+}
+
+func (a domainAuth) Authenticate(context.Context, plugin.AuthInput) (plugin.AuthResult, error) {
+	return plugin.AuthResult{Subject: meta.Subject{ID: "principal-" + a.domain, AuthDomain: a.domain}, Attrs: meta.Attrs{"tier": "gold", "private": "secret-" + a.domain}, CredentialHeaders: []string{"Authorization"}}, nil
+}
+
+func TestGatewayProjectionMatrix(t *testing.T) {
+	var calls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":0}}`)
+	}))
+	defer upstream.Close()
+	for _, domain := range []string{"alpha", "beta"} {
+		for _, mode := range []string{"off", "host", "mount", "host+mount"} {
+			t.Run(domain+"/"+mode, func(t *testing.T) {
+				var logs, asyncLog strings.Builder
+				var logger plugin.Instance
+				opts := readinessOptions{upstream: upstream.URL, accessLog: &logs}
+				mounts := []*recordingObserver{{events: make(chan plugin.Event, 4)}, {events: make(chan plugin.Event, 4)}}
+				mounted := strings.Contains(mode, "mount")
+				if mounted {
+					opts.observer = mounts[0]
+				}
+				s := readinessServer(t, opts)
+				s.Pipeline.Authenticators["auth"] = domainAuth{domain: domain}
+				if mounted {
+					applied, _ := s.Plan.Load()
+					stage := applied.Stages[1]
+					stage.MountID = "second"
+					applied.Stages = append(applied.Stages, stage)
+					s.Plan.Store(applied)
+					s.Observers[stage.MountID] = mounts[1]
+					var err error
+					logger, err = (accesslog.Factory{Writer: &asyncLog}).Create(t.Context(), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					stage.MountID = "access"
+					applied.Stages = append(applied.Stages, stage)
+					s.Plan.Store(applied)
+					s.Observers[stage.MountID] = logger.(plugin.Observer)
+				}
+				host := &recordingObserver{events: make(chan plugin.Event, 2)}
+				hosted := strings.Contains(mode, "host")
+				if hosted {
+					s.HostObservers = []plugin.Observer{host}
+				}
+				before := calls.Load()
+				secret := "secret-" + domain
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://chat.example.test/gateway/v1/chat/completions", strings.NewReader(`{"model":"model-a","messages":[{"role":"user","content":"`+secret+`"}]}`))
+				req.Header.Set("Authorization", "Bearer "+secret)
+				req.Header.Set("X-Private", secret)
+				req.Header.Set("X-Request-ID", secret)
+				req.Header.Set("tier", "forged")
+				rec := httptest.NewRecorder()
+				s.Handler().ServeHTTP(rec, req)
+				waitForObserverDeliveries(t, s)
+				if rec.Code != 200 || calls.Load() != before+1 || logs.Len() != 0 {
+					t.Fatalf("status=%d calls=%d logs=%d", rec.Code, calls.Load()-before, logs.Len())
+				}
+				check := func(data string) {
+					t.Helper()
+					for _, marker := range []string{"principal-", "secret-", "forged", "gold"} {
+						if strings.Contains(data, marker) {
+							t.Fatalf("private marker %s in public output", marker)
+						}
+					}
+				}
+				if mounted {
+					if err := logger.Close(t.Context()); err != nil || asyncLog.Len() == 0 {
+						t.Fatalf("async log: %v", err)
+					}
+				}
+				check(logs.String() + asyncLog.String() + rec.Body.String())
+				if hosted {
+					event := receiveObserverTest(t, host.events)
+					if event.Payload["subject"] != "principal-"+domain || event.Payload["inputTokens"] != int64(0) {
+						t.Fatalf("host correlation or usage missing: %v", event)
+					}
+					delete(event.Payload, "subject")
+					raw, err := json.Marshal(event)
+					if err != nil {
+						t.Fatal(err)
+					}
+					check(string(raw))
+				}
+				if len(host.events) != 0 {
+					t.Fatal("unexpected host delivery")
+				}
+				for _, mount := range mounts {
+					if mounted {
+						if len(mount.events) != 2 {
+							t.Fatalf("deliveries=%d", len(mount.events))
+						}
+						for len(mount.events) > 0 {
+							event := <-mount.events
+							raw, err := json.Marshal(event)
+							if err != nil {
+								t.Fatal(err)
+							}
+							check(string(raw))
+							if event.Type == "request.completed" && event.Payload["inputTokens"] != int64(0) {
+								t.Fatal("lost explicit zero")
+							}
+						}
+					} else if len(mount.events) != 0 {
+						t.Fatal("unexpected mount delivery")
+					}
+				}
+			})
+		}
 	}
 }

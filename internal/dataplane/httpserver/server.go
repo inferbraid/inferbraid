@@ -369,6 +369,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		observers = s.Observers
 	}
 	mounts := observerMounts(applied, entry, observers)
+	var hostSubject string
 	trace := &requestTrace{releaseGroup: applied.ReleaseGroup}
 	emit := func(event observerEvent) {
 		s.emitObservers(pinned, mounts, event)
@@ -381,9 +382,10 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			result:   result, failureKind: failureKind, poolID: poolID, attempts: attempts,
 		}
 		event = enrichTerminalEvent(event, trace, eventType)
+		// Only host telemetry may correlate a terminal event with its caller.
 		emit(event)
 		if eventType == requestCompleted || eventType == requestFailed {
-			s.emitHostObservers(pinned, event)
+			s.emitHostObservers(pinned, event, hostSubject)
 		}
 	}
 
@@ -397,7 +399,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		emitRequest(requestFailed, "auth_failed", "auth_failed", "", 0)
 		return
 	}
-	trace.subject = authResult.Subject.ID
+	hostSubject = authResult.Subject.ID
 	if err := runtime.checkProtocolUse(r.Context(), applied.Stages, entryProtocolBinding(entry)); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "protocol_unavailable"})
 		emitRequest(requestFailed, "protocol_unavailable", "protocol_unavailable", "", 0)

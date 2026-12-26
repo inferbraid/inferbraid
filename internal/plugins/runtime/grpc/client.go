@@ -99,27 +99,22 @@ func (i *instance) invoke(ctx context.Context, call plugin.CallContext, fullMeth
 	}
 }
 
+// Remote status text and details may echo credentials or request fields.
 func mapRPCError(err error) error {
 	if err == nil {
 		return nil
 	}
-	st, ok := status.FromError(err)
-	if !ok {
-		return plugin.WrapError(plugin.KindInternal, "grpc_error", "grpc invoke failed", err)
-	}
-	switch st.Code() {
-	case codes.OK:
-		return nil
+	switch status.Code(err) {
 	case codes.Canceled:
-		return plugin.WrapError(plugin.KindUnavailable, "plugin_canceled", st.Message(), fmt.Errorf("%w: %w", context.Canceled, err))
+		return plugin.WrapError(plugin.KindUnavailable, "plugin_canceled", "plugin call canceled", context.Canceled)
 	case codes.DeadlineExceeded:
-		return plugin.WrapError(plugin.KindTimeout, "plugin_timeout", st.Message(), err)
+		return plugin.WrapError(plugin.KindTimeout, "plugin_timeout", "plugin deadline exceeded", context.DeadlineExceeded)
 	case codes.Unavailable, codes.ResourceExhausted:
-		return plugin.WrapError(plugin.KindUnavailable, "plugin_unavailable", st.Message(), err)
+		return plugin.NewError(plugin.KindUnavailable, "plugin_unavailable", "plugin unavailable")
 	case codes.InvalidArgument, codes.FailedPrecondition, codes.Unimplemented:
-		return plugin.WrapError(plugin.KindInvalidOutput, "contract_mismatch", st.Message(), err)
+		return plugin.NewError(plugin.KindInvalidOutput, "contract_mismatch", "plugin contract mismatch")
 	default:
-		return plugin.WrapError(plugin.KindInternal, "grpc_error", st.Message(), err)
+		return plugin.NewError(plugin.KindInternal, "grpc_error", "grpc invoke failed")
 	}
 }
 

@@ -61,6 +61,9 @@ func (*testGovernancePlugin) ValidateConfig(context.Context, *pluginv1.ValidateC
 func (p *testGovernancePlugin) RequestAdmit(_ context.Context, in *pluginv1.AdmitRequest) (*pluginv1.AdmitResponse, error) {
 	id := fmt.Sprintf("v%s-%d", p.version, p.requests.Add(1))
 	fmt.Println("admit", id)
+	if in.GetSubject().GetId() != "full-user" || in.GetSubject().GetAuthDomain() != "domain-a" || len(in.GetAttrs()) != 1 || in.GetAttrs()["tier"] != "gold" || strings.Contains(in.String(), fullAPIKey) {
+		return nil, status.Error(codes.InvalidArgument, "invalid admission projection")
+	}
 	if in.GetIdempotencyKey() == "" || in.GetCall().GetMode() != "live" {
 		return nil, status.Error(codes.InvalidArgument, "missing live admission input")
 	}
@@ -250,7 +253,7 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 			ReleaseGroup: fullGroup, Listener: "data", Host: fullHost,
 			PathPrefix: "/", MatchMode: "by_model",
 			Protocol:        adminv1.PluginMount{Active: "openai-chat@builtin"},
-			PrimaryAuth:     &adminv1.PluginMount{Active: "api-key@builtin", Config: json.RawMessage(fmt.Sprintf(`{"keys":{%q:"full-user"}}`, fullAPIKey))},
+			PrimaryAuth:     &adminv1.PluginMount{Active: "api-key@builtin", Config: json.RawMessage(fmt.Sprintf(`{"authDomain":"domain-a","keys":{%q:{"subject":"full-user","attrs":{"tier":"gold","private":"hidden-attr"}}}}`, fullAPIKey))},
 			ObserverPlugins: []adminv1.PluginMount{{Active: "obs@v1"}},
 		},
 		AuthMode: "public",
@@ -315,6 +318,11 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 		for {
 			select {
 			case e := <-observer.events:
+				for _, marker := range []string{"full-user", "domain-a", "hidden-attr", "gold", fullAPIKey} {
+					if strings.Contains(e.String(), marker) {
+						t.Fatal("observer received private admission data")
+					}
+				}
 				if e.GetType() != "request.completed" && e.GetType() != "usage" {
 					continue
 				}
@@ -447,5 +455,79 @@ func TestExternalGovernanceThroughGateway(t *testing.T) {
 	send(503)
 	if calls.Load() != 6 || second.ChatRequests.Load() != 1 {
 		t.Fatal("upstream called on unavailable admission")
+	}
+}
+
+func TestExternalTelemetryProjection(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("UDS peer identity verification requires Linux")
+	}
+	for _, host := range []bool{false, true} {
+		for _, external := range []bool{false, true} {
+			t.Run(fmt.Sprintf("host=%t/external=%t", host, external), func(t *testing.T) {
+				dir := t.TempDir()
+				socket := filepath.Join(dir, "obs.sock")
+				observer := &testGovernancePlugin{mode: "observer", events: make(chan *pluginv1.Event, 8)}
+				serveGovernancePlugin(t, socket, observer)
+				catalog := governanceCatalog(t, dir, filepath.Join(dir, "unused"), socket)
+				process := startFullProcess(t, tempStore(t), func(opt *app.ServeOptions) { opt.EnableTelemetry = host; opt.PluginCatalogFile = catalog })
+				t.Cleanup(func() { process.stop(t) })
+				client := &http.Client{Timeout: 5 * time.Second}
+				mock := mockopenai.New(mockopenai.WithUsage(mockopenai.Usage{PromptTokens: 1, CompletionTokens: 2, TotalTokens: 3}))
+				set := putFullDeclarations(t, client, process.admin, startMock(t, mock), startMock(t, mockopenai.New()), "self_hosted")
+				selected := selections(set)
+				if external {
+					ns := process.admin + "/admin/v1/namespaces/default"
+					rev := putDeclaration(t, client, ns+"/plugins/obs/versions/v1", "", adminv1.PluginVersionSpec{Category: "observer", Carrier: "grpc", ImplementationID: "example/obs/1", Stages: []string{"ConsumeEvents"}})
+					entry := struct {
+						adminv1.EntrySpec
+						AuthMode string `json:"authMode"`
+					}{EntrySpec: adminv1.EntrySpec{
+						ReleaseGroup: fullGroup, Listener: "data", Host: fullHost, PathPrefix: "/", MatchMode: "by_model",
+						Protocol:        adminv1.PluginMount{Active: "openai-chat@builtin"},
+						PrimaryAuth:     &adminv1.PluginMount{Active: "api-key@builtin", Config: json.RawMessage(fmt.Sprintf(`{"keys":{%q:"full-user"}}`, fullAPIKey))},
+						ObserverPlugins: []adminv1.PluginMount{{Active: "obs@v1"}}}, AuthMode: "public"}
+					set.entry = putDeclaration(t, client, ns+"/entries/chat", set.entry, entry)
+					selected = append(selections(set), adminv1.ResourceSelection{Namespace: "default", Kind: "PluginVersion", Name: "obs@v1", Revision: rev})
+				}
+				release := adminRequest(t, client, http.MethodPost, process.admin+"/admin/v1/releases", "", adminv1.ReleaseRequest{RequestID: "projection", ReleaseGroup: fullGroup, Selections: selected})
+				defer release.Body.Close()
+				var published adminv1.Release
+				if err := json.NewDecoder(release.Body).Decode(&published); err != nil || release.StatusCode != 202 {
+					t.Fatalf("release: %d %v", release.StatusCode, err)
+				}
+				waitAdmitted(t, client, process.admin, published.CandidateRevision)
+				response := chat(t, client, process.dataURL)
+				defer response.Body.Close()
+				if response.StatusCode != 200 || mock.ChatRequests.Load() != 1 {
+					t.Fatalf("status=%d calls=%d", response.StatusCode, mock.ChatRequests.Load())
+				}
+				if external {
+					awaitGovernance(t, func() bool { return len(observer.events) >= 2 })
+					for range 2 {
+						event := <-observer.events
+						if strings.Contains(event.String(), "full-user") || strings.Contains(event.String(), fullAPIKey) || event.GetUsage().GetTotalTokens() != 3 {
+							t.Fatalf("invalid external event: %v", event)
+						}
+					}
+				}
+				awaitGovernance(t, func() bool {
+					res := adminRequest(t, client, http.MethodGet, process.admin+"/admin/v1/telemetry/caller-keys/stats?releaseGroup="+fullGroup+"&window=7d", "", nil)
+					defer res.Body.Close()
+					if !host {
+						return res.StatusCode == 503
+					}
+					var stats adminv1.TelemetryCallerKeyStats
+					if err := json.NewDecoder(res.Body).Decode(&stats); err != nil || res.StatusCode != 200 {
+						t.Fatalf("stats: %d %v", res.StatusCode, err)
+					}
+					return len(stats.Items) == 1 && stats.Items[0].Subject == "full-user" && stats.Items[0].Requests == 1 && stats.Items[0].TotalTokens == 3
+				})
+				process.stop(t)
+				if len(observer.events) != 0 {
+					t.Fatal("unexpected external deliveries")
+				}
+			})
+		}
 	}
 }
