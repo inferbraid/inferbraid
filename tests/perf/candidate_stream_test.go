@@ -7,19 +7,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inferbraid/inferbraid/tests/perf"
 )
 
 type candidateChatPayload struct {
+	Usage struct {
+		Completion *int64 `json:"completion_tokens"`
+	} `json:"usage"`
 	Error   json.RawMessage `json:"error"`
 	Choices []struct {
 		Error   json.RawMessage `json:"error"`
 		Message json.RawMessage `json:"message"`
 		Delta   struct {
 			Content string `json:"content"`
-			Refusal string `json:"refusal"`
 		} `json:"delta"`
 	} `json:"choices"`
 }
@@ -40,22 +46,77 @@ func (p candidateChatPayload) hasError() bool {
 	return false
 }
 
-func candidateStreamTokens(body io.Reader, start time.Time) (time.Duration, error) {
+// Observe the first body byte without losing a simultaneous read error.
+type timedBody struct {
+	io.Reader
+	sample *perf.LatencySample
+	start  time.Time
+}
+
+func (b timedBody) Read(buf []byte) (int, error) {
+	n, err := b.Reader.Read(buf)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.sample.ReadError = true
+	}
+	if n > 0 && b.sample.FirstByte == 0 {
+		b.sample.FirstByte = time.Since(b.start)
+	}
+	return n, err
+}
+
+func readChat(response *http.Response, stream bool, start time.Time, sample *perf.LatencySample) error {
+	sample.Stream = stream
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("chat status=%d", response.StatusCode)
+	}
+	body := timedBody{response.Body, sample, start}
+	if stream {
+		media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+		if err != nil || media != "text/event-stream" {
+			return errors.New("expected text/event-stream")
+		}
+		err = readStream(body, start, sample)
+		sample.Truncated = sample.Terminal == 0
+		return err
+	}
+	const limit = 16 << 20
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return fmt.Errorf("read completion: %w", err)
+	}
+	if len(raw) > limit {
+		return errors.New("oversized completion")
+	}
+	var payload candidateChatPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return fmt.Errorf("decode completion: %w", err)
+	}
+	var msg struct {
+		Content string `json:"content"`
+	}
+	if payload.hasError() || len(payload.Choices) == 0 || json.Unmarshal(payload.Choices[0].Message, &msg) != nil || msg.Content == "" {
+		return errors.New("missing successful text completion")
+	}
+	sample.OutputTokens = payload.Usage.Completion
+	return nil
+}
+
+func readStream(body io.Reader, start time.Time, sample *perf.LatencySample) error {
 	const maxEventBytes = 1 << 20
 	lines := bufio.NewScanner(body)
 	lines.Buffer(make([]byte, 4096), maxEventBytes)
 	var event strings.Builder
-	var firstToken time.Duration
+
 	var done bool
 	for lines.Scan() {
 		line := lines.Text()
 		switch {
 		case strings.HasPrefix(line, "event:") && strings.TrimSpace(strings.TrimPrefix(line, "event:")) == "error":
-			return 0, errors.New("SSE error event")
+			return errors.New("SSE error event")
 		case strings.HasPrefix(line, "data:"):
 			data := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
 			if done || event.Len()+len(data) >= maxEventBytes {
-				return 0, errors.New("unexpected or oversized SSE data")
+				return errors.New("unexpected or oversized SSE data")
 			}
 			event.WriteString(data)
 			event.WriteByte('\n')
@@ -64,30 +125,38 @@ func candidateStreamTokens(body io.Reader, start time.Time) (time.Duration, erro
 			event.Reset()
 			if data == "[DONE]" {
 				done = true
+				sample.Terminal = time.Since(start)
 				continue
 			}
 			var payload candidateChatPayload
 			if err := json.Unmarshal([]byte(data), &payload); err != nil {
-				return 0, fmt.Errorf("decode SSE data: %w", err)
+				return fmt.Errorf("decode SSE data: %w", err)
 			}
 			if payload.hasError() {
-				return 0, errors.New("SSE payload reports a chat error")
+				return errors.New("SSE payload reports a chat error")
+			}
+			if payload.Usage.Completion != nil {
+				sample.OutputTokens = payload.Usage.Completion
 			}
 			for _, choice := range payload.Choices {
-				if firstToken == 0 && (choice.Delta.Content != "" || choice.Delta.Refusal != "") {
-					firstToken = time.Since(start)
+				if choice.Delta.Content != "" {
+					sample.LastContent = time.Since(start)
+					sample.ContentFrames++
+					if sample.ContentFrames == 1 {
+						sample.FirstContent = sample.LastContent
+					}
 					break
 				}
 			}
 		}
 	}
 	if err := lines.Err(); err != nil {
-		return 0, fmt.Errorf("read SSE: %w", err)
+		return fmt.Errorf("read SSE: %w", err)
 	}
-	if !done || firstToken == 0 {
-		return 0, errors.New("SSE ended without text content and a terminal [DONE] event")
+	if !done || sample.ContentFrames == 0 {
+		return errors.New("SSE ended without text content and a terminal [DONE] event")
 	}
-	return firstToken, nil
+	return nil
 }
 
 func TestCandidateStreamUsesContentAndRequiresCompletedSequence(t *testing.T) {
@@ -109,7 +178,9 @@ func TestCandidateStreamUsesContentAndRequiresCompletedSequence(t *testing.T) {
 		{"error_after_done", content + finish + done + "event: error\ndata: {}\n\n", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := candidateStreamTokens(strings.NewReader(tt.body), time.Now())
+			var sample perf.LatencySample
+			err := readStream(strings.NewReader(tt.body), time.Now(), &sample)
+			got := sample.FirstContent
 			if (err == nil) != tt.ok || (tt.ok && got <= 0) {
 				t.Fatalf("first token=%v error=%v, want completed=%t", got, err, tt.ok)
 			}

@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
+
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -100,9 +100,12 @@ func TestRealModelProductionCandidate(t *testing.T) {
 		append(selections(set), credentialSelection))
 	waitAdmitted(t, client, process.admin, release.CandidateRevision)
 
-	measured, err := workload.measure(func(stream bool, inputLength, outputLength int) candidateSample {
-		return candidateChat(t.Context(), client, process.dataURL, model, stream, inputLength, outputLength)
+	sampler := perf.StartSampler(100*time.Millisecond, process.pid)
+	measured, err := workload.measure(t.Context(), client.Timeout, func(ctx context.Context, stream bool, inputLength, outputLength int) candidateSample {
+		return candidateChat(ctx, client, process.dataURL, model, stream, inputLength, outputLength)
 	})
+	sampler.Stop()
+	writeArrivalTrace(t, measured.samples, sampler.External())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +201,9 @@ func TestRealModelProductionCandidate(t *testing.T) {
 		},
 	}
 	writeCandidateReport(t, report)
+	if !stats.Complete(stats.N) {
+		t.Fatalf("incomplete workload: %d failures among %d planned arrivals", stats.Errors, stats.N)
+	}
 }
 
 type candidateReport struct {
@@ -258,7 +264,7 @@ func startCandidateBinary(t *testing.T, binary, version string) *serveProcess {
 		}
 		done <- err
 	}()
-	process := &serveProcess{cancel: cancel, errCh: done, dataURL: "http://" + dataAddr, admin: "http://" + adminAddr}
+	process := &serveProcess{pid: cmd.Process.Pid, cancel: cancel, errCh: done, dataURL: "http://" + dataAddr, admin: "http://" + adminAddr}
 	t.Cleanup(func() { process.stop(t) })
 	client := &http.Client{Timeout: time.Second}
 	waitHTTP(t, client, process.admin+"/healthz")
@@ -327,36 +333,7 @@ func candidateChat(
 		return sample
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		sample.Err = fmt.Errorf("chat status=%d", response.StatusCode)
-		return sample
-	}
-	var first [1]byte
-	if _, err := io.ReadFull(response.Body, first[:]); err != nil {
-		sample.Err = fmt.Errorf("read first response byte: %w", err)
-		return sample
-	}
-	sample.FirstByte = time.Since(start)
-	body := io.MultiReader(bytes.NewReader(first[:]), response.Body)
-	if stream {
-		mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-		if err != nil || mediaType != "text/event-stream" {
-			sample.Err = errors.New("chat stream did not return text/event-stream")
-			return sample
-		}
-		sample.firstToken, sample.Err = candidateStreamTokens(body, start)
-		return sample
-	}
-	var completion candidateChatPayload
-	decoder := json.NewDecoder(body)
-	if err := decoder.Decode(&completion); err != nil {
-		sample.Err = fmt.Errorf("decode chat completion: %w", err)
-	} else if completion.hasError() || len(completion.Choices) == 0 ||
-		!nonNull(completion.Choices[0].Message) {
-		sample.Err = errors.New("chat response did not contain a successful completion")
-	} else if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
-		sample.Err = errors.New("unexpected data after chat completion")
-	}
+	sample.Err = readChat(response, stream, start, &sample.LatencySample)
 	return sample
 }
 
@@ -419,7 +396,7 @@ func candidateEnv(t *testing.T, name string) string {
 	return value
 }
 
-func writeCandidateReport(t *testing.T, report candidateReport) {
+func evidenceDir(t *testing.T) string {
 	t.Helper()
 	dir := candidateReportDir(t)
 	if err := os.MkdirAll(filepath.Clean(dir), 0o755); err != nil {
@@ -432,6 +409,26 @@ func writeCandidateReport(t *testing.T, report candidateReport) {
 	if !withinPerfRoots(resolvedDir, perfRoots(t)...) {
 		t.Fatalf("evidence directory %q resolves outside the local roots", dir)
 	}
+	return resolvedDir
+}
+
+func writeArrivalTrace(t *testing.T, samples []perf.LatencySample, external []perf.ResourcePoint) {
+	t.Helper()
+	raw, err := json.Marshal(struct {
+		Arrivals []perf.LatencySample
+		External []perf.ResourcePoint
+	}{samples, external})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(evidenceDir(t), "ARRIVALS.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	} //nolint:gosec // Validated evidence root.
+}
+
+func writeCandidateReport(t *testing.T, report candidateReport) {
+	t.Helper()
+	resolvedDir := evidenceDir(t)
 	raw, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		t.Fatal(err)

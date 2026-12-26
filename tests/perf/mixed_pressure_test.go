@@ -218,6 +218,7 @@ func TestMixedPressure(t *testing.T) {
 
 	row := perf.MixedPressureRow{
 		PeakInFlight:           marks.PeakInFlight(),
+		External:               sampler.External(),
 		PeakRSSMiB:             float64(peakRSS) / (1024 * 1024),
 		FailoverRecoveries:     int(failovers.Load()),
 		HotSwitchHits:          int(hotHits.Load()),

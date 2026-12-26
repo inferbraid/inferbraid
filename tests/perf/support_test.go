@@ -56,6 +56,7 @@ func templatePath() string {
 }
 
 type serveProcess struct {
+	pid     int
 	cancel  context.CancelFunc
 	errCh   <-chan error
 	dataURL string
@@ -429,27 +430,10 @@ func doChat(
 		return perf.LatencySample{Total: time.Since(start), Err: err}
 	}
 	defer response.Body.Close()
-	firstByte := time.Duration(0)
-	buf := make([]byte, 1)
-	n, readErr := response.Body.Read(buf)
-	if n > 0 {
-		firstByte = time.Since(start)
-	}
-	rest, _ := io.ReadAll(response.Body)
-	total := time.Since(start)
-	if readErr != nil && readErr != io.EOF {
-		return perf.LatencySample{FirstByte: firstByte, Total: total, Err: readErr}
-	}
-	if response.StatusCode != http.StatusOK {
-		return perf.LatencySample{
-			FirstByte: firstByte, Total: total,
-			Err: fmt.Errorf("status=%d body=%s", response.StatusCode, rest),
-		}
-	}
-	if firstByte == 0 {
-		firstByte = total
-	}
-	return perf.LatencySample{FirstByte: firstByte, Total: total}
+	var sample perf.LatencySample
+	sample.Err = readChat(response, stream, start, &sample)
+	sample.Total = time.Since(start)
+	return sample
 }
 
 func runLoad(
@@ -490,5 +474,7 @@ func runLoad(
 		// Dial count is the connection-reuse signal (dials << N ⇒ reuse worked).
 		marks.ObserveIdle(dialer.DialCount())
 	}
-	return perf.Summarize(samples, elapsed), marks, peakRSS, cpuSeconds
+	stats = perf.Summarize(samples, elapsed)
+	stats.External = sampler.External()
+	return stats, marks, peakRSS, cpuSeconds
 }

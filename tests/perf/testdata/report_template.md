@@ -18,9 +18,11 @@
 
 ## Baseline comparison
 
+Mixed process costs include the client and fixtures. No isolated gateway cost or ranking is implied.
+
 Same hardware, load, concurrency, TLS-off loopback, shared Transport connection reuse.
 
-| Scenario | Evidence | N | OK | Err | TTFT/first-byte P50 | Latency P50 | P95 | P99 | Throughput (rps) | Peak RSS (MiB) | CPU user+sys (s) | Peak in-flight | Dials (reuse) |
+| Scenario | Evidence | N | OK | Err | Body first byte P50 | Latency P50 | P95 | P99 | Throughput (rps) | Test process lifetime peak RSS (MiB) | Test process CPU user+sys (s) | Peak in-flight | Dials (reuse) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 {{range .Baselines -}}
 | `{{.ID}}` | {{.Evidence}} | {{.N}} | {{.OK}} | {{.Errors}} | {{.FirstByteP50}} | {{.LatencyP50}} | {{.LatencyP95}} | {{.LatencyP99}} | {{printf "%.2f" .ThroughputRPS}} | {{printf "%.2f" .PeakRSSMiB}} | {{printf "%.3f" .CPUSeconds}} | {{.PeakInFlight}} | {{.PeakIdleConns}} |
@@ -30,6 +32,9 @@ Same hardware, load, concurrency, TLS-off loopback, shared Transport connection 
 
 {{range .Baselines -}}
 - **{{.ID}}**: {{.Notes}}
+  - P50 / P95 / P99, first content {{.TTFT}}, frame TPOT {{.FrameTPOT}}, mean frame gap {{.MeanFrameGap}}
+  - Multi-frame responses missing token counts (TPOT pending): {{.MissingTokens}}
+  - External process and cgroup samples in JSON: {{len .External}} (zero samples or null fields mean unavailable)
 {{end}}
 
 ## Mixed pressure
@@ -37,7 +42,7 @@ Same hardware, load, concurrency, TLS-off loopback, shared Transport connection 
 | Metric | Value |
 | --- | --- |
 | Peak in-flight | {{.Mixed.PeakInFlight}} |
-| Peak RSS (MiB) | {{printf "%.2f" .Mixed.PeakRSSMiB}} |
+| Test process lifetime peak RSS (MiB) | {{printf "%.2f" .Mixed.PeakRSSMiB}} |
 | Failover recoveries | {{.Mixed.FailoverRecoveries}} |
 | Hot-switch new-revision hits | {{.Mixed.HotSwitchHits}} |
 | Long-stream completions | {{.Mixed.LongStreamOK}} |
