@@ -1,7 +1,8 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModelsHubPage } from '../../pages/ModelsHubPage'
+import { AdminClient } from '../../api/client'
 import type { Entry, ModelRoute, ResourceSelection, Status } from '../../api/types'
 
 const meta = (namespace: string, name: string, revision = 'rev-1') => ({
@@ -57,16 +58,16 @@ describe('Models Hub', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
-  it('groups by entry and namespace, distinguishes published from draft, and shows operation, weights, L1 summary', () => {
+  it('groups by entry and namespace, keeps missing selections unverified, and shows operation, weights, L1 summary', () => {
     render(<ModelsHubPage entries={entries} routes={routes} status={status} liveSelections={liveSelections} dataBaseUrl="http://gw.test:18080" />)
     expect(screen.getByTestId('models-hub-group-default-chat')).toBeInTheDocument()
     const published = screen.getByTestId('model-row-demo-model')
-    expect(within(published).getByTestId('model-state-demo-model')).toHaveTextContent('Published')
+    expect(within(published).getByTestId('model-state-demo-model')).toHaveTextContent('Applied')
     expect(published).toHaveTextContent('openai.chat')
     expect(published).toHaveTextContent('gpu-pool · 100')
     expect(published).toHaveTextContent('backup · 0 (failover)')
     expect(published).toHaveTextContent('match:weighted@builtin')
-    expect(screen.getByTestId('model-state-draft-model')).toHaveTextContent('Draft')
+    expect(screen.getByTestId('model-state-draft-model')).toHaveTextContent('Unverified')
     expect(screen.getByTestId('model-row-draft-model')).toHaveTextContent('openai.responses')
   })
 
@@ -129,4 +130,83 @@ it('shows the vector endpoint and never offers Chat for unsupported operations',
   expect(screen.getByTestId('quick-connect-drawer')).toHaveTextContent('unavailable for this operation')
   expect(screen.queryByTestId('copy-connect-code')).toBeNull()
   expect(screen.queryByTestId('connect-try-playground')).toBeNull()
+})
+
+function verificationClient() {
+  const client = new AdminClient({ fetchImpl: vi.fn() })
+  vi.spyOn(client, 'can').mockReturnValue(true)
+  const history = vi.spyOn(client, 'listReleaseHistory').mockResolvedValue({
+    releaseGroup: 'default',
+    items: [{
+      id: 'release', state: 'Converged', baseRevision: '', planDigest: 'digest',
+      committedAt: '2026-01-01T00:00:00Z', candidateRevision: 'base-1', releaseGroup: 'default',
+      selections: [...liveSelections, { namespace: 'default', kind: 'ModelRoute', name: 'draft-model', revision: 'old' }],
+    }],
+  })
+  const current = vi.spyOn(client, 'getStatus').mockResolvedValue(status)
+  return { client, history, current }
+}
+
+it('counts only verified revisions and reuses the scoped selection without per-row requests', async () => {
+  const { client, history, current } = verificationClient()
+  const other = { ...entries[0], meta: meta('other', 'chat') }
+  const props = { entries: [...entries, other], routes: [...routes, {
+    ...routes[0], meta: meta('other', 'demo-model', 'rev-route-1'), spec: { ...routes[0].spec, model: 'other' },
+  }], client, status }
+  const page = render(<ModelsHubPage {...props} />)
+  expect(screen.getByText('Unverified 3')).toBeVisible()
+  fireEvent.click(screen.getByTestId('quick-connect-demo-model'))
+  expect(history).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('Verify release'))
+  expect(await screen.findByText('Applied 1')).toBeInTheDocument()
+  expect(screen.getByText('Draft 1')).toBeInTheDocument()
+  expect(screen.getByTestId('model-state-other')).toHaveTextContent('Unverified')
+  expect(current).toHaveBeenCalledTimes(1)
+  expect(history).toHaveBeenCalledTimes(1)
+  current.mockResolvedValueOnce({ releaseGroups: [{ releaseGroup: 'default', desiredRevision: 'base-2', converged: true }] })
+  fireEvent.click(screen.getByText('Verify release'))
+  await screen.findByText(text => text.startsWith('No matching evidence'))
+  expect(screen.getByText('Unverified 3')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Verify release'))
+  await screen.findByText('Applied 1')
+  page.rerender(<ModelsHubPage {...props} status={{ releaseGroups: [{ releaseGroup: 'default', desiredRevision: 'base-1', converged: false }] }} />)
+  expect(screen.getByText('Unverified 3')).toBeInTheDocument()
+  page.rerender(<ModelsHubPage {...props} />)
+  expect(screen.getByText('Unverified 3')).toBeInTheDocument()
+})
+
+it('discards a late verification after the route revision changes', async () => {
+  const { client, current } = verificationClient()
+  let finish!: (value: Status) => void
+  current.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const props = { client, status, entries, routes, initialModel: 'demo-model' }
+  const page = render(<ModelsHubPage {...props} />)
+  await act(async () => { fireEvent.click(screen.getByText('Verify release')) })
+  page.rerender(<ModelsHubPage {...props} routes={[{ ...routes[0], meta: meta('default', 'demo-model', 'new') }]} />)
+  await act(async () => { finish(status) })
+  expect(screen.getByTestId('model-state-demo-model')).toHaveTextContent('Unverified')
+  expect(screen.queryByText(text => text.startsWith('Entry and route applied'))).toBeNull()
+})
+
+it('does not reuse application evidence across entry revisions, release groups or incomplete history', async () => {
+  const { client, history } = verificationClient()
+  const props = { client, entries, routes, status, initialModel: 'demo-model' }
+  const page = render(<ModelsHubPage {...props} />)
+  fireEvent.click(screen.getByText('Verify release'))
+  await screen.findByText('Applied 1')
+  page.rerender(<ModelsHubPage {...props} entries={[{ ...entries[0], meta: meta('default', 'chat', 'changed') }]} />)
+  expect(screen.getByText('Unverified 2')).toBeInTheDocument()
+  history.mockResolvedValueOnce({ releaseGroup: 'default', items: [] })
+  fireEvent.click(screen.getByText('Verify release'))
+  await screen.findByText(text => text.startsWith('No matching evidence'))
+  expect(screen.getByText('Unverified 2')).toBeInTheDocument()
+  page.rerender(<ModelsHubPage {...props} />)
+  fireEvent.click(screen.getByText('Verify release'))
+  await screen.findByText('Applied 1')
+  page.rerender(<ModelsHubPage {...props} entries={[{ ...entries[0], spec: { ...entries[0].spec, releaseGroup: 'other' } }]}
+    status={{ releaseGroups: [{ releaseGroup: 'other', desiredRevision: 'base-1', converged: true }] }} />)
+  expect(screen.getByText('Unverified 2')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Verify release'))
+  await screen.findByText(text => text.startsWith('No matching evidence'))
+  expect(screen.getByText('Unverified 2')).toBeInTheDocument()
 })
