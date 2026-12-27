@@ -72,7 +72,7 @@ export function PlaygroundPanel({
     stream,
     headers: customHeaders,
     messages: outgoingMessages(systemPrompt, conversation, draft),
-  }, CALLER_KEY_ENV)
+  })
   const corsHint = locale === 'zh-CN' ? copy.cors : corsGuidance(dataUrl)
 
   function selectModel(next: string) {

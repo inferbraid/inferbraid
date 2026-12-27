@@ -60,7 +60,7 @@ export function buildConnectSnippet(id: ConnectTabId, input: ConnectSnippetInput
         path,
         message: 'Hello',
         stream: false,
-      }, CALLER_KEY_ENV)
+      })
     case 'python':
       return pythonSnippet(baseUrl, model, protocol, path)
     case 'node':

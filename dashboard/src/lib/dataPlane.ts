@@ -175,17 +175,18 @@ export function buildPlaygroundRequest(input: PlaygroundRequestInput): BuiltPlay
 }
 
 /** Terminal-runnable curl export. No wildcard CORS or server-side change required. */
-export function buildCurlCommand(input: PlaygroundRequestInput, keyPlaceholder = CALLER_KEY_ENV): string {
-  const built = buildPlaygroundRequest({ ...input, apiKey: keyPlaceholder })
+export function buildCurlCommand(input: PlaygroundRequestInput): string {
+  const built = buildPlaygroundRequest({ ...input, apiKey: CALLER_KEY_ENV })
   const body = JSON.stringify(built.body, null, 2).replace(/'/g, `'\\''`)
   const lines = [`curl -sS '${quoteShell(built.url)}' \\`, `  -X POST \\`]
   for (const [name, value] of Object.entries(built.headers)) {
-    lines.push(`  -H '${quoteShell(`${name}: ${value}`)}' \\`)
+    const header = name === 'Authorization'
+      ? `"Authorization: Bearer ${CALLER_KEY_ENV}"`
+      : `'${quoteShell(`${name}: ${value}`)}'`
+    lines.push(`  -H ${header} \\`)
   }
   lines.push(`  -d '${body}'`)
-  if (keyPlaceholder === CALLER_KEY_ENV) {
-    lines.unshift(`# export CALLER_API_KEY=<your caller API key>`)
-  }
+  lines.unshift('# export CALLER_API_KEY=YOUR_CALLER_API_KEY')
   return lines.join('\n')
 }
 
