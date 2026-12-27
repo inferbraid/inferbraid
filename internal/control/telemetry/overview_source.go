@@ -16,14 +16,14 @@ func selectOverviewRows(q OverviewQuery, useRollup bool) overviewRows {
 		scope, args := windowFilter("ts_unix_ms", q.From, q.To, q.Namespace, q.ReleaseGroup)
 		return overviewRows{from: detailTable + " WHERE 1=1" + scope, args: args}
 	}
-	return rollupRows(q)
+	return rollupRows(q, false)
 }
 
 // Long windows are inclusive at millisecond precision, like QueryLogs.
 // Count complete minutes from rollups even after log expiry. Partial minutes
 // can only contribute retained events: substituting a full minute after a
 // time or row-limit prune could report traffic outside the requested window.
-func rollupRows(q OverviewQuery) overviewRows {
+func rollupRows(q OverviewQuery, rankSubjects bool) overviewRows {
 	first, last := q.From.UnixMilli(), q.To.UnixMilli()
 	start, end := minuteBucket(first), minuteBucket(last)
 	var edges [][2]int64
@@ -44,9 +44,22 @@ func rollupRows(q OverviewQuery) overviewRows {
  input_tokens_sum, output_tokens_sum, total_tokens_sum, reported_usage_count,
  missing_usage_count, duration_ms_sum, ttft_ms_sum, ttft_count
  FROM ` + rollupTable + " WHERE 1=1" + scope}
+	// PostgreSQL may execute correlated subject lookups in every UNION
+	// branch even when the outer aggregate never reads the subject.
+	subject := "d.subject"
+	if rankSubjects {
+		subject = cappedSubjectSQL
+	}
+	detail := detailAsRollup(subject)
 	for _, edge := range edges {
+		if rankSubjects {
+			// Each edge lies in one known minute. Bind it explicitly so even
+			// hashed EXISTS plans can restrict both lookups to that minute.
+			bucket := minuteBucket(edge[0])
+			args = append(args, bucket, bucket)
+		}
 		filter, values := windowFilter("ts_unix_ms", time.UnixMilli(edge[0]), time.UnixMilli(edge[1]), q.Namespace, q.ReleaseGroup)
-		parts = append(parts, detailAsRollup+filter)
+		parts = append(parts, detail+filter)
 		args = append(args, values...)
 	}
 	return overviewRows{from: "(" + strings.Join(parts, " UNION ALL ") + ") AS overview_rows", args: args, rollup: true}
@@ -54,22 +67,8 @@ func rollupRows(q OverviewQuery) overviewRows {
 
 // Project each boundary event onto the additive fields of upsertRollup.
 // Keep its timestamp for day buckets anchored at the exact requested start.
-// Resolve capped subjects using the original minute's dimension keys.
-const detailAsRollup = `
-SELECT ts_unix_ms, route_key, pool_id,
- CASE WHEN EXISTS (
-   SELECT 1 FROM ` + rollupTable + ` r
-   WHERE r.bucket_unix_ms = (d.ts_unix_ms / 60000) * 60000
-     AND r.namespace = d.namespace AND r.release_group = d.release_group
-     AND r.route_key = d.route_key AND r.pool_id = d.pool_id
-     AND r.subject = COALESCE(NULLIF(d.subject,''),'_anonymous')
- ) THEN COALESCE(NULLIF(d.subject,''),'_anonymous')
- WHEN EXISTS (
-   SELECT 1 FROM ` + rollupTable + ` r
-   WHERE r.bucket_unix_ms = (d.ts_unix_ms / 60000) * 60000
-     AND r.namespace = d.namespace AND r.release_group = d.release_group
-     AND r.route_key = d.route_key AND r.pool_id = d.pool_id AND r.subject = '_other'
- ) THEN '_other' ELSE COALESCE(NULLIF(d.subject,''),'_anonymous') END,
+func detailAsRollup(subject string) string {
+	return `SELECT ts_unix_ms, route_key, pool_id, ` + subject + `,
  1,
  CASE WHEN status_code BETWEEN 200 AND 299 THEN
    CASE WHEN failure_kind = '' AND result IN ('','completed') THEN 1 ELSE 0 END
@@ -82,3 +81,19 @@ SELECT ts_unix_ms, route_key, pool_id,
  CASE WHEN usage_availability = 'missing' THEN 1 ELSE 0 END,
  duration_ms, ttft_ms, CASE WHEN ttft_ms > 0 THEN 1 ELSE 0 END
 FROM ` + detailTable + ` d WHERE 1=1`
+}
+
+// Resolve capped subjects using the original minute's dimension keys.
+const cappedSubjectSQL = ` CASE WHEN EXISTS (
+   SELECT 1 FROM ` + rollupTable + ` r
+   WHERE r.bucket_unix_ms = ?
+     AND r.namespace = d.namespace AND r.release_group = d.release_group
+     AND r.route_key = d.route_key AND r.pool_id = d.pool_id
+     AND r.subject = COALESCE(NULLIF(d.subject,''),'_anonymous')
+ ) THEN COALESCE(NULLIF(d.subject,''),'_anonymous')
+ WHEN EXISTS (
+   SELECT 1 FROM ` + rollupTable + ` r
+   WHERE r.bucket_unix_ms = ?
+     AND r.namespace = d.namespace AND r.release_group = d.release_group
+     AND r.route_key = d.route_key AND r.pool_id = d.pool_id AND r.subject = '_other'
+ ) THEN '_other' ELSE COALESCE(NULLIF(d.subject,''),'_anonymous') END`

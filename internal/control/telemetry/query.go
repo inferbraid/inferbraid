@@ -123,7 +123,11 @@ func queryOverview(ctx context.Context, db queryDB, bind rebind, query OverviewQ
 		{"subject", &result.TopSubjects},
 		{"pool_id", &result.TopPools},
 	} {
-		*ranking.target, err = queryTop(ctx, db, bind, source, ranking.column)
+		rankingSource := source
+		if useRollup && ranking.column == "subject" {
+			rankingSource = rollupRows(query, true)
+		}
+		*ranking.target, err = queryTop(ctx, db, bind, rankingSource, ranking.column)
 		if err != nil {
 			return OverviewResult{}, err
 		}
