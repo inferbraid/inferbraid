@@ -88,7 +88,7 @@ func publicationGateway(t *testing.T, old, newVersion *publicationLease) (*merge
 				PoolTargets: []planv1.PoolTarget{{PoolID: "pool", Weight: 100}},
 			}},
 			Pools: []planv1.BackendPool{{
-				ID: "pool", UID: "pool", Kind: "local", CredentialVersionID: credentials.VersionID("test", revision, credVersion),
+				Capabilities: map[string]string{"streaming": "true"}, ID: "pool", UID: "pool", Kind: "local", CredentialVersionID: credentials.VersionID("test", revision, credVersion),
 				StaticEndpoints: []planv1.StaticEndpoint{{ID: "endpoint", Generation: revision, Address: target, Selectable: true}},
 			}},
 			Stages: []planv1.Stage{{
@@ -153,10 +153,10 @@ func testPublicationStream(t *testing.T, cancelStream bool) {
 		}
 	}()
 
-	send := func(id string) *http.Response {
+	send := func(id string, streaming bool) *http.Response {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, gateway.URL+"/v1/chat/completions",
-			strings.NewReader(`{"model":"test","stream":true}`))
+			strings.NewReader(fmt.Sprintf(`{"model":"test","stream":%t}`, streaming)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +174,7 @@ func testPublicationStream(t *testing.T, cancelStream bool) {
 		return response
 	}
 	publish("old", "", upstream.URL)
-	stream := send("first")
+	stream := send("first", true)
 	defer stream.Body.Close()
 	if got := <-received; got != "Bearer local-fake-old" {
 		t.Fatalf("old outbound authorization = %q", got)
@@ -184,7 +184,7 @@ func testPublicationStream(t *testing.T, cancelStream bool) {
 	if old.closed.Load() != 0 || rt.coordinator.PlanDrained("old") {
 		t.Fatal("old resources were reclaimed while SSE and its lease were live")
 	}
-	response := send("second")
+	response := send("second", false)
 	response.Body.Close()
 	if got := <-received; got != "Bearer local-fake-new" {
 		t.Fatalf("new outbound authorization = %q", got)

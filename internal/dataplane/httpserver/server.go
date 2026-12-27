@@ -161,6 +161,7 @@ type Runtime struct {
 	// ProtocolUses gates inline built-in protocol work by the compiled mount ID.
 	ProtocolUses map[string]func(context.Context) error
 
+	chatOptions      map[string]openaichat.RequestOptions
 	protocolBindings map[inlineProtocolBinding]func(context.Context) error
 }
 
@@ -488,11 +489,24 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	trace.routeKey = route.RouteKey
 	trace.operationID = operationID
 
-	if generationStream {
+	var chat openaichat.Request
+	if operationID == "openai.chat" {
+		chat, err = openaichat.ParseRequest(body)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_chat"})
+			emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
+			return
+		}
+	}
+	if (generationStream || chat.Stream) && !slices.Contains(route.RequiredCapabilities, "streaming") {
 		route.RequiredCapabilities = append(append([]string(nil), route.RequiredCapabilities...), "streaming")
 	}
 	var newStream func() *nativejson.Stream
 	var transformJSON func([]byte) ([]byte, error)
+	var validateJSON func([]byte) error
+	if operationID == "openai.chat" && !chat.Stream {
+		validateJSON = openaichat.ValidateResponse
+	}
 	if operationID == gemini.Operation {
 		if generationStream {
 			newStream = gemini.NewStream
@@ -654,13 +668,21 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			return
 		}
 		decisionBody := body
-		if operationID != gemini.Operation && decision.Pool.UpstreamModel != "" {
-			decisionBody, err = replaceJSONModel(body, decision.Pool.UpstreamModel)
-			if err != nil {
-				failureKind, resultLabel = "invalid_json", "invalid_request"
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		if operationID == "openai.chat" {
+			opts, configErr := runtime.poolChatOptions(applied.Stages, decision.Pool.ProtocolMountID)
+			if configErr != nil {
+				failureKind, resultLabel = "protocol_unavailable", "protocol_unavailable"
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "protocol_unavailable"})
 				return
 			}
+			decisionBody, err = chat.UpstreamBody(decision.Pool.UpstreamModel, opts)
+		} else if operationID != gemini.Operation && decision.Pool.UpstreamModel != "" {
+			decisionBody, err = replaceJSONModel(body, decision.Pool.UpstreamModel)
+		}
+		if err != nil {
+			failureKind, resultLabel = "invalid_json", "invalid_request"
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
 		}
 		var upstreamURL string
 		if planExecutor == nil {
@@ -737,7 +759,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		var validateFrame func(string) (bool, error)
 		if newStream != nil {
 			validation = newStream()
-		} else if operationID == "openai.chat" && planExecutor == nil {
+		} else if chat.Stream && planExecutor == nil {
 			validation = openaichat.NewStream()
 		}
 		if validation != nil {
@@ -829,7 +851,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				CallerAuthFields: authResult.CredentialHeaders, HostRequestID: requestID,
 				StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
 				TotalTimeout: s.RequestTimeout, UsageSink: usageSink, TransformJSON: transformJSON, ValidateFrame: validateFrame,
-				AllowJSON: operationID == "openai.chat",
+				ValidateJSON: validateJSON,
 			})
 		}
 		if unbind != nil {
