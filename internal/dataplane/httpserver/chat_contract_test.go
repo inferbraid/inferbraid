@@ -28,19 +28,23 @@ func sendChat(t *testing.T, s *httpserver.Server, body string) *httptest.Respons
 	return rec
 }
 
-func addChatBackup(t *testing.T, s *httpserver.Server, p *planv1.Plan) {
+func addChatBackup(t *testing.T, s *httpserver.Server, p *planv1.Plan, primaryOffline bool) {
 	t.Helper()
 	backup := p.Pools[0]
 	backup.ID = "pool-b"
 	p.Pools = append(p.Pools, backup)
-	dead := httptest.NewUnstartedServer(nil)
-	address := "http://" + dead.Listener.Addr().String()
-	dead.Close()
-	p.Pools[0].StaticEndpoints = []planv1.StaticEndpoint{{ID: "dead", Generation: "g", Address: address, Selectable: true}}
-	p.Pools[0].Capabilities = map[string]string{"streaming": "true"}
+	if primaryOffline {
+		dead := httptest.NewUnstartedServer(nil)
+		address := "http://" + dead.Listener.Addr().String()
+		dead.Close()
+		p.Pools[0].StaticEndpoints = []planv1.StaticEndpoint{{ID: "dead", Generation: "g", Address: address, Selectable: true}}
+		p.Pools[0].Capabilities = map[string]string{"streaming": "true"}
+	} else {
+		p.Pools[1].StaticEndpoints = []planv1.StaticEndpoint{{ID: "backup", Generation: "g", Address: backup.StaticEndpoints[0].Address, Selectable: true}}
+	}
 	route := &p.AuthorizedRoutes[0]
 	route.PoolTargets = append(route.PoolTargets, planv1.PoolTarget{PoolID: "pool-b"})
-	cfg := []byte(`{"order":["pool-a","pool-b"],"retryOn":["upstream_not_sent"],"maxAttempts":2}`)
+	cfg := []byte(`{"order":["pool-a","pool-b"],"retryOn":["upstream_not_sent","transport_failed"],"maxAttempts":2}`)
 	f, err := (failover.Factory{}).Create(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +71,7 @@ func TestChatStreamingCapability(t *testing.T) {
 			p, _ := s.Plan.Load()
 			p.Pools[0].Capabilities["streaming"] = "false"
 			if tc.fallback {
-				addChatBackup(t, s, &p)
+				addChatBackup(t, s, &p, true)
 			}
 			s.Plan.Store(p)
 			rec := sendChat(t, s, `{"model":"model-a","stream":`+tc.stream+`}`)
@@ -75,6 +79,34 @@ func TestChatStreamingCapability(t *testing.T) {
 				t.Fatalf("status %d calls %d body %s", rec.Code, calls.Load(), rec.Body)
 			}
 		})
+	}
+}
+
+func TestChatFiltersBeforeWeightedSelection(t *testing.T) {
+	var rejected, accepted atomic.Int64
+	incompatible := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { rejected.Add(1) }))
+	defer incompatible.Close()
+	compatible := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		accepted.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, chatChunk+"data: [DONE]\n\n")
+	}))
+	defer compatible.Close()
+	s := configuredServer(t, incompatible.URL, allowingAuth{})
+	p, _ := s.Plan.Load()
+	p.Pools[0].Capabilities["streaming"] = "false"
+	p.Pools = append(p.Pools, planv1.BackendPool{
+		ID: "pool-b", Kind: "self_hosted", UpstreamAuth: "none",
+		Capabilities:    map[string]string{"streaming": "true"},
+		StaticEndpoints: []planv1.StaticEndpoint{{ID: "b", Generation: "g", Address: compatible.URL, Selectable: true}},
+	})
+	route := &p.AuthorizedRoutes[0]
+	route.PoolTargets[0].Weight = 99
+	route.PoolTargets = append(route.PoolTargets, planv1.PoolTarget{PoolID: "pool-b", Weight: 1})
+	s.Plan.Store(p)
+	rec := sendChat(t, s, `{"model":"model-a","stream":true}`)
+	if rec.Code != 200 || rejected.Load() != 0 || accepted.Load() != 1 {
+		t.Fatalf("status %d incompatible %d compatible %d", rec.Code, rejected.Load(), accepted.Load())
 	}
 }
 
@@ -108,6 +140,11 @@ func TestChatResponseContract(t *testing.T) {
 			defer up.Close()
 			obs := &recordingObserver{events: make(chan plugin.Event, 16)}
 			s := sseTerminalServer(t, up.URL, &leaseRecorder{}, obs)
+			// Both targets are live. Even a failover plugin willing to retry
+			// transport failures must not replay a sent request.
+			p, _ := s.Plan.Load()
+			addChatBackup(t, s, &p, false)
+			s.Plan.Store(p)
 			body := `{"model":"model-a"}`
 			if tc.stream {
 				body = `{"model":"model-a","stream":true}`
@@ -177,7 +214,7 @@ func TestChatPoolStreamUsage(t *testing.T) {
 			base := sseTerminalServer(t, up.URL, &leaseRecorder{}, obs)
 			p, _ := base.Plan.Load()
 			if tc.fallback {
-				addChatBackup(t, base, &p)
+				addChatBackup(t, base, &p, true)
 				p.Pools[1].UpstreamModel = "backup"
 			}
 			rt := &httpserver.Runtime{Runner: base.Pipeline, Observers: base.Observers, ProtocolUses: map[string]func(context.Context) error{}}
