@@ -41,7 +41,8 @@ import { findResourceReferences } from './components/common/references'
 import type { ModelSyncDraft } from './components/pools/ModelSyncDialog'
 import type { PlaygroundModelRoute } from './components/playground/PlaygroundPanel'
 import { LogsPage } from './pages/LogsPage'
-import { ModelsHubPage } from './pages/ModelsHubPage'
+import { entryAddress } from './lib/entryAddress'
+import { ModelsHubPage, type ModelRow } from './pages/ModelsHubPage'
 import { OverviewPage } from './pages/OverviewPage'
 import { PluginCenterPage } from './pages/PluginCenterPage'
 import { ReleasesHistoryPage } from './pages/ReleasesHistoryPage'
@@ -347,7 +348,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
   const [unpublishedEdits, setUnpublishedEdits] = useState(false)
   const [policyWizard, setPolicyWizard] = useState(false)
   const [navCollapsed, setNavCollapsed] = useState(false)
-  const [playgroundModel, setPlaygroundModel] = useState<string | undefined>()
+  const [playgroundRow, setPlaygroundRow] = useState<ModelRow>()
   const [revocationPrefill, setRevocationPrefill] = useState<string | undefined>()
   useLayoutEffect(() => {
     if (inventory.issue !== denied) return
@@ -648,10 +649,16 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
   const knownModels = Array.from(
     new Set(snapshot.routes.map((route) => route.spec?.model).filter((model): model is string => Boolean(model))),
   ).sort()
+  const playgroundEntry = playgroundRow && snapshot.entries.find(entry => entry.meta.namespace === playgroundRow.namespace &&
+    entry.meta.name === playgroundRow.entryId && entry.meta.revision === playgroundRow.entryRevision)
+  const playgroundRoute = playgroundEntry && snapshot.routes.find(route => route.meta.namespace === playgroundEntry.meta.namespace &&
+    route.meta.name === playgroundRow?.routeName && route.meta.revision === playgroundRow.revision)
+  const playgroundModel = playgroundRoute ? playgroundRow?.model : undefined
   const playgroundRoutes = useMemo<PlaygroundModelRoute[]>(() => snapshot.routes
-    .filter((route) => Boolean(route.spec?.model))
-    .map((route) => ({ model: route.spec.model as string, operationId: route.spec?.operationId })),
-  [snapshot.routes])
+    .map(route => ({ route, model: route.spec.model ?? route.spec.routeKey ?? route.meta.name }))
+    .filter(({ route, model }) => model !== playgroundModel || route === playgroundRoute)
+    .map(({ model, route }) => ({ model, operationId: route.spec.operationId })),
+  [snapshot.routes, playgroundModel, playgroundRoute])
   const deleteReferences = useMemo(() => deleteTarget
     ? findResourceReferences(deleteTarget, { resources, pools: snapshot.pools, routes: snapshot.routes })
     : [], [deleteTarget, resources, snapshot.pools, snapshot.routes])
@@ -864,7 +871,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             status={status}
             dataBaseUrl={dataBaseUrl}
             initialModel={playgroundModel}
-            onOpenPlayground={(model) => { setPlaygroundModel(model); openView('explain') }}
+            onOpenPlayground={client.can('diagnostics.explain') ? row => { setPlaygroundRow(row); openView('explain') } : undefined}
           />
         ) : null}
 
@@ -1030,7 +1037,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             models={snapshot.routes.map((route) => route.spec?.model).filter((model): model is string => Boolean(model))}
             modelRoutes={playgroundRoutes}
             initialModel={playgroundModel}
-            dataBaseUrl={dataBaseUrl}
+            dataBaseUrl={playgroundModel && playgroundRow ? entryAddress(dataBaseUrl, playgroundRow) ?? dataBaseUrl : dataBaseUrl}
             onExplain={(input) => client.explain(input)}
           />
         ) : null}

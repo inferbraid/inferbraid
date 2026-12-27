@@ -50,13 +50,14 @@ export async function tryChatCompletion(
 // Multi-protocol playground requests
 // ---------------------------------------------------------------------------
 
-export type PlaygroundProtocol = 'openai.chat' | 'openai.responses' | 'anthropic.messages'
+export type PlaygroundProtocol = 'openai.chat' | 'openai.embeddings' | 'openai.responses' | 'anthropic.messages'
 
 export const PLAYGROUND_PROTOCOLS: PlaygroundProtocol[] = [
-  'openai.chat', 'openai.responses', 'anthropic.messages',
+  'openai.chat', 'openai.embeddings', 'openai.responses', 'anthropic.messages',
 ]
 
 export const PROTOCOL_LABELS: Record<PlaygroundProtocol, string> = {
+  'openai.embeddings': 'OpenAI Embeddings',
   'openai.chat': 'OpenAI Chat Completions',
   'openai.responses': 'OpenAI Responses',
   'anthropic.messages': 'Anthropic Messages',
@@ -97,29 +98,26 @@ export interface BuiltPlaygroundRequest {
   body: Record<string, unknown>
 }
 
-export function protocolFromOperation(operationId?: string): PlaygroundProtocol {
-  if (operationId === 'openai.responses') return 'openai.responses'
-  if (operationId === 'anthropic.messages') return 'anthropic.messages'
-  return 'openai.chat'
+export function protocolFromOperation(operationId?: string): PlaygroundProtocol | undefined {
+  return PLAYGROUND_PROTOCOLS.find(protocol => protocol === operationId)
 }
 
 export function protocolPath(protocol: PlaygroundProtocol): string {
   switch (protocol) {
+    case 'openai.embeddings': return '/v1/embeddings'
     case 'openai.responses': return '/v1/responses'
     case 'anthropic.messages': return '/v1/messages'
     default: return '/v1/chat/completions'
   }
 }
 
-export function protocolFromPath(path: string): PlaygroundProtocol {
-  if (path.includes('/v1/responses')) return 'openai.responses'
-  if (path.includes('/v1/messages')) return 'anthropic.messages'
-  return 'openai.chat'
+export function protocolFromPath(path: string): PlaygroundProtocol | undefined {
+  return PLAYGROUND_PROTOCOLS.find(protocol => path.endsWith(protocolPath(protocol)))
 }
 
 /** Build the exact URL, headers, and wire body for one protocol. */
 export function buildPlaygroundRequest(input: PlaygroundRequestInput): BuiltPlaygroundRequest {
-  const protocol = input.protocol ?? protocolFromOperation()
+  const protocol = input.protocol ?? 'openai.chat'
   const path = input.path?.trim() || protocolPath(protocol)
   const url = `${input.baseUrl.replace(/\/$/, '')}${path.startsWith('/') ? path : `/${path}`}`
   const headers: Record<string, string> = {
@@ -144,11 +142,16 @@ export function buildPlaygroundRequest(input: PlaygroundRequestInput): BuiltPlay
   const maxTokens = input.maxTokens ?? 512
 
   let body: Record<string, unknown>
+  const prompt = conversation.filter(entry => entry.role === 'user').at(-1)?.content ?? 'ping'
   switch (protocol) {
+    case 'openai.embeddings':
+      body = { model: input.model, input: [prompt] }
+      break
     case 'openai.responses':
       body = {
         model: input.model,
-        input: conversation.map((entry) => ({ role: entry.role, content: entry.content })),
+        input: prompt,
+        store: false,
         stream: input.stream === true,
         max_output_tokens: maxTokens,
       }
@@ -256,7 +259,7 @@ export async function runPlaygroundRequest(
     body: JSON.stringify(built.body),
     signal: input.signal,
   })
-  const stream = input.stream === true
+  const stream = built.body.stream === true
   let ttftMs: number | undefined
   let raw = ''
   let text = ''

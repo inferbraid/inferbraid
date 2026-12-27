@@ -4,7 +4,7 @@ import type { AdminClient } from '../../api/client'
 import { getReleaseGroups } from '../../lib/release'
 import { useMemo, useState } from 'react'
 import type { Entry, ModelRoute, ResourceSelection, Status } from '../../api/types'
-import { defaultDataBaseUrl } from '../../lib/dataPlane'
+import { defaultDataBaseUrl, protocolFromOperation } from '../../lib/dataPlane'
 import { QuickConnectDrawer } from './QuickConnectDrawer'
 
 export interface ModelRow {
@@ -39,7 +39,7 @@ export interface ModelsHubPageProps {
   client?: AdminClient
   entries: Entry[]
   routes: ModelRoute[]
-  onOpenPlayground?: (model: string) => void
+  onOpenPlayground?: (row: ModelRow) => void
   /** Group convergence alone cannot verify draft revisions. */
   status?: Status | null
   /** Optional converged plan projection (e.g. preview diff selected declarations). */
@@ -124,7 +124,7 @@ function ModelGroupRows({
 }: {
   group: ModelGroup
   onConnect: (row: ModelRow) => void
-  onOpenPlayground?: (model: string) => void
+  onOpenPlayground?: (row: ModelRow) => void
 }) {
   const copy = modelsCopy[useI18n().locale]
   return (
@@ -163,12 +163,12 @@ function ModelGroupRows({
               <button type="button" className="btn btn-secondary text-xs" data-testid={`quick-connect-${row.model}`} onClick={() => onConnect(row)}>
                 {copy.quickConnect}
               </button>
-              {onOpenPlayground ? (
+              {!protocolFromOperation(row.operationId) ? <span className="muted text-xs">{copy.unsupported}</span> : onOpenPlayground ? (
                 <button
                   type="button"
                   className="btn btn-ghost text-xs"
                   data-testid={`try-in-playground-${row.model}`}
-                  onClick={() => onOpenPlayground(row.model)}
+                  onClick={() => onOpenPlayground(row)}
                 >
                   {copy.tryInPlayground}
                 </button>

@@ -49,6 +49,8 @@ describe('multi-protocol request construction', () => {
     expect(built.body.stream).toBe(true)
     if (protocol === 'openai.chat') {
       expect(built.body.messages).toHaveLength(4)
+    } else if (protocol === 'openai.responses') {
+      expect(built.body).toMatchObject({ store: false, input: 'again', instructions: 'Be brief' })
     } else {
       expect(built.body.messages ?? built.body.input).toHaveLength(3)
       expect(built.body.system ?? built.body.instructions).toBe('Be brief')

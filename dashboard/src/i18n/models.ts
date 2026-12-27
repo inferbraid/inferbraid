@@ -1,6 +1,8 @@
 import type { Locale } from './index'
 
 const en = {
+  unsupported: 'Examples and live requests are unavailable for this operation.',
+  curlKey: 'Set CALLER_API_KEY in your shell before running curl.',
   unknown: 'unknown',
   snippet: 'snippet',
   notConverged: 'not converged',
@@ -42,6 +44,8 @@ const en = {
 }
 
 const zh = {
+  unsupported: '此操作暂不支持代码示例和在线试用。',
+  curlKey: '运行 curl 前，请在终端设置 CALLER_API_KEY 环境变量。',
   unknown: '未知',
   snippet: '代码示例',
   notConverged: '未收敛',

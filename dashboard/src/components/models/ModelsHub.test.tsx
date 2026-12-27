@@ -70,7 +70,7 @@ describe('Models Hub', () => {
     expect(screen.getByTestId('model-row-draft-model')).toHaveTextContent('openai.responses')
   })
 
-  it('opens Quick Connect with four underline tabs and copies the generated code', async () => {
+  it('opens Quick Connect with compatible tabs and copies the generated code', async () => {
     const user = userEvent.setup()
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
@@ -78,7 +78,7 @@ describe('Models Hub', () => {
     await user.click(screen.getByTestId('quick-connect-demo-model'))
     const drawer = screen.getByTestId('quick-connect-drawer')
     expect(drawer).toHaveTextContent('http://gw.test:18080')
-    for (const id of ['curl', 'python', 'node', 'claude']) {
+    for (const id of ['curl', 'python', 'node']) {
       expect(screen.getByTestId(`connect-tab-${id}`)).toHaveAttribute('aria-selected', id === 'curl' ? 'true' : 'false')
     }
     expect(screen.getByTestId('connect-code')).toHaveTextContent('demo-model')
@@ -86,11 +86,10 @@ describe('Models Hub', () => {
     expect(screen.getByTestId('connect-code')).toHaveTextContent('from openai import OpenAI')
     await user.click(screen.getByTestId('connect-tab-node'))
     expect(screen.getByTestId('connect-code')).toHaveTextContent("import OpenAI from 'openai'")
-    await user.click(screen.getByTestId('connect-tab-claude'))
-    expect(screen.getByTestId('connect-code')).toHaveTextContent('ANTHROPIC_BASE_URL')
+    expect(screen.queryByTestId('connect-tab-claude')).toBeNull()
     await user.click(screen.getByTestId('copy-connect-code'))
     expect(await screen.findByText('Copied')).toBeInTheDocument()
-    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('ANTHROPIC_MODEL="demo-model"'))
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('client.chat.completions.create'))
   })
 
   it('carries the model into the playground when Try in playground is used', async () => {
@@ -107,9 +106,27 @@ describe('Models Hub', () => {
       />,
     )
     await user.click(screen.getByTestId('try-in-playground-draft-model'))
-    expect(onOpenPlayground).toHaveBeenCalledWith('draft-model')
+    expect(onOpenPlayground).toHaveBeenCalledWith(expect.objectContaining({ model: 'draft-model', operationId: 'openai.responses' }))
     await user.click(screen.getByTestId('quick-connect-demo-model'))
     await user.click(screen.getByTestId('connect-try-playground'))
-    expect(onOpenPlayground).toHaveBeenLastCalledWith('demo-model')
+    expect(onOpenPlayground).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'demo-model', operationId: 'openai.chat' }))
   })
+})
+
+it('shows the vector endpoint and never offers Chat for unsupported operations', async () => {
+  const user = userEvent.setup()
+  const route = (model: string, operationId: string) => ({
+    ...routes[0], meta: meta('default', model), spec: { ...routes[0].spec, model, operationId },
+  })
+  render(<ModelsHubPage entries={[{ ...entries[0], spec: { ...entries[0].spec, pathPrefix: '/vec' } }]} routes={[route('vector', 'openai.embeddings'), route('rank', 'rerank.v1')]}
+    dataBaseUrl="https://gw.example.test" onOpenPlayground={vi.fn()} />)
+  await user.click(screen.getByTestId('quick-connect-vector'))
+  expect(screen.getByTestId('connect-code')).toHaveTextContent('https://api.example.com/vec/v1/embeddings')
+  expect(screen.getByTestId('connect-code')).not.toHaveTextContent('messages')
+  await user.keyboard('{Escape}')
+  expect(screen.queryByTestId('try-in-playground-rank')).toBeNull()
+  await user.click(screen.getByTestId('quick-connect-rank'))
+  expect(screen.getByTestId('quick-connect-drawer')).toHaveTextContent('unavailable for this operation')
+  expect(screen.queryByTestId('copy-connect-code')).toBeNull()
+  expect(screen.queryByTestId('connect-try-playground')).toBeNull()
 })

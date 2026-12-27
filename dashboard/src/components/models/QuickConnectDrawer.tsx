@@ -9,8 +9,8 @@ import { formatCanonicalHashRoute } from '../../lib/hashRoute'
 import type { AdminClient } from '../../api/client'
 import { queryFailure } from '../../lib/availability'
 import { Drawer } from '../Drawer'
-import { buildConnectSnippets, CONNECT_TABS, type ConnectTabId } from '../../lib/codeSnippets'
-import { defaultDataBaseUrl, CALLER_KEY_PLACEHOLDER } from '../../lib/dataPlane'
+import { buildConnectSnippets, type ConnectTabId } from '../../lib/codeSnippets'
+import { defaultDataBaseUrl, protocolFromOperation, CALLER_KEY_PLACEHOLDER } from '../../lib/dataPlane'
 import type { ModelRow } from './ModelsHubPanel'
 
 export function QuickConnectDrawer({
@@ -24,7 +24,7 @@ export function QuickConnectDrawer({
   row: ModelRow | null
   dataBaseUrl?: string
   onClose: () => void
-  onOpenPlayground?: (model: string) => void
+  onOpenPlayground?: (row: ModelRow) => void
 }) {
   const { locale } = useI18n()
   const copy = modelsCopy[locale]
@@ -51,7 +51,7 @@ export function QuickConnectDrawer({
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const baseUrl = dataBaseUrl || defaultDataBaseUrl()
   const address = row && entryAddress(baseUrl, row)
-  const snippets = row && address && /^[a-zA-Z0-9._:/-]+$/.test(row.model) ? buildConnectSnippets({
+  const snippets = row && protocolFromOperation(row.operationId) && address && /^[a-zA-Z0-9._:/-]+$/.test(row.model) ? buildConnectSnippets({
     model: row.model,
     baseUrl: address,
     operationId: row.operationId,
@@ -77,11 +77,11 @@ export function QuickConnectDrawer({
       onClose={onClose}
       testId="quick-connect-drawer"
     >
-      {row && !active && <p>{copy.checkTheListenerConcreteDnsName}</p>}
+      {row && !active && <p>{protocolFromOperation(row.operationId) ? copy.checkTheListenerConcreteDnsName : copy.unsupported}</p>}
       {row && active ? (
         <div className="stack gap-3">
           <p className="muted text-sm">
-            {copy.configuredOrigin} <code>{new URL(baseUrl).origin}</code>{copy.replace} <code>{CALLER_KEY_PLACEHOLDER}</code> {copy.withACallerApiKeyKeys}
+            {copy.configuredOrigin} <code>{new URL(baseUrl).origin}</code> {active.id === 'curl' ? copy.curlKey : <>{copy.replace} <code>{CALLER_KEY_PLACEHOLDER}</code> {copy.withACallerApiKeyKeys}</>}
           </p>
           <p>{copy.entryPreviewListener} {row.listener} · {address}{copy.verifyTheAppliedRevisionProtocolAnd}</p>
           <p>{evidence} {copy.authentication} {row.authentication ?? copy.unknown}</p>
@@ -90,7 +90,7 @@ export function QuickConnectDrawer({
           <p>{copy.checkDnsPortPathPrefix}</p>
           <a href={formatCanonicalHashRoute({ view: 'logs', logsFilter: { namespace: row.namespace, releaseGroup: row.releaseGroup } })}>{copy.findRequestById}</a>
           <div className="flex flex-wrap gap-4 border-b border-slate-200" role="tablist" aria-label={copy.connectSnippets}>
-            {CONNECT_TABS.map((item) => (
+            {snippets.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -100,7 +100,7 @@ export function QuickConnectDrawer({
                   const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
                   if (!keys.includes(event.key)) return
                   event.preventDefault()
-                  const tabs = CONNECT_TABS
+                  const tabs = snippets
                   const index = tabs.findIndex((candidate) => candidate.id === item.id)
                   const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
                     : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
@@ -134,7 +134,7 @@ export function QuickConnectDrawer({
                 type="button"
                 className="btn btn-ghost text-xs"
                 data-testid="connect-try-playground"
-                onClick={() => onOpenPlayground(row.model)}
+                onClick={() => onOpenPlayground(row)}
               >
                 {copy.tryInPlayground}
               </button>
