@@ -37,6 +37,9 @@ func TestChatJSONBudget(t *testing.T) {
 			sizes := []int{limit - 1, limit, limit + 1, 8192, limit + 65536, 128}
 			var calls atomic.Int32
 			var peer atomic.Value
+			health := pipeline.NewPoolHealth(pipeline.PoolHealthOptions{
+				FailureThreshold: 1, Cooldown: 100 * time.Millisecond, HalfOpenProbes: 1, SuccessesToRecover: 1,
+			})
 			payload := func(size int) string {
 				const suffix = `","usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`
 				const prefix = `{"text":"`
@@ -52,6 +55,11 @@ func TestChatJSONBudget(t *testing.T) {
 					peer.Store(r.RemoteAddr)
 				} else if peer.Load() != r.RemoteAddr {
 					t.Error("upstream connection was not reused")
+				}
+				// Only the large probe should occupy the sole half-open slot.
+				// Later requests must run with the pool fully recovered.
+				if available := health.Available("pool-a"); available != (sizes[i] != limit+1) {
+					t.Errorf("in-flight size=%d pool available=%t", sizes[i], available)
 				}
 				body := payload(sizes[i])
 				w.Header().Set("Content-Type", "application/json")
@@ -77,15 +85,37 @@ func TestChatJSONBudget(t *testing.T) {
 			// Literal IP targets use per-attempt address pinning.
 			s := sseTerminalServer(t, strings.Replace(up.URL, "127.0.0.1", "localhost", 1), &leaseRecorder{}, obs)
 			s.Client = transport.NewHTTPClientWithOptions(transport.Options{AllowedHosts: []string{"localhost"}, AllowLoopback: true})
-			s.Pipeline.Health = pipeline.NewPoolHealth(pipeline.PoolHealthOptions{FailureThreshold: 1, Cooldown: time.Millisecond, SuccessesToRecover: 1})
+			s.Pipeline.Health = health
 			s.FirstContentTimeout = 300 * time.Millisecond
 			s.RequestTimeout = 5 * time.Second
 			gw := httptest.NewServer(s.Handler())
 			defer gw.Close()
 			for i, size := range sizes {
 				if size == limit+1 {
-					s.Pipeline.Health.RecordFailure("pool-a")
-					time.Sleep(5 * time.Millisecond)
+					plan, ok := s.Plan.Load()
+					if !ok {
+						t.Fatal("missing Chat plan")
+					}
+					decision, err := s.Pipeline.Decide(t.Context(), pipeline.DecisionRequest{
+						Plan: plan, Entry: plan.EntryMatches[0], Route: plan.AuthorizedRoutes[0], RequestID: "trip-chat-pool",
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					decision.RecordTransportFailure()
+					if err := decision.Finish(t.Context(), plugin.FinishReasonFailed); err != nil {
+						t.Fatal(err)
+					}
+					if health.Available("pool-a") {
+						t.Fatal("transport failure did not open circuit")
+					}
+					deadline := time.Now().Add(2 * time.Second)
+					for !health.Available("pool-a") {
+						if time.Now().After(deadline) {
+							t.Fatal("pool never became eligible for a half-open probe")
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
 				}
 				var reused atomic.Bool
 				ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) }})
