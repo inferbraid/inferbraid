@@ -5,6 +5,7 @@ import { getReleaseGroups } from '../../lib/release'
 import { useMemo, useState } from 'react'
 import type { Entry, ModelRoute, ResourceSelection, Status } from '../../api/types'
 import { defaultDataBaseUrl, protocolFromOperation } from '../../lib/dataPlane'
+import { selectedModelRow } from '../../lib/entryAddress'
 import { selectionLookup } from './releaseEvidence'
 import { QuickConnectDrawer } from './QuickConnectDrawer'
 
@@ -49,6 +50,7 @@ export interface ModelsHubPageProps {
   dataBaseUrl?: string
   /** Open the Quick Connect drawer for this model on mount. */
   initialModel?: string
+  initialRow?: ModelRow
 }
 
 const L1_STAGES = ['match', 'filter', 'select', 'admit', 'failover', 'score', 'pick', 'postSchedule'] as const
@@ -64,14 +66,15 @@ export function ModelsHubPage(props: ModelsHubPageProps) {
 }
 
 function ModelInventory({
-  client, groups, onOpenPlayground, liveSelections, dataBaseUrl, initialModel,
+  client, groups, onOpenPlayground, liveSelections, dataBaseUrl, initialModel, initialRow,
 }: ModelsHubPageProps & { groups: ModelGroup[] }) {
   const copy = modelsCopy[useI18n().locale]
   const [verified, setVerified] = useState(() => new Map<string, ReturnType<typeof selectionLookup>>())
   const scope = (row: ModelRow) => JSON.stringify([row.namespace, row.releaseGroup, row.committedRevision])
   const rows = groups.flatMap(group => group.rows)
-  const [connectModel, setConnectModel] = useState<ModelRow | null>(() =>
-    rows.find(row => row.model === initialModel) ?? null)
+  const matches = rows.filter(row => row.model === initialModel)
+  const restored = initialRow ? selectedModelRow(rows, initialRow) : matches.length === 1 ? matches[0] : undefined
+  const [connectModel, setConnectModel] = useState<ModelRow | null>(restored ?? null)
   function applied(row: ModelRow) {
     const selections = verified.get(scope(row))
     return selections ? selections(row) : row.published
@@ -106,6 +109,7 @@ function ModelInventory({
             : copy.openQuickConnectToCheckThe}
         </span>
       </div>
+      {(initialRow || initialModel) && !restored && !connectModel && <p role="status">{copy.reselectRoute}</p>}
       <div className="overflow-x-auto">
         <table className="w-full min-w-[960px] text-left text-sm">
           <thead>

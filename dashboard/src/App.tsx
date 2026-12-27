@@ -41,8 +41,8 @@ import { findResourceReferences } from './components/common/references'
 import type { ModelSyncDraft } from './components/pools/ModelSyncDialog'
 import type { PlaygroundModelRoute } from './components/playground/PlaygroundPanel'
 import { LogsPage } from './pages/LogsPage'
-import { entryAddress } from './lib/entryAddress'
-import { ModelsHubPage, type ModelRow } from './pages/ModelsHubPage'
+import { entryAddress, selectedModelRow } from './lib/entryAddress'
+import { aggregateModelGroups, ModelsHubPage, type ModelRow } from './pages/ModelsHubPage'
 import { OverviewPage } from './pages/OverviewPage'
 import { PluginCenterPage } from './pages/PluginCenterPage'
 import { ReleasesHistoryPage } from './pages/ReleasesHistoryPage'
@@ -649,16 +649,19 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
   const knownModels = Array.from(
     new Set(snapshot.routes.map((route) => route.spec?.model).filter((model): model is string => Boolean(model))),
   ).sort()
-  const playgroundEntry = playgroundRow && snapshot.entries.find(entry => entry.meta.namespace === playgroundRow.namespace &&
-    entry.meta.name === playgroundRow.entryId && entry.meta.revision === playgroundRow.entryRevision)
-  const playgroundRoute = playgroundEntry && snapshot.routes.find(route => route.meta.namespace === playgroundEntry.meta.namespace &&
-    route.meta.name === playgroundRow?.routeName && route.meta.revision === playgroundRow.revision)
-  const playgroundModel = playgroundRoute ? playgroundRow?.model : undefined
-  const playgroundRoutes = useMemo<PlaygroundModelRoute[]>(() => snapshot.routes
-    .map(route => ({ route, model: route.spec.model ?? route.spec.routeKey ?? route.meta.name }))
-    .filter(({ route, model }) => model !== playgroundModel || route === playgroundRoute)
-    .map(({ model, route }) => ({ model, operationId: route.spec.operationId })),
-  [snapshot.routes, playgroundModel, playgroundRoute])
+  const dataBaseUrl = defaultDataBaseUrl()
+  const playgroundRoutes = useMemo<PlaygroundModelRoute[]>(() => {
+    if (view !== 'explain') return []
+    const rows = aggregateModelGroups(snapshot.entries, snapshot.routes).flatMap(group => group.rows)
+    const selected = playgroundRow && selectedModelRow(rows, playgroundRow)
+    const routes: PlaygroundModelRoute[] = rows
+      .filter(row => row.model !== playgroundRow?.model || row === selected)
+      .map(row => ({
+        model: row.model, operationId: row.operationId, baseUrl: entryAddress(dataBaseUrl, row) ?? null,
+      }))
+    if (playgroundRow && !selected) routes.push({ model: playgroundRow.model, baseUrl: null, stale: true })
+    return routes
+  }, [view, snapshot.entries, snapshot.routes, playgroundRow, dataBaseUrl])
   const deleteReferences = useMemo(() => deleteTarget
     ? findResourceReferences(deleteTarget, { resources, pools: snapshot.pools, routes: snapshot.routes })
     : [], [deleteTarget, resources, snapshot.pools, snapshot.routes])
@@ -674,7 +677,6 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
     }
     return [...options].sort()
   }, [snapshot.credentials, snapshot.plugins])
-  const dataBaseUrl = defaultDataBaseUrl()
   const releasesView = view === 'publish' || view === 'releases'
   const releaseTab: PublishTab = view === 'releases' ? 'history' : 'publish'
   const childRoutes: EntryRouteSummary[] = detail?.kind === 'entry'
@@ -870,7 +872,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             routes={snapshot.routes}
             status={status}
             dataBaseUrl={dataBaseUrl}
-            initialModel={playgroundModel}
+            initialRow={playgroundRow}
             onOpenPlayground={client.can('diagnostics.explain') ? row => { setPlaygroundRow(row); openView('explain') } : undefined}
           />
         ) : null}
@@ -1036,8 +1038,8 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             entries={snapshot.entries.map((entry) => ({ namespace: entry.meta.namespace, name: entry.meta.name }))}
             models={snapshot.routes.map((route) => route.spec?.model).filter((model): model is string => Boolean(model))}
             modelRoutes={playgroundRoutes}
-            initialModel={playgroundModel}
-            dataBaseUrl={playgroundModel && playgroundRow ? entryAddress(dataBaseUrl, playgroundRow) ?? dataBaseUrl : dataBaseUrl}
+            initialModel={playgroundRow?.model}
+            dataBaseUrl={dataBaseUrl}
             onExplain={(input) => client.explain(input)}
           />
         ) : null}

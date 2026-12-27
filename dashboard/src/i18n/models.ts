@@ -1,6 +1,7 @@
 import type { Locale } from './index'
 
 const en = {
+  reselectRoute: 'The selected route changed or is ambiguous. Select a route again in Models.',
   unsupported: 'Examples and live requests are unavailable for this operation.',
   curlKey: 'Set CALLER_API_KEY in your shell before running curl.',
   unknown: 'unknown',
@@ -44,6 +45,7 @@ const en = {
 }
 
 const zh = {
+  reselectRoute: '所选路由已变更或不唯一，请在模型目录重新选择。',
   unsupported: '此操作暂不支持代码示例和在线试用。',
   curlKey: '运行 curl 前，请在终端设置 CALLER_API_KEY 环境变量。',
   unknown: '未知',

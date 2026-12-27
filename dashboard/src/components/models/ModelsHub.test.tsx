@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ModelsHubPage } from '../../pages/ModelsHubPage'
+import { aggregateModelGroups, ModelsHubPage } from '../../pages/ModelsHubPage'
 import { AdminClient } from '../../api/client'
 import type { Entry, ModelRoute, ResourceSelection, Status } from '../../api/types'
 
@@ -209,4 +209,12 @@ it('does not reuse application evidence across entry revisions, release groups o
   fireEvent.click(screen.getByText('Verify release'))
   await screen.findByText(text => text.startsWith('No matching evidence'))
   expect(screen.getByText('Unverified 2')).toBeInTheDocument()
+})
+
+it('requires reselection when the previously chosen route revision disappears', () => {
+  const selected = aggregateModelGroups(entries, routes)[0].rows[0]
+  const updated = routes.map(route => ({ ...route, meta: { ...route.meta, revision: 'replacement' } }))
+  render(<ModelsHubPage entries={entries} routes={updated} initialRow={selected} />)
+  expect(screen.getByRole('status')).toHaveTextContent('Select a route again')
+  expect(screen.queryByTestId('connect-code')).toBeNull()
 })
