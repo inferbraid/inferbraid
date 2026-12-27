@@ -40,6 +40,17 @@ means some pieces exist but aren't supported in the Core release path.
 
 Engine collection supports up to 512 static endpoints per pool in one page, with eight workers, a 1 s endpoint timeout and a 4 s I/O budget. A successful scrape withdraws missing or duplicate normalized series (including aliases) immediately. Scrape failures retain samples only until their original expiry.
 
+### OpenAI Chat response handling
+
+These rules cover the standard HTTP proxy for `openai.chat`. Independent `PlanExecutor` implementations and other protocols have their own response handling.
+
+- **Streaming.** For `stream: true`, declare `capabilities.streaming: "true"` on primary and fallback pools. The selected pool’s `openai-chat@builtin` setting `includeStreamUsage: true` supplies `stream_options.include_usage: true` only when omitted. An explicit client value, including `false`, wins. Actual usage depends on the upstream.
+- **Response mode.** A successful streaming request requires SSE. A non-streaming request expects JSON. A mode mismatch returns 502 before commitment. Upstream HTTP errors retain their status and body. The proxy can negotiate and decode gzip. Unsupported content encodings on success return 502.
+- **Non-streaming JSON.** The proxy reads up to 4 MiB plus one byte after decompression. Within 4 MiB it checks for a single JSON object before forwarding. Empty, malformed or truncated bodies fail with 502. Larger bodies pass through with bounded buffering, regardless of whether the length is known. The proxy skips full JSON validation and reports usage as `missing` for these bodies, even if they contain token counts.
+- **Deadlines and failures.** For JSON, `--first-content-timeout` covers the wait through the first upstream body bytes. Headers alone do not suffice. The remaining read uses the time left under `--request-timeout`. A timeout before commitment returns 504. After commitment, a read error or timeout interrupts the response and records failure. The gateway does not replay the inference.
+
+[Response and routing tests](../internal/dataplane/httpserver/chat_contract_test.go) · [Size and deadline tests](../internal/dataplane/httpserver/chat_json_budget_test.go) · [Compression and stream tests](../internal/dataplane/httpserver/stream_terminal_test.go)
+
 ### Observer delivery limits
 
 Each HTTP server reserves 12 simultaneous plugin mount IDs and four independent host observer positions. Each active target has four workers and 28 FIFO waiting slots. The server therefore admits at most 64 running and 448 waiting deliveries. A slot reserves 8 KiB for bounded input text, including correlation IDs and failure history (256 KiB per target, 4 MiB total). This excludes runtime snapshots, encoded output, plugin memory and transport buffers.
