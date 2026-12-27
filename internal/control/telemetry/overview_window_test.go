@@ -3,9 +3,11 @@ package telemetry
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -139,6 +141,41 @@ func checkOverviewWindow(t *testing.T, s Store, db *sql.DB, bind rebind) {
 			}
 		}
 	})
+	t.Run("internalDay", func(t *testing.T) {
+		ns := rand.Text()
+		from := start.Add(30 * time.Second)
+		next := from.Add(day)
+		// A complete rollup minute belongs to the day containing its start,
+		// even if the last event is just past the window-relative day boundary.
+		rows := make([]RequestLogRow, 0, 3)
+		for _, at := range []time.Time{next.Add(-ms), next.Add(ms), next.Add(30 * time.Second)} {
+			rows = append(rows, RequestLogRow{TSUnixMs: at.UnixMilli(), Namespace: ns, StatusCode: 200})
+		}
+		if err := s.InsertBatch(ctx, rows); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.QueryOverview(ctx, OverviewQuery{Namespace: ns, From: from, To: next.Add(time.Hour)})
+		want := []TimeseriesPoint{{TS: from.UnixMilli(), Requests: 2}, {TS: next.UnixMilli(), Requests: 1}}
+		if err != nil || got.Summary.TotalRequests != 3 || !reflect.DeepEqual(got.Timeseries, want) {
+			t.Fatalf("series=%+v err=%v", got.Timeseries, err)
+		}
+	})
+	t.Run("cappedSubject", func(t *testing.T) {
+		ns := rand.Text()
+		from := start.Add(30 * time.Second)
+		rows := make([]RequestLogRow, 0, maxRollupSubjectsPerBucket+1)
+		for i := range maxRollupSubjectsPerBucket {
+			rows = append(rows, RequestLogRow{TSUnixMs: start.UnixMilli(), Namespace: ns, Subject: strconv.Itoa(i), StatusCode: 200})
+		}
+		rows = append(rows, RequestLogRow{TSUnixMs: from.UnixMilli(), Namespace: ns, Subject: "overflow", StatusCode: 200})
+		if err := s.InsertBatch(ctx, rows); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.QueryOverview(ctx, OverviewQuery{Namespace: ns, From: from, To: from.Add(25 * time.Hour)})
+		if err != nil || got.Summary.TotalRequests != 1 || !reflect.DeepEqual(got.TopSubjects, []OverviewTopEntry{{Key: "_other", Requests: 1}}) {
+			t.Fatalf("subjects=%+v err=%v", got.TopSubjects, err)
+		}
+	})
 	t.Run("expiredDetails", func(t *testing.T) {
 		ns := rand.Text()
 		from := start.Add(30 * time.Second)
@@ -162,6 +199,19 @@ func checkOverviewWindow(t *testing.T, s Store, db *sql.DB, bind rebind) {
 			got, err := s.QueryOverview(ctx, q)
 			if err != nil {
 				t.Fatal(err)
+			}
+			// Exact refers only to short-window latency percentiles. A long
+			// window has no evidence of completeness after boundary pruning.
+			wire, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(wire, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if fields["latency"] != nil || fields["exact"] != nil || fields["coverage"] != nil {
+				t.Fatalf("unexpected precision or coverage claim: %s", wire)
 			}
 			if got.Summary.TotalRequests != tc.want || int64(len(got.Timeseries)) != tc.want || len(got.TopSubjects) != 1 || got.TopSubjects[0].Key != "_anonymous" || got.TopSubjects[0].Requests != tc.want {
 				t.Fatalf("through=%v got=%+v", tc.through, got)
