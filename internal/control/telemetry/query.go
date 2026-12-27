@@ -135,6 +135,13 @@ func queryOverview(ctx context.Context, db queryDB, bind rebind, query OverviewQ
 	return result, nil
 }
 
+// Match rollup integer division. PostgreSQL rounds AVG when casting to an
+// integer. Zero duration is a sample, while zero TTFT means unavailable.
+const (
+	detailMeanLatency = "COALESCE(CAST(SUM(duration_ms) AS BIGINT) / NULLIF(COUNT(*), 0), 0)"
+	detailMeanTTFT    = "COALESCE(CAST(SUM(ttft_ms) AS BIGINT) / NULLIF(COUNT(NULLIF(ttft_ms, 0)), 0), 0)"
+)
+
 func querySummary(ctx context.Context, db queryDB, bind rebind, source overviewRows) (OverviewSummary, error) {
 	var sqlText string
 	if source.rollup {
@@ -156,7 +163,7 @@ SELECT COUNT(*) AS total,
   COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(total_tokens), 0),
   COALESCE(SUM(CASE WHEN usage_availability = 'reported' THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN usage_availability = 'missing' THEN 1 ELSE 0 END), 0),
-  CAST(COALESCE(AVG(duration_ms), 0) AS INTEGER), CAST(COALESCE(AVG(NULLIF(ttft_ms, 0)), 0) AS INTEGER)
+  ` + detailMeanLatency + `, ` + detailMeanTTFT + `
 FROM ` + source.from
 	}
 	var summary OverviewSummary
@@ -237,7 +244,7 @@ func queryTimeseries(
 SELECT ` + detailBucket + ` AS bucket,
   COUNT(*), SUM(CASE WHEN status_code >= 400 OR failure_kind <> '' OR result NOT IN ('', 'completed') THEN 1 ELSE 0 END),
   COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-  CAST(COALESCE(AVG(duration_ms), 0) AS INTEGER), CAST(COALESCE(AVG(NULLIF(ttft_ms, 0)), 0) AS INTEGER)
+  ` + detailMeanLatency + `, ` + detailMeanTTFT + `
 FROM ` + source.from + ` GROUP BY bucket ORDER BY bucket`
 	if source.rollup {
 		sqlText = `
@@ -277,7 +284,7 @@ func queryTop(
 	}
 	sqlText := `
 SELECT ` + column + `, COUNT(*), SUM(CASE WHEN status_code >= 400 OR failure_kind <> '' OR result NOT IN ('', 'completed') THEN 1 ELSE 0 END),
-  COALESCE(SUM(total_tokens), 0), CAST(COALESCE(AVG(duration_ms), 0) AS INTEGER)
+  COALESCE(SUM(total_tokens), 0), ` + detailMeanLatency + `
 FROM ` + source.from + `
 GROUP BY ` + column + ` ORDER BY COUNT(*) DESC LIMIT ` + strconv.Itoa(overviewTopLimit)
 	if source.rollup {

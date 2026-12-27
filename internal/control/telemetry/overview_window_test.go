@@ -135,12 +135,55 @@ func checkOverviewWindow(t *testing.T, s Store, db *sql.DB, bind rebind) {
 				if err != nil || got.Summary.TotalRequests != tc.want {
 					t.Errorf("from=%v span=%v got=%d want=%d err=%v", tc.from, span, got.Summary.TotalRequests, tc.want, err)
 				}
+				if tc.want == 0 && (got.Summary.AvgLatencyMs != 0 || got.Summary.AvgTtftMs != 0) {
+					t.Errorf("nonzero mean for empty window: %+v", got.Summary)
+				}
 				if tc.want == 0 && len(got.TopModels)+len(got.TopSubjects)+len(got.TopPools)+len(got.Timeseries) != 0 {
 					t.Errorf("out-of-window rows in empty overview: %+v", got)
 				}
 			}
 		}
 	})
+	for _, tc := range []struct {
+		name          string
+		offset        time.Duration
+		samples       [][2]int64
+		latency, ttft int64
+	}{
+		{"halfEdge", 0, [][2]int64{{1, 1}, {2, 2}}, 1, 1},
+		{"halfInterior", time.Minute, [][2]int64{{1, 1}, {2, 2}}, 1, 1},
+		{"zeroDuration", 0, [][2]int64{{0, 0}, {5, 5}}, 2, 5},
+		{"noTTFT", 0, [][2]int64{{3, 0}, {4, 0}}, 3, 0},
+		{"wide", 0, [][2]int64{{1 << 32, 1 << 32}, {1<<32 + 1, 1<<32 + 1}}, 1 << 32, 1 << 32},
+	} {
+		t.Run("mean/"+tc.name, func(t *testing.T) {
+			from := start.Add(30 * time.Second)
+			ns := rand.Text()
+			rows := make([]RequestLogRow, 0, len(tc.samples))
+			for _, sample := range tc.samples {
+				rows = append(rows, RequestLogRow{TSUnixMs: from.Add(tc.offset).UnixMilli(), Namespace: ns, StatusCode: 200, Subject: "a", RouteKey: "model", PoolID: "pool", DurationMs: sample[0], TTFTMs: sample[1]})
+			}
+			if err := s.InsertBatch(ctx, rows); err != nil {
+				t.Fatal(err)
+			}
+			for _, span := range []time.Duration{day, 25 * time.Hour} {
+				got, err := s.QueryOverview(ctx, OverviewQuery{Namespace: ns, From: from, To: from.Add(span)})
+				if err != nil {
+					t.Errorf("%v: %v", span, err)
+					continue
+				}
+				if got.Summary.TotalRequests != 2 || got.Summary.AvgLatencyMs != tc.latency || got.Summary.AvgTtftMs != tc.ttft ||
+					len(got.Timeseries) != 1 || got.Timeseries[0].AvgLatencyMs != tc.latency || got.Timeseries[0].AvgTtftMs != tc.ttft {
+					t.Errorf("%v: summary=%+v series=%+v", span, got.Summary, got.Timeseries)
+				}
+				for key, items := range map[string][]OverviewTopEntry{"model": got.TopModels, "a": got.TopSubjects, "pool": got.TopPools} {
+					if len(items) != 1 || items[0].Key != key || items[0].AvgLatencyMs != tc.latency {
+						t.Errorf("%v: %s=%+v", span, key, items)
+					}
+				}
+			}
+		})
+	}
 	t.Run("internalDay", func(t *testing.T) {
 		ns := rand.Text()
 		from := start.Add(30 * time.Second)
