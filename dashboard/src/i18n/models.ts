@@ -1,10 +1,13 @@
 import type { Locale } from './index'
 
 const en = {
+  unsupported: 'Examples and live requests are unavailable for this operation.',
+  curlKey: 'Set CALLER_API_KEY in your shell before running curl.',
   unknown: 'unknown',
   snippet: 'snippet',
   notConverged: 'not converged',
-  published: "Published",
+  applied: "Applied",
+  unverified: "Unverified",
   draft: "Draft",
   publishedStateComesFromTheConverged: "Published state comes from the converged plan selection.",
   openQuickConnectToCheckThe: "Open Quick Connect to check the applied entry and route against release history.",
@@ -15,7 +18,6 @@ const en = {
   l1Policy: "L1 policy",
   actions: "Actions",
   noModelRoutesInTheSnapshot: "No model routes in the snapshot yet.",
-  draftApplicationUnverified: "Draft · application unverified",
   default: "Default",
   quickConnect: "Quick connect",
   tryInPlayground: "Try in playground",
@@ -42,10 +44,13 @@ const en = {
 }
 
 const zh = {
+  unsupported: '此操作暂不支持代码示例和在线试用。',
+  curlKey: '运行 curl 前，请在终端设置 CALLER_API_KEY 环境变量。',
   unknown: '未知',
   snippet: '代码示例',
   notConverged: '未收敛',
-  published: "已发布",
+  applied: "已应用",
+  unverified: "待核验",
   draft: "草稿",
   publishedStateComesFromTheConverged: "发布状态来自已收敛的执行计划。",
   openQuickConnectToCheckThe: "打开快速接入，对照发布历史核验入口和路由是否已应用。",
@@ -56,7 +61,6 @@ const zh = {
   l1Policy: "L1 策略",
   actions: "操作",
   noModelRoutesInTheSnapshot: "快照中暂无模型路由，请先创建路由草稿。",
-  draftApplicationUnverified: "草稿 · 应用情况未验证",
   default: "默认",
   quickConnect: "快速接入",
   tryInPlayground: "在调试台试用",

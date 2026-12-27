@@ -4,7 +4,8 @@ import type { AdminClient } from '../../api/client'
 import { getReleaseGroups } from '../../lib/release'
 import { useMemo, useState } from 'react'
 import type { Entry, ModelRoute, ResourceSelection, Status } from '../../api/types'
-import { defaultDataBaseUrl } from '../../lib/dataPlane'
+import { defaultDataBaseUrl, protocolFromOperation } from '../../lib/dataPlane'
+import { selectionLookup } from './releaseEvidence'
 import { QuickConnectDrawer } from './QuickConnectDrawer'
 
 export interface ModelRow {
@@ -24,7 +25,7 @@ export interface ModelRow {
   operationId: string
   l1Summary: string[]
   revision: string
-  published: boolean
+  published?: boolean
 }
 
 export interface ModelGroup {
@@ -39,7 +40,7 @@ export interface ModelsHubPageProps {
   client?: AdminClient
   entries: Entry[]
   routes: ModelRoute[]
-  onOpenPlayground?: (model: string) => void
+  onOpenPlayground?: (row: ModelRow) => void
   /** Group convergence alone cannot verify draft revisions. */
   status?: Status | null
   /** Optional converged plan projection (e.g. preview diff selected declarations). */
@@ -52,30 +53,53 @@ export interface ModelsHubPageProps {
 
 const L1_STAGES = ['match', 'filter', 'select', 'admit', 'failover', 'score', 'pick', 'postSchedule'] as const
 
-export function ModelsHubPage({
-  client,
-  entries,
-  routes,
-  onOpenPlayground,
-  status,
-  liveSelections,
-  dataBaseUrl,
-  initialModel,
-}: ModelsHubPageProps) {
-  const copy = modelsCopy[useI18n().locale]
+export function ModelsHubPage(props: ModelsHubPageProps) {
+  const { entries, routes, status, liveSelections } = props
   const groups = useMemo(() => aggregateModelGroups(entries, routes, status, liveSelections), [entries, routes, status, liveSelections])
-  const [connectModel, setConnectModel] = useState<ModelRow | null>(() => {
-    if (!initialModel) return null
-    return groups.flatMap((group) => group.rows).find((row) => row.model === initialModel) ?? null
-  })
-  const publishedCount = groups.reduce((sum, group) => sum + group.rows.filter((row) => row.published).length, 0)
-  const draftCount = groups.reduce((sum, group) => sum + group.rows.filter((row) => !row.published).length, 0)
+  // Reset both the drawer and its verification cache when the observed snapshot changes.
+  const snapshot = JSON.stringify([getReleaseGroups(status), groups.map(group => [
+    group.key, group.rows.map(row => [row.releaseGroup, row.entryRevision, row.routeName, row.revision, row.published]),
+  ])])
+  return <ModelInventory key={snapshot} {...props} groups={groups} />
+}
+
+function ModelInventory({
+  client, groups, onOpenPlayground, liveSelections, dataBaseUrl, initialModel,
+}: ModelsHubPageProps & { groups: ModelGroup[] }) {
+  const copy = modelsCopy[useI18n().locale]
+  const [verified, setVerified] = useState(() => new Map<string, ReturnType<typeof selectionLookup>>())
+  const scope = (row: ModelRow) => JSON.stringify([row.namespace, row.releaseGroup, row.committedRevision])
+  const rows = groups.flatMap(group => group.rows)
+  const [connectModel, setConnectModel] = useState<ModelRow | null>(() =>
+    rows.find(row => row.model === initialModel) ?? null)
+  function applied(row: ModelRow) {
+    const selections = verified.get(scope(row))
+    return selections ? selections(row) : row.published
+  }
+  function record(row: ModelRow, selections?: ResourceSelection[]) {
+    setVerified(previous => {
+      const next = new Map(previous)
+      // A failed or outdated group check also invalidates earlier evidence for its other namespaces.
+      if (!selections) {
+        for (const candidate of rows) {
+          if (candidate.releaseGroup === row.releaseGroup) next.set(scope(candidate), selectionLookup())
+        }
+      } else {
+        next.set(scope(row), selectionLookup(selections))
+      }
+      return next
+    })
+  }
+  const states = rows.map(applied)
+  const publishedCount = states.filter(state => state === true).length
+  const draftCount = states.filter(state => state === false).length
 
   return (
     <div className="stack gap-4" data-testid="models-hub">
       <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-        <span className="badge badge-ready">{copy.published} {publishedCount}</span>
+        <span className="badge badge-ready">{copy.applied} {publishedCount}</span>
         <span className="badge badge-pending">{copy.draft} {draftCount}</span>
+        <span className="badge badge-neutral">{copy.unverified} {rows.length - publishedCount - draftCount}</span>
         <span className="muted">
           {liveSelections
             ? copy.publishedStateComesFromTheConverged
@@ -99,6 +123,7 @@ export function ModelsHubPage({
               <ModelGroupRows
                 key={group.key}
                 group={group}
+                applied={applied}
                 onConnect={setConnectModel}
                 onOpenPlayground={onOpenPlayground}
               />
@@ -109,6 +134,8 @@ export function ModelsHubPage({
       {groups.length === 0 ? <p className="muted text-sm">{copy.noModelRoutesInTheSnapshot}</p> : null}
       <QuickConnectDrawer client={client} key={JSON.stringify(connectModel)}
         row={connectModel}
+        verified={connectModel ? applied(connectModel) : undefined}
+        onVerify={record}
         dataBaseUrl={dataBaseUrl ?? defaultDataBaseUrl()}
         onClose={() => setConnectModel(null)}
         onOpenPlayground={onOpenPlayground}
@@ -119,12 +146,14 @@ export function ModelsHubPage({
 
 function ModelGroupRows({
   group,
+  applied,
   onConnect,
   onOpenPlayground,
 }: {
   group: ModelGroup
+  applied: (row: ModelRow) => boolean | undefined
   onConnect: (row: ModelRow) => void
-  onOpenPlayground?: (model: string) => void
+  onOpenPlayground?: (row: ModelRow) => void
 }) {
   const copy = modelsCopy[useI18n().locale]
   return (
@@ -139,8 +168,8 @@ function ModelGroupRows({
         <tr key={`${row.namespace}/${row.entryId}/${row.routeName}/${row.model}`} className="border-b border-slate-100" data-testid={`model-row-${row.model}`}>
           <td className="py-2 pr-3 font-mono text-xs">{row.model}</td>
           <td className="py-2 pr-3">
-            <span className={`badge ${row.published ? 'badge-ready' : 'badge-pending'}`} data-testid={`model-state-${row.model}`}>
-              {row.published ? copy.published : copy.draftApplicationUnverified}
+            <span className={`badge ${applied(row) ? 'badge-ready' : 'badge-pending'}`} data-testid={`model-state-${row.model}`}>
+              {applied(row) === undefined ? copy.unverified : applied(row) ? copy.applied : copy.draft}
             </span>
           </td>
           <td className="py-2 pr-3 font-mono text-xs">{row.operationId || '—'}</td>
@@ -163,12 +192,12 @@ function ModelGroupRows({
               <button type="button" className="btn btn-secondary text-xs" data-testid={`quick-connect-${row.model}`} onClick={() => onConnect(row)}>
                 {copy.quickConnect}
               </button>
-              {onOpenPlayground ? (
+              {!protocolFromOperation(row.operationId) ? <span className="muted text-xs">{copy.unsupported}</span> : onOpenPlayground ? (
                 <button
                   type="button"
                   className="btn btn-ghost text-xs"
                   data-testid={`try-in-playground-${row.model}`}
-                  onClick={() => onOpenPlayground(row.model)}
+                  onClick={() => onOpenPlayground(row)}
                 >
                   {copy.tryInPlayground}
                 </button>
@@ -187,6 +216,7 @@ export function aggregateModelGroups(
   status?: Status | null,
   liveSelections?: ResourceSelection[] | null,
 ): ModelGroup[] {
+  const lookup = liveSelections ? selectionLookup(liveSelections) : undefined
   const byGroup = new Map(getReleaseGroups(status).map(g => [g.releaseGroup, g]))
   const entryByKey = new Map(entries.map((entry) => [`${entry.meta.namespace}/${entry.meta.name}`, entry]))
   const groups = new Map<string, ModelGroup>()
@@ -213,7 +243,9 @@ export function aggregateModelGroups(
       operationId: route.spec.operationId,
       l1Summary: summarizeL1(route),
       revision: route.meta.revision,
-      published: isPublished(route, entry, status, liveSelections),
+    }
+    if (lookup && byGroup.size === 1 && group?.desiredRevision && group.converged === true) {
+      row.published = lookup(row)
     }
     const existing = groups.get(key)
     if (existing) existing.rows.push(row)
@@ -222,24 +254,6 @@ export function aggregateModelGroups(
   return [...groups.values()]
     .map((group) => ({ ...group, rows: group.rows.sort((a, b) => a.model.localeCompare(b.model)) }))
     .sort((a, b) => a.key.localeCompare(b.key))
-}
-
-function isPublished(
-  route: ModelRoute,
-  entry: Entry | undefined,
-  _status?: Status | null,
-  liveSelections?: ResourceSelection[] | null,
-): boolean {
-  if (liveSelections && entry && liveSelections.some(item => item.kind === 'entry' &&
-    item.namespace === entry.meta.namespace && item.name === entry.meta.name && item.revision === entry.meta.revision)) {
-    return liveSelections.some((selection) =>
-      selection.kind === 'route' &&
-      selection.namespace === route.meta.namespace &&
-      selection.name === route.meta.name &&
-      selection.revision === route.meta.revision,
-    )
-  }
-  return false
 }
 
 function summarizeL1(route: ModelRoute): string[] {

@@ -1,4 +1,5 @@
 import { useI18n } from '../../i18n'
+import { modelsCopy } from '../../i18n/models'
 import { playgroundCopy } from '../../i18n/playground'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Copy, Eraser, Send, Zap } from 'lucide-react'
@@ -44,9 +45,7 @@ export function PlaygroundPanel({
   const [dataUrl, setDataUrl] = useState(() => dataBaseUrl || defaultDataBaseUrl())
   const [apiKey, setApiKey] = useState('')
   const [modelInput, setModel] = useState(initialModel || models[0] || '')
-  const [protocol, setProtocol] = useState<PlaygroundProtocol>(() =>
-    protocolFromOperation(modelRoutes.find((route) => route.model === (initialModel || models[0]))?.operationId),
-  )
+  const [manualProtocol, setProtocol] = useState<PlaygroundProtocol>('openai.chat')
   const [pathOverride, setPathOverride] = useState<string | undefined>()
   const [stream, setStream] = useState(true)
   const [systemPrompt, setSystemPrompt] = useState('')
@@ -61,9 +60,12 @@ export function PlaygroundPanel({
 
   const modelList = useMemo(() => [...new Set([...models, ...modelRoutes.map((route) => route.model)])], [models, modelRoutes])
   const model = modelInput || modelList[0] || ''
-  const path = pathOverride ?? protocolPath(protocol)
+  const route = modelRoutes.find(item => item.model === model)
+  const protocol = route ? protocolFromOperation(route.operationId) : manualProtocol
+  const embedding = protocol === 'openai.embeddings'
+  const path = protocol ? pathOverride ?? protocolPath(protocol) : ''
   const customHeaders = useMemo(() => parseHeaders(headersText), [headersText])
-  const curl = buildCurlCommand({
+  const curl = protocol ? buildCurlCommand({
     baseUrl: dataUrl,
     apiKey: CALLER_KEY_ENV,
     model,
@@ -72,13 +74,15 @@ export function PlaygroundPanel({
     stream,
     headers: customHeaders,
     messages: outgoingMessages(systemPrompt, conversation, draft),
-  }, CALLER_KEY_ENV)
+  }) : ''
   const corsHint = locale === 'zh-CN' ? copy.cors : corsGuidance(dataUrl)
 
   function selectModel(next: string) {
     setModel(next)
-    const operationId = modelRoutes.find((route) => route.model === next)?.operationId
-    setProtocol(protocolFromOperation(operationId))
+    setConversation([])
+    setResult(null)
+    setError(null)
+    setCopied(false)
     setPathOverride(undefined)
   }
 
@@ -89,7 +93,7 @@ export function PlaygroundPanel({
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    if (busy) return
+    if (busy || !protocol) return
     if (!apiKey.trim()) {
       setError(copy.callerApiKeyIsRequired)
       return
@@ -100,8 +104,10 @@ export function PlaygroundPanel({
     }
     const outgoing = outgoingMessages(systemPrompt, conversation, draft)
     const userText = draft.trim() || 'ping'
-    setConversation((prev) => [...prev, { role: 'user', content: userText }])
-    setDraft('')
+    if (!embedding) {
+      setConversation((prev) => [...prev, { role: 'user', content: userText }])
+      setDraft('')
+    }
     setBusy(true)
     setError(null)
     setResult(null)
@@ -120,6 +126,7 @@ export function PlaygroundPanel({
         onChunk: (piece) => setStreamingText((prev) => prev + piece),
       })
       setResult(res)
+      if (embedding) return
       const assistantText = res.text || (typeof res.body === 'string' ? res.body : '')
       setConversation((prev) => [...prev, {
         role: 'assistant',
@@ -169,14 +176,15 @@ export function PlaygroundPanel({
           </label>
           <label>
             {copy.protocol}
-            <select value={protocol} onChange={(e) => selectProtocol(e.target.value as PlaygroundProtocol)} data-testid="field-try-protocol">
+            <select disabled={Boolean(route)} value={protocol ?? ''} onChange={(e) => selectProtocol(e.target.value as PlaygroundProtocol)} data-testid="field-try-protocol">
+              {!protocol && <option value="">{route?.operationId || '—'}</option>}
               {PLAYGROUND_PROTOCOLS.map((item) => <option key={item} value={item}>{PROTOCOL_LABELS[item]}</option>)}
             </select>
           </label>
           <label className="sm:col-span-2">
             {copy.path}
             <input
-              value={path}
+              disabled={Boolean(route)} value={path}
               onChange={(e) => setPathOverride(e.target.value)}
               data-testid="field-try-path"
               className="font-mono text-xs"
@@ -197,7 +205,7 @@ export function PlaygroundPanel({
           </label>
           <label className="sm:col-span-2">
             {copy.systemPromptOptional}
-            <textarea rows={2} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} data-testid="field-try-system" placeholder={copy.youAreAHelpfulAssistant} />
+            <textarea rows={2} disabled={embedding} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} data-testid="field-try-system" placeholder={copy.youAreAHelpfulAssistant} />
           </label>
           <label className="sm:col-span-2">
             {copy.customHeadersOptionalOnePerLine}
@@ -210,7 +218,7 @@ export function PlaygroundPanel({
             />
           </label>
           <label className="sm:col-span-2 choice">
-            <input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} data-testid="field-try-stream" />
+            <input type="checkbox" disabled={embedding} checked={!embedding && stream} onChange={(e) => setStream(e.target.checked)} data-testid="field-try-stream" />
             <span><strong>{copy.streamSse}</strong> {copy.measureBrowserFirstChunkTtft}</span>
           </label>
           <label className="sm:col-span-2">
@@ -219,17 +227,19 @@ export function PlaygroundPanel({
           </label>
         </fieldset>
         <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-4">
-          <button type="submit" className="btn btn-primary" disabled={busy}>
+          <button type="submit" className="btn btn-primary" disabled={busy || !protocol}>
             <Zap size={16} aria-hidden="true" /> {busy ? copy.sending : copy.sendRequest}
           </button>
           <button type="button" className="btn" onClick={() => { setConversation([]); setResult(null); setError(null) }} data-testid="clear-playground">
             <Eraser size={15} aria-hidden="true" /> {copy.clearConversation}
           </button>
-          <button type="button" className="btn btn-ghost" onClick={() => void copyCurl()} data-testid="export-curl">
+          <button type="button" className="btn btn-ghost" disabled={!protocol} onClick={() => void copyCurl()} data-testid="export-curl">
             <Copy size={15} aria-hidden="true" /> {copied ? copy.copiedCurl : copy.exportCurl}
           </button>
         </div>
-        <pre className="overflow-x-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-100" data-testid="curl-export">{curl}</pre>
+        {protocol
+          ? <pre className="overflow-x-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-100" data-testid="curl-export">{curl}</pre>
+          : <p role="status">{modelsCopy[locale].unsupported}</p>}
       </form>
 
       <section className="panel panel-body" aria-labelledby="try-result-title" aria-busy={busy}>

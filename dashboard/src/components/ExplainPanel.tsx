@@ -7,6 +7,7 @@ import { useState, type FormEvent } from 'react'
 import { Play, Waypoints, Zap } from 'lucide-react'
 import type { ExplainResponse } from '../api/types'
 import { ExplainFlowView } from './playground/ExplainFlowView'
+import { protocolFromOperation, protocolPath } from '../lib/dataPlane'
 import { PlaygroundPanel, type PlaygroundModelRoute } from './playground/PlaygroundPanel'
 
 export interface ExplainInput {
@@ -46,10 +47,10 @@ export function ExplainPanel({
 }: ExplainPanelProps) {
   const { locale } = useI18n()
   const copy = playgroundCopy[locale]
-  const [tab, setTab] = useState<DiagnosticTab>('explain')
+  const [tab, setTab] = useState<DiagnosticTab>(initialModel ? 'try' : 'explain')
   const [namespaceInput, setNamespace] = useState(entries[0]?.namespace ?? 'default')
   const [entryIdInput, setEntryId] = useState(entries[0]?.name ?? 'chat')
-  const [path, setPath] = useState('/v1/chat/completions')
+  const [customPath, setPath] = useState<string>()
   const [modelInput, setModel] = useState(initialModel ?? '')
   const [headersText, setHeadersText] = useState('')
   const [sessionKey, setSessionKey] = useState('')
@@ -67,6 +68,9 @@ export function ExplainPanel({
     : entriesInNs[0].name
   const modelList = [...new Set([...models, ...modelRoutes.map((route) => route.model)])]
   const model = modelInput || (modelList[0] ?? '')
+  const route = modelRoutes.find(item => item.model === model)
+  const protocol = route ? protocolFromOperation(route.operationId) : 'openai.chat'
+  const path = customPath ?? (protocol ? protocolPath(protocol) : '')
   const customHeaders = parseDiagnosticHeaders(headersText)
 
   async function handleSubmit(e: FormEvent) {
@@ -156,11 +160,11 @@ export function ExplainPanel({
               <label className="sm:col-span-2">
                 {copy.model}
                 {modelList.length ? (
-                  <select value={model} onChange={(e) => setModel(e.target.value)}>
+                  <select value={model} onChange={(e) => { setModel(e.target.value); setPath(undefined) }}>
                     <option value="">{copy.anyModel}</option>
                     {modelList.map((item) => <option key={item} value={item}>{item}</option>)}
                   </select>
-                ) : <input value={model} onChange={(e) => setModel(e.target.value)} placeholder={copy.publicModelName} />}
+                ) : <input value={model} onChange={(e) => { setModel(e.target.value); setPath(undefined) }} placeholder={copy.publicModelName} />}
               </label>
               <label className="sm:col-span-2">
                 {copy.pathLabel}

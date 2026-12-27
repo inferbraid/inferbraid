@@ -36,17 +36,23 @@ export interface ConnectSnippet {
 
 /** All snippets keep the caller API key as a placeholder — no secret is ever generated or stored. */
 export function buildConnectSnippets(input: ConnectSnippetInput): ConnectSnippet[] {
-  const protocol = input.protocol ?? protocolFromOperation(input.operationId)
-  return CONNECT_TABS.map((tab) => ({
-    id: tab.id,
-    label: tab.label,
-    language: tab.language,
-    code: buildConnectSnippet(tab.id, { ...input, protocol }),
-  }))
+  const protocol = snippetProtocol(input)
+  if (!protocol) return []
+  return CONNECT_TABS.flatMap(tab => {
+    const code = buildConnectSnippet(tab.id, input)
+    if (!code) return []
+    const label = protocol === 'anthropic.messages' ? tab.label.replace('OpenAI', 'Anthropic') : tab.label
+    return [{ ...tab, label, code }]
+  })
 }
 
-export function buildConnectSnippet(id: ConnectTabId, input: ConnectSnippetInput & { protocol?: PlaygroundProtocol }): string {
-  const protocol = input.protocol ?? protocolFromOperation(input.operationId)
+function snippetProtocol(input: ConnectSnippetInput) {
+  return input.operationId === undefined ? input.protocol ?? 'openai.chat' : protocolFromOperation(input.operationId)
+}
+
+export function buildConnectSnippet(id: ConnectTabId, input: ConnectSnippetInput): string {
+  const protocol = snippetProtocol(input)
+  if (!protocol || (id === 'claude' && protocol !== 'anthropic.messages')) return ''
   const baseUrl = input.baseUrl.replace(/\/$/, '')
   const model = input.model || 'YOUR_MODEL'
   const path = protocolPath(protocol)
@@ -60,7 +66,7 @@ export function buildConnectSnippet(id: ConnectTabId, input: ConnectSnippetInput
         path,
         message: 'Hello',
         stream: false,
-      }, CALLER_KEY_ENV)
+      })
     case 'python':
       return pythonSnippet(baseUrl, model, protocol, path)
     case 'node':
@@ -77,12 +83,21 @@ export function buildConnectSnippet(id: ConnectTabId, input: ConnectSnippetInput
 }
 
 function pythonSnippet(baseUrl: string, model: string, protocol: PlaygroundProtocol, path: string): string {
+  if (protocol === 'openai.embeddings') {
+    return [
+      'from openai import OpenAI',
+      `# POST ${baseUrl}${path}`,
+      `client = OpenAI(base_url="${baseUrl}/v1", api_key="${CALLER_KEY_PLACEHOLDER}")`,
+      `response = client.embeddings.create(model="${model}", input=["Hello"], encoding_format="float")`,
+      'print(response.data[0].embedding)',
+    ].join('\n')
+  }
   if (protocol === 'anthropic.messages') {
     return [
       `from anthropic import Anthropic`,
       ``,
       `# Anthropic-compatible endpoint: ${baseUrl}${path}`,
-      `client = Anthropic(base_url="${baseUrl}", api_key="${CALLER_KEY_PLACEHOLDER}")`,
+      `client = Anthropic(base_url="${baseUrl}", auth_token="${CALLER_KEY_PLACEHOLDER}")`,
       `message = client.messages.create(`,
       `    model="${model}",`,
       `    max_tokens=512,`,
@@ -97,7 +112,7 @@ function pythonSnippet(baseUrl: string, model: string, protocol: PlaygroundProto
       ``,
       `# OpenAI-compatible endpoint: ${baseUrl}${path}`,
       `client = OpenAI(base_url="${baseUrl}/v1", api_key="${CALLER_KEY_PLACEHOLDER}")`,
-      `response = client.responses.create(model="${model}", input="Hello")`,
+      `response = client.responses.create(model="${model}", input="Hello", store=False)`,
       `print(response.output_text)`,
     ].join('\n')
   }
@@ -115,12 +130,21 @@ function pythonSnippet(baseUrl: string, model: string, protocol: PlaygroundProto
 }
 
 function nodeSnippet(baseUrl: string, model: string, protocol: PlaygroundProtocol, path: string): string {
+  if (protocol === 'openai.embeddings') {
+    return [
+      "import OpenAI from 'openai'",
+      `// POST ${baseUrl}${path}`,
+      `const client = new OpenAI({ baseURL: '${baseUrl}/v1', apiKey: '${CALLER_KEY_PLACEHOLDER}', maxRetries: 0 })`,
+      `const response = await client.embeddings.create({ model: '${model}', input: ['Hello'], encoding_format: 'float' })`,
+      'console.log(response.data[0].embedding)',
+    ].join('\n')
+  }
   if (protocol === 'anthropic.messages') {
     return [
       `import Anthropic from '@anthropic-ai/sdk'`,
       ``,
       `// Anthropic-compatible endpoint: ${baseUrl}${path}`,
-      `const client = new Anthropic({ baseURL: '${baseUrl}', apiKey: '${CALLER_KEY_PLACEHOLDER}', maxRetries: 0 })`,
+      `const client = new Anthropic({ baseURL: '${baseUrl}', authToken: '${CALLER_KEY_PLACEHOLDER}', maxRetries: 0 })`,
       `const message = await client.messages.create({`,
       `  model: '${model}',`,
       `  max_tokens: 512,`,
@@ -135,7 +159,7 @@ function nodeSnippet(baseUrl: string, model: string, protocol: PlaygroundProtoco
       ``,
       `// OpenAI-compatible endpoint: ${baseUrl}${path}`,
       `const client = new OpenAI({ baseURL: '${baseUrl}/v1', apiKey: '${CALLER_KEY_PLACEHOLDER}', maxRetries: 0 })`,
-      `const response = await client.responses.create({ model: '${model}', input: 'Hello' })`,
+      `const response = await client.responses.create({ model: '${model}', input: 'Hello', store: false })`,
       `console.log(response.output_text)`,
     ].join('\n')
   }
