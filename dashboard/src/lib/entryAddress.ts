@@ -14,3 +14,13 @@ export function entryAddress(origin: string, row: Pick<ModelRow, 'entryHost' | '
     return url.origin + prefix.replace(/\/+$/, '')
   } catch { return }
 }
+
+/** Restore an explicit selection only while both of its declarations still match. */
+export function selectedModelRow(rows: ModelRow[], selected: ModelRow) {
+  const matches = rows.filter(row =>
+    row.namespace === selected.namespace && row.releaseGroup === selected.releaseGroup &&
+    row.entryId === selected.entryId && row.entryRevision === selected.entryRevision &&
+    row.routeName === selected.routeName && row.revision === selected.revision &&
+    row.model === selected.model && row.operationId === selected.operationId)
+  return matches.length === 1 ? matches[0] : undefined
+}

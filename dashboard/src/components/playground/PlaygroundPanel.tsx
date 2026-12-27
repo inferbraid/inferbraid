@@ -22,6 +22,9 @@ import {
 export interface PlaygroundModelRoute {
   model: string
   operationId?: string
+  /** null marks an invalid entry. Legacy protocol-only callers omit the address. */
+  baseUrl?: string | null
+  stale?: boolean
 }
 
 export interface PlaygroundPanelProps {
@@ -42,7 +45,7 @@ export function PlaygroundPanel({
 }: PlaygroundPanelProps) {
   const { locale } = useI18n()
   const copy = playgroundCopy[locale]
-  const [dataUrl, setDataUrl] = useState(() => dataBaseUrl || defaultDataBaseUrl())
+  const [override, setOverride] = useState<string>()
   const [apiKey, setApiKey] = useState('')
   const [modelInput, setModel] = useState(initialModel || models[0] || '')
   const [manualProtocol, setProtocol] = useState<PlaygroundProtocol>('openai.chat')
@@ -60,12 +63,27 @@ export function PlaygroundPanel({
 
   const modelList = useMemo(() => [...new Set([...models, ...modelRoutes.map((route) => route.model)])], [models, modelRoutes])
   const model = modelInput || modelList[0] || ''
-  const route = modelRoutes.find(item => item.model === model)
-  const protocol = route ? protocolFromOperation(route.operationId) : manualProtocol
+  const candidates = modelRoutes.filter(item => item.model === model)
+  const route = candidates[0]
+  const reselect = route?.stale || (modelList.length > 0 && !modelList.includes(model)) ||
+    candidates.some(item => item.operationId !== route.operationId)
+  const automatic = reselect || candidates.length > 1 || route?.baseUrl === null
+    ? '' : route?.baseUrl ?? dataBaseUrl ?? defaultDataBaseUrl()
+  const dataUrl = override ?? automatic
+  const [credentialUrl, setCredentialUrl] = useState(dataUrl)
+  // Reset before rendering the new target, including changes from a refreshed snapshot.
+  if (credentialUrl !== dataUrl) {
+    setCredentialUrl(dataUrl)
+    setApiKey('')
+    setHeadersText('')
+    setCopied(false)
+  }
+  const protocol = reselect ? undefined : route ? protocolFromOperation(route.operationId) : manualProtocol
+  const ready = Boolean(protocol && validBaseUrl(dataUrl))
   const embedding = protocol === 'openai.embeddings'
   const path = protocol ? pathOverride ?? protocolPath(protocol) : ''
   const customHeaders = useMemo(() => parseHeaders(headersText), [headersText])
-  const curl = protocol ? buildCurlCommand({
+  const curl = ready ? buildCurlCommand({
     baseUrl: dataUrl,
     apiKey: CALLER_KEY_ENV,
     model,
@@ -93,7 +111,7 @@ export function PlaygroundPanel({
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    if (busy || !protocol) return
+    if (busy || !ready || !protocol) return
     if (!apiKey.trim()) {
       setError(copy.callerApiKeyIsRequired)
       return
@@ -162,12 +180,20 @@ export function PlaygroundPanel({
         <fieldset className="grid-2" disabled={busy}>
           <label className="sm:col-span-2">
             {copy.dataPlaneBaseUrl}
-            <input value={dataUrl} onChange={(e) => setDataUrl(e.target.value)} data-testid="field-data-url" required />
+            <input value={dataUrl} onChange={(e) => setOverride(e.target.value)} data-testid="field-data-url" required />
           </label>
+          <div className="sm:col-span-2 muted text-xs">
+            {override !== undefined && <>
+              <span>{copy.manualAddress}</span>{' '}
+              <button className="btn btn-ghost" type="button" onClick={() => setOverride(undefined)}>{copy.automaticAddress}</button>
+            </>}
+            <p>{copy.keyScope}</p>
+          </div>
           <label>
             {copy.model}
             {modelList.length ? (
               <select value={model} onChange={(e) => selectModel(e.target.value)} data-testid="field-try-model" required>
+                {!modelList.includes(model) && <option disabled value={model}>{model}</option>}
                 {modelList.map((item) => <option key={item} value={item}>{item}</option>)}
               </select>
             ) : (
@@ -227,19 +253,20 @@ export function PlaygroundPanel({
           </label>
         </fieldset>
         <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-4">
-          <button type="submit" className="btn btn-primary" disabled={busy || !protocol}>
+          <button type="submit" className="btn btn-primary" disabled={busy || !ready}>
             <Zap size={16} aria-hidden="true" /> {busy ? copy.sending : copy.sendRequest}
           </button>
           <button type="button" className="btn" onClick={() => { setConversation([]); setResult(null); setError(null) }} data-testid="clear-playground">
             <Eraser size={15} aria-hidden="true" /> {copy.clearConversation}
           </button>
-          <button type="button" className="btn btn-ghost" disabled={!protocol} onClick={() => void copyCurl()} data-testid="export-curl">
+          <button type="button" className="btn btn-ghost" disabled={!ready} onClick={() => void copyCurl()} data-testid="export-curl">
             <Copy size={15} aria-hidden="true" /> {copied ? copy.copiedCurl : copy.exportCurl}
           </button>
         </div>
-        {protocol
+        {ready
           ? <pre className="overflow-x-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-100" data-testid="curl-export">{curl}</pre>
-          : <p role="status">{modelsCopy[locale].unsupported}</p>}
+          : <p role="status">{reselect ? modelsCopy[locale].reselectRoute
+            : !protocol ? modelsCopy[locale].unsupported : copy.unavailableAddress}</p>}
       </form>
 
       <section className="panel panel-body" aria-labelledby="try-result-title" aria-busy={busy}>
@@ -293,6 +320,13 @@ export function PlaygroundPanel({
       </section>
     </div>
   )
+}
+
+function validBaseUrl(value: string) {
+  try {
+    const url = new URL(value)
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash
+  } catch { return false }
 }
 
 function outgoingMessages(systemPrompt: string, conversation: PlaygroundMessage[], draft: string): PlaygroundMessage[] {

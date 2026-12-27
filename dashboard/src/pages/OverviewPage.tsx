@@ -332,7 +332,7 @@ export function OverviewPage({
                 value={`${formatCount(overview.summary.totalTokens)} tokens`}
                 hint={`${copy.input} ${formatCount(overview.summary.inputTokens)} ${copy.output} ${formatCount(overview.summary.outputTokens)}`}
               >
-                <p>{copy.reported} {formatCount(overview.summary.reportedUsageCount)} {copy.partialMissing} {formatCount(overview.summary.missingUsageCount)}</p>
+                <p>{copy.reported} {formatCount(overview.summary.reportedUsageCount)} {copy.missingCount} {formatCount(overview.summary.missingUsageCount)}</p>
                 <p className="muted">{copy.onlyUpstreamReportedUsageIsRecorded}</p>
               </KpiCard>
               <LatencyCard window={timeWindow} overview={overview} />
