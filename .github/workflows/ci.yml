@@ -42,6 +42,19 @@ jobs:
       - name: Run Core and Operator gates
         run: make ci
 
+      - name: Verify offline Operator restart against local Core
+        shell: bash
+        run: |
+          export INFERBRAID_TEST_CORE_BINARY="$RUNNER_TEMP/inferbraid"
+          go build -o "$INFERBRAID_TEST_CORE_BINARY" ./cmd/inferbraid
+          cd operator
+          go test ./cmd/operator -run '^TestOfflineCore$' -count=1 -json | tee "$RUNNER_TEMP/offline.json"
+          jq -es '
+            all(.[]; .Action != "skip") and
+            ([.[] | select(.Action == "pass") | .Test // empty] |
+              sort == ["TestOfflineCore", "TestOfflineCore/merged", "TestOfflineCore/split"])
+          ' "$RUNNER_TEMP/offline.json"
+
       - name: Build reproducible Core artifact
         run: make artifacts-core VERSION="${GITHUB_SHA}"
 
