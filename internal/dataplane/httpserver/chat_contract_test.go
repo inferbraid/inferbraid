@@ -72,3 +72,56 @@ func TestChatStreamingCapability(t *testing.T) {
 		})
 	}
 }
+
+func TestChatResponseContract(t *testing.T) {
+	const jsonType = "application/json"
+	const sseType = "text/event-stream"
+	limitBody := `{"data":"` + strings.Repeat("x", (4<<20)-11) + `"}`
+	for _, tc := range []struct {
+		name, contentType, body string
+		stream                  bool
+		upstream, status        int
+	}{
+		{"missing SSE", jsonType, `{"choices":[]}`, true, 200, 502},
+		{"unexpected SSE", sseType, "data: [DONE]\n\n", false, 200, 502},
+		{"missing body", jsonType, "", false, 200, 502},
+		{"invalid JSON", jsonType, `{"choices":[`, false, 200, 502},
+		{"null", jsonType, "null", false, 200, 502},
+		{"array", jsonType, "[]", false, 200, 502},
+		{"at limit", jsonType, limitBody, false, 200, 200},
+		{"over limit", jsonType, limitBody + " ", false, 200, 502},
+		{"upstream error", "text/plain", "busy", true, 503, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int64
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.upstream)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer up.Close()
+			obs := &recordingObserver{events: make(chan plugin.Event, 16)}
+			s := sseTerminalServer(t, up.URL, &leaseRecorder{}, obs)
+			body := `{"model":"model-a"}`
+			if tc.stream {
+				body = `{"model":"model-a","stream":true}`
+			}
+			rec := sendChat(t, s, body)
+			if rec.Code != tc.status || calls.Load() != 1 {
+				t.Fatalf("status %d calls %d", rec.Code, calls.Load())
+			}
+			if tc.status != 502 && rec.Body.String() != tc.body {
+				t.Fatal("response body changed")
+			}
+			terminal := "request.failed"
+			if tc.status == 200 {
+				terminal = "request.completed"
+			}
+			events := awaitTerminalEvents(t, obs, terminal, "usage")
+			if payload := events[terminal].Payload; payload["status"] != tc.status || payload["attempts"] != 1 {
+				t.Fatalf("terminal %+v", payload)
+			}
+		})
+	}
+}

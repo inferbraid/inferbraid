@@ -22,8 +22,8 @@ type AttemptOptions struct {
 	// ValidateFrame receives a bounded SSE frame or "" at EOF. A final
 	// frame ends the stream as soon as it has been flushed downstream.
 	ValidateFrame func(string) (final bool, err error)
-	// AllowJSON also accepts non-streaming responses from this adapter.
-	AllowJSON bool
+	// ValidateJSON checks a bounded success body without changing its bytes.
+	ValidateJSON func([]byte) error
 	// TransformJSON validates a bounded success body before downstream commitment.
 	TransformJSON       func([]byte) ([]byte, error)
 	TargetURL           string
@@ -118,7 +118,7 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	out.Header = forwardedHeaders(in.Header, options.CallerAuthFields)
 	if options.TransformJSON != nil {
 		out.Header.Set("Accept-Encoding", "identity")
-	} else if options.ValidateFrame != nil {
+	} else if options.ValidateFrame != nil || options.ValidateJSON != nil {
 		// Let net/http negotiate and decode gzip. Forwarding the caller's
 		// header disables transparent decoding for both SSE and JSON.
 		out.Header.Del("Accept-Encoding")
@@ -136,7 +136,7 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	start := time.Now()
 	firstDeadline := deadlineFromTimeout(options.FirstContentTimeout)
 	// A transformed response cannot commit until the complete body is validated.
-	if options.TransformJSON != nil && !firstDeadline.IsZero() {
+	if (options.TransformJSON != nil || options.ValidateJSON != nil) && !firstDeadline.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, firstDeadline)
 		defer cancel()
@@ -162,48 +162,63 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	result.BusinessRejected = resp.StatusCode >= 400 && resp.StatusCode < 500
 	stream := dptransport.IsEventStream(resp.Header)
 	result.Stream = stream
-	switch {
-	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		options.ValidateFrame = nil
-	case options.ValidateFrame != nil:
+	// Account once even if validation fails before downstream commitment.
+	var usagePayload []byte
+	if options.UsageSink != nil {
+		defer func() { options.UsageSink(usagePayload, stream) }()
+	}
+	success := resp.StatusCode >= 200 && resp.StatusCode < 300
+	if success && (options.ValidateFrame != nil || options.ValidateJSON != nil) {
 		if coding := resp.Header.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
-			if options.UsageSink != nil {
-				options.UsageSink(nil, stream)
-			}
 			return result, errors.New("proxy: unsupported upstream content encoding")
 		}
-		if !stream && !options.AllowJSON {
+	}
+	switch {
+	case !success:
+		options.ValidateFrame = nil
+	case options.ValidateFrame != nil:
+		if !stream {
 			return result, errors.New("proxy: expected event stream")
 		}
-		if stream {
-			// A fixed length can hide an abort after the last upstream byte
-			// but before the required terminal event.
-			resp.Header.Del("Content-Length")
-		}
-	case options.TransformJSON != nil:
+		// A fixed length can hide an abort after the last upstream byte
+		// but before the required terminal event.
+		resp.Header.Del("Content-Length")
+	case options.TransformJSON != nil || options.ValidateJSON != nil:
 		if stream {
 			return result, errors.New("proxy: expected JSON response")
 		}
 		const limit = 4 << 20
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if len(raw) <= limit && options.ValidateJSON != nil {
+			// A truncated transport may still have delivered a complete usage object.
+			usagePayload = raw
+		}
 		if readErr != nil {
 			return result, fmt.Errorf("proxy: read JSON: %w", readErr)
 		}
 		if len(raw) > limit {
 			return result, errors.New("proxy: response exceeds JSON limit")
 		}
-		transformed, transformErr := options.TransformJSON(raw)
-		if transformErr != nil {
-			return result, fmt.Errorf("proxy: transform JSON: %w", transformErr)
+		transformed := raw
+		if options.ValidateJSON != nil {
+			if err := options.ValidateJSON(raw); err != nil {
+				return result, fmt.Errorf("proxy: validate JSON: %w", err)
+			}
+		} else {
+			var transformErr error
+			transformed, transformErr = options.TransformJSON(raw)
+			if transformErr != nil {
+				return result, fmt.Errorf("proxy: transform JSON: %w", transformErr)
+			}
+			resp.Header.Del("Content-Length")
+			resp.Header.Del("ETag")
 		}
-		resp.Header.Del("Content-Length")
-		resp.Header.Del("ETag")
 		resp.Header.Set("Content-Type", "application/json")
 		resp.Body = io.NopCloser(bytes.NewReader(transformed))
 	}
 
 	capture := &captureWriter{ResponseWriter: w, started: start}
-	if options.UsageSink != nil && (!stream || options.ValidateFrame == nil) {
+	if options.UsageSink != nil && usagePayload == nil && (!stream || options.ValidateFrame == nil) {
 		capture.maxBytes = 4 << 20
 	}
 	sink := http.ResponseWriter(capture)
@@ -218,8 +233,8 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	if stream && result.Committed && err != nil && !errors.Is(err, context.Canceled) {
 		result.StreamAborted = true
 	}
-	if options.UsageSink != nil {
-		options.UsageSink(capture.bytes(), stream)
+	if capture.maxBytes > 0 {
+		usagePayload = capture.bytes()
 	}
 	return result, err
 }

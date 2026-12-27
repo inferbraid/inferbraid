@@ -147,7 +147,7 @@ func TestConfiguredStreamDoesNotRewriteAfterCommit(t *testing.T) {
 
 	server := configuredServer(t, upstream.URL, allowingAuth{})
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "http://chat.example.test/gateway/v1/chat/completions",
-		strings.NewReader(`{"model":"model-a"}`))
+		strings.NewReader(`{"model":"model-a","stream":true}`))
 	rec := httptest.NewRecorder()
 	func() {
 		defer func() {

@@ -209,7 +209,7 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 		}, {
 			name: "timeout", mode: "timeout", stream: true, wantReason: plugin.FinishReasonTimeout, wantType: "request.failed", wantFailure: "upstream_timeout", wantUsageStr: "partial",
 		}, {
-			name: "truncated_json", mode: "truncated", wantReason: plugin.FinishReasonFailed, wantType: "request.failed", wantFailure: "transport_failed", wantUsageStr: "reported",
+			name: "truncated_json", mode: "truncated", status: 502, wantReason: plugin.FinishReasonFailed, wantType: "request.failed", wantFailure: "transport_failed", wantUsageStr: "reported",
 		}, {
 			name: "upstream_429", status: 429, wantReason: plugin.FinishReasonFailed, wantType: "request.failed", wantFailure: "business_rejected", wantUsageStr: "reported",
 		}, {
@@ -235,7 +235,7 @@ func TestCommittedTerminalStateAndUsage(t *testing.T) {
 					if tc.mode == "truncated" {
 						w.Header().Set("Content-Length", "1024")
 					}
-					if tc.status != 0 {
+					if tc.status != 0 && tc.mode != "truncated" {
 						w.WriteHeader(tc.status)
 					}
 					_, _ = io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`)

@@ -502,6 +502,10 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	}
 	var newStream func() *nativejson.Stream
 	var transformJSON func([]byte) ([]byte, error)
+	var validateJSON func([]byte) error
+	if operationID == "openai.chat" && !chatStream {
+		validateJSON = openaichat.ValidateResponse
+	}
 	if operationID == gemini.Operation {
 		if generationStream {
 			newStream = gemini.NewStream
@@ -746,7 +750,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		var validateFrame func(string) (bool, error)
 		if newStream != nil {
 			validation = newStream()
-		} else if operationID == "openai.chat" && planExecutor == nil {
+		} else if chatStream && planExecutor == nil {
 			validation = openaichat.NewStream()
 		}
 		if validation != nil {
@@ -838,7 +842,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				CallerAuthFields: authResult.CredentialHeaders, HostRequestID: requestID,
 				StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
 				TotalTimeout: s.RequestTimeout, UsageSink: usageSink, TransformJSON: transformJSON, ValidateFrame: validateFrame,
-				AllowJSON: operationID == "openai.chat",
+				ValidateJSON: validateJSON,
 			})
 		}
 		if unbind != nil {

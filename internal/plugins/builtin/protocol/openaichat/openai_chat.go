@@ -85,6 +85,14 @@ func Streaming(body []byte) (bool, error) {
 	return stream, nil
 }
 
+// ValidateResponse accepts a single JSON object, including vendor extensions.
+func ValidateResponse(raw []byte) error {
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(raw) {
+		return plugin.NewError(plugin.KindInvalidOutput, "bad_upstream_json", "expected chat response object")
+	}
+	return nil
+}
+
 // Create implements plugin.Factory.
 func (Factory) Create(_ context.Context, raw []byte) (plugin.Instance, error) {
 	cfg := config{
