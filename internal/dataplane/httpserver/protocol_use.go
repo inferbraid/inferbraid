@@ -2,10 +2,12 @@ package httpserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/dataplane/attribution"
+	"github.com/inferbraid/inferbraid/internal/plugins/builtin/protocol/openaichat"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -48,11 +50,20 @@ func (r *Runtime) PrepareProtocolBindings(p planv1.Plan) error {
 			return err
 		}
 	}
+	chatOptions := make(map[string]openaichat.RequestOptions)
 	for _, pool := range p.Pools {
 		if err := add(poolProtocolBinding(pool)); err != nil {
 			return err
 		}
+		if pool.ProtocolMountID != "" {
+			opts, err := chatRequestOptions(stages.mounts[pool.ProtocolMountID])
+			if err != nil {
+				return err
+			}
+			chatOptions[pool.ProtocolMountID] = opts
+		}
 	}
+	r.chatOptions = chatOptions
 	r.protocolBindings = checkers
 	return nil
 }
@@ -140,4 +151,22 @@ func (r *Runtime) trackProtocolUse(ctx context.Context, stages []planv1.Stage, b
 		}
 	}
 	return r.checkProtocolUse(ctx, stages, binding)
+}
+
+func chatRequestOptions(stage planv1.Stage) (openaichat.RequestOptions, error) {
+	var opts openaichat.RequestOptions
+	if stage.PluginName == "openai-chat" && len(stage.Config) > 0 {
+		if err := json.Unmarshal(stage.Config, &opts); err != nil {
+			return opts, fmt.Errorf("invalid Chat options on %q: %w", stage.MountID, err)
+		}
+	}
+	return opts, nil
+}
+
+// The caller has already checked the exact pool binding and live use grant.
+func (r *Runtime) poolChatOptions(stages []planv1.Stage, id string) (openaichat.RequestOptions, error) {
+	if id == "" || r.protocolBindings != nil {
+		return r.chatOptions[id], nil
+	}
+	return chatRequestOptions(indexProtocolStages(stages).mounts[id])
 }

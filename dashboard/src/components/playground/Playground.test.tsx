@@ -149,3 +149,30 @@ describe('Live playground', () => {
     expect(screen.getByTestId('cors-curl')).toHaveTextContent('$CALLER_API_KEY')
   })
 })
+
+it('sends one vector input without SSE and blocks unsupported model operations', async () => {
+  const user = userEvent.setup()
+  const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+    Response.json({ data: [{ embedding: [0.5] }] }))
+  vi.stubGlobal('fetch', fetchImpl)
+  try {
+    render(<ExplainPanel entries={entries} onExplain={vi.fn()} initialModel="vector" modelRoutes={[
+      { model: 'vector', operationId: 'openai.embeddings' }, { model: 'rank', operationId: 'rerank.v1' },
+    ]} />)
+    await user.click(screen.getByTestId('tab-try-chat'))
+    expect(screen.getByTestId('field-try-path')).toHaveValue('/v1/embeddings')
+    expect(screen.getByTestId('field-try-stream')).toBeDisabled()
+    await user.type(screen.getByTestId('field-try-api-key'), 'fake-key')
+    const send = screen.getByRole('button', { name: /send request/i })
+    await user.click(send)
+    expect(await screen.findByTestId('playground-metrics')).toHaveTextContent('0.5')
+    const [url, init] = fetchImpl.mock.calls[0]
+    expect(String(url)).toMatch(/\/v1\/embeddings$/)
+    expect(JSON.parse(String(init?.body))).toEqual({ model: 'vector', input: ['Hello'] })
+    await user.selectOptions(screen.getByTestId('field-try-model'), 'rank')
+    expect(send).toBeDisabled()
+    expect(screen.getByTestId('export-curl')).toBeDisabled()
+    expect(screen.queryByTestId('curl-export')).toBeNull()
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  } finally { vi.unstubAllGlobals() }
+})

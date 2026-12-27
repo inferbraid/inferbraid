@@ -18,3 +18,14 @@ INFERBRAID_TEST_KUBECONFIG=/path/to/disposable.yaml INFERBRAID_TEST_CORE_BINARY=
 ```
 
 另做上述轮换演练。调整部署后用 `kubectl --kubeconfig=/path/to/disposable.yaml auth can-i --as=system:serviceaccount:inferbraid-system:inferbraid-operator -n default get secret/token` 核权限。指定 Secret GET 和 status 更新应允许，其他 Secret、列举 Secret、修改目标应拒绝。两个维护者均不得写 status 或对方的对象。离线 merged/split 用模拟 Kubernetes 和本地 SQLite，未验证真集群 RBAC、真实令牌挂载或高可用。
+
+## 离线重启
+
+在 Unix 环境从 operator 目录运行当前版本的 Core。
+
+```sh
+(cd .. && make build)
+INFERBRAID_TEST_CORE_BINARY="$PWD/../bin/inferbraid" go test ./cmd/operator -run '^TestOfflineCore$' -count=1
+```
+
+移除插件并停机后，夹具把权威 SQLite 库冻结到独立目录。缺少见证时，split CP 就绪检查返回 503（`recovery_required`），轮换后的 Operator 查询回执返回 401。使用新一代标识和 Core CLI 基于冻结副本提供的一次性 Unix 套接字见证后，CP 恢复就绪。split 和无需见证的 merged 都要恢复原发布回执、计划摘要和库存对象。此副本仅用于模拟[独立见证](../docs/split-recovery.zh-CN.md)，不能证明生产环境的来源可信性或写入隔离。

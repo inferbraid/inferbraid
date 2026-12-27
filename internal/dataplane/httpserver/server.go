@@ -161,6 +161,7 @@ type Runtime struct {
 	// ProtocolUses gates inline built-in protocol work by the compiled mount ID.
 	ProtocolUses map[string]func(context.Context) error
 
+	chatOptions      map[string]openaichat.RequestOptions
 	protocolBindings map[inlineProtocolBinding]func(context.Context) error
 }
 
@@ -488,11 +489,24 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	trace.routeKey = route.RouteKey
 	trace.operationID = operationID
 
-	if generationStream {
+	var chat openaichat.Request
+	if operationID == "openai.chat" {
+		chat, err = openaichat.ParseRequest(body)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_chat"})
+			emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
+			return
+		}
+	}
+	if (generationStream || chat.Stream) && !slices.Contains(route.RequiredCapabilities, "streaming") {
 		route.RequiredCapabilities = append(append([]string(nil), route.RequiredCapabilities...), "streaming")
 	}
 	var newStream func() *nativejson.Stream
 	var transformJSON func([]byte) ([]byte, error)
+	var validateJSON func([]byte) error
+	if operationID == "openai.chat" && !chat.Stream {
+		validateJSON = openaichat.ValidateResponse
+	}
 	if operationID == gemini.Operation {
 		if generationStream {
 			newStream = gemini.NewStream
@@ -654,13 +668,21 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 			return
 		}
 		decisionBody := body
-		if operationID != gemini.Operation && decision.Pool.UpstreamModel != "" {
-			decisionBody, err = replaceJSONModel(body, decision.Pool.UpstreamModel)
-			if err != nil {
-				failureKind, resultLabel = "invalid_json", "invalid_request"
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		if operationID == "openai.chat" {
+			opts, configErr := runtime.poolChatOptions(applied.Stages, decision.Pool.ProtocolMountID)
+			if configErr != nil {
+				failureKind, resultLabel = "protocol_unavailable", "protocol_unavailable"
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "protocol_unavailable"})
 				return
 			}
+			decisionBody, err = chat.UpstreamBody(decision.Pool.UpstreamModel, opts)
+		} else if operationID != gemini.Operation && decision.Pool.UpstreamModel != "" {
+			decisionBody, err = replaceJSONModel(body, decision.Pool.UpstreamModel)
+		}
+		if err != nil {
+			failureKind, resultLabel = "invalid_json", "invalid_request"
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
 		}
 		var upstreamURL string
 		if planExecutor == nil {
@@ -737,7 +759,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 		var validateFrame func(string) (bool, error)
 		if newStream != nil {
 			validation = newStream()
-		} else if operationID == "openai.chat" && planExecutor == nil {
+		} else if chat.Stream && planExecutor == nil {
 			validation = openaichat.NewStream()
 		}
 		if validation != nil {
@@ -829,7 +851,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				CallerAuthFields: authResult.CredentialHeaders, HostRequestID: requestID,
 				StreamIdleTimeout: s.StreamIdleTimeout, Replayable: replayable,
 				TotalTimeout: s.RequestTimeout, UsageSink: usageSink, TransformJSON: transformJSON, ValidateFrame: validateFrame,
-				AllowJSON: operationID == "openai.chat",
+				ValidateJSON: validateJSON,
 			})
 		}
 		if unbind != nil {
@@ -861,6 +883,9 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				trace.captureFirstToken(proxyResult.FirstContentLatency.Milliseconds(), true)
 				emitFirstToken(emit, requestID, attemptID, entry, route, decision.Pool.ID, proxyResult.FirstContentLatency)
 			}
+			// A disconnect may surface as a write error while sending a
+			// buffered JSON prefix, before the next upstream read.
+			clientDisconnected := validateJSON != nil && proxyErr != nil && errors.Is(r.Context().Err(), context.Canceled)
 			hostCanceled := false
 			switch {
 			case errors.Is(context.Cause(leaseCtx), attempt.ErrAuthorizationExpired):
@@ -869,7 +894,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				finishReason, failureKind, hostCanceled = plugin.FinishReasonCanceled, "version_revoked", true
 			case errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable), errors.Is(context.Cause(leaseCtx), attempt.ErrLeaseLost):
 				finishReason, failureKind, hostCanceled = plugin.FinishReasonTimeout, "lease_unavailable", true
-			case errors.Is(proxyErr, context.Canceled):
+			case errors.Is(proxyErr, context.Canceled) || clientDisconnected:
 				finishReason, failureKind = plugin.FinishReasonCanceled, "client_canceled"
 			case errors.Is(proxyErr, context.DeadlineExceeded):
 				finishReason, failureKind = plugin.FinishReasonTimeout, "upstream_timeout"
@@ -895,7 +920,10 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				emit(attemptEvent(streamAborted, requestID, attemptID, entry, route, decision.Pool.ID))
 			}
 			emitCapturedUsage()
-			if hostAbort || (validation != nil && proxyResult.StreamAborted) {
+			// Once a large JSON response has been committed, normal return
+			// would turn a truncated chunked body into a clean downstream EOF.
+			jsonAbort := validateJSON != nil && planExecutor == nil && proxyResult.Committed && proxyErr != nil
+			if jsonAbort || hostAbort || (validation != nil && proxyResult.StreamAborted) {
 				panic(http.ErrAbortHandler)
 			}
 			return

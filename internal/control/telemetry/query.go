@@ -76,7 +76,7 @@ func windowFilter(column string, from, to time.Time, namespace, releaseGroup str
 	return query, args
 }
 
-func overviewShape(query OverviewQuery) (exact bool, bucketMs int64) {
+func overviewShape(query OverviewQuery) (useRollup bool, bucketMs int64) {
 	span := query.To.Sub(query.From)
 	if query.From.IsZero() || query.To.IsZero() || span <= 0 {
 		span = overviewExactWindow
@@ -92,7 +92,8 @@ func overviewShape(query OverviewQuery) (exact bool, bucketMs int64) {
 
 func queryOverview(ctx context.Context, db queryDB, bind rebind, query OverviewQuery) (OverviewResult, error) {
 	useRollup, bucketMs := overviewShape(query)
-	summary, err := querySummary(ctx, db, bind, query, useRollup)
+	source := selectOverviewRows(query, useRollup)
+	summary, err := querySummary(ctx, db, bind, source)
 	if err != nil {
 		return OverviewResult{}, err
 	}
@@ -110,7 +111,7 @@ func queryOverview(ctx context.Context, db queryDB, bind rebind, query OverviewQ
 		}
 		result.Latency = latency
 	}
-	result.Timeseries, err = queryTimeseries(ctx, db, bind, query, useRollup, bucketMs)
+	result.Timeseries, err = queryTimeseries(ctx, db, bind, query, source, bucketMs)
 	if err != nil {
 		return OverviewResult{}, err
 	}
@@ -122,7 +123,11 @@ func queryOverview(ctx context.Context, db queryDB, bind rebind, query OverviewQ
 		{"subject", &result.TopSubjects},
 		{"pool_id", &result.TopPools},
 	} {
-		*ranking.target, err = queryTop(ctx, db, bind, query, useRollup, ranking.column)
+		rankingSource := source
+		if useRollup && ranking.column == "subject" {
+			rankingSource = rollupRows(query, true)
+		}
+		*ranking.target, err = queryTop(ctx, db, bind, rankingSource, ranking.column)
 		if err != nil {
 			return OverviewResult{}, err
 		}
@@ -130,18 +135,25 @@ func queryOverview(ctx context.Context, db queryDB, bind rebind, query OverviewQ
 	return result, nil
 }
 
-func querySummary(ctx context.Context, db queryDB, bind rebind, query OverviewQuery, useRollup bool) (OverviewSummary, error) {
+// Match rollup integer division. PostgreSQL rounds AVG when casting to an
+// integer. Zero duration is a sample, while zero TTFT means unavailable.
+const (
+	detailMeanLatency = "COALESCE(CAST(SUM(duration_ms) AS BIGINT) / NULLIF(COUNT(*), 0), 0)"
+	detailMeanTTFT    = "COALESCE(CAST(SUM(ttft_ms) AS BIGINT) / NULLIF(COUNT(NULLIF(ttft_ms, 0)), 0), 0)"
+)
+
+func querySummary(ctx context.Context, db queryDB, bind rebind, source overviewRows) (OverviewSummary, error) {
 	var sqlText string
-	if useRollup {
+	if source.rollup {
 		sqlText = `
 SELECT COALESCE(SUM(requests_total), 0), COALESCE(SUM(requests_success), 0),
   COALESCE(SUM(requests_4xx), 0), COALESCE(SUM(requests_5xx), 0),
   COALESCE(SUM(input_tokens_sum), 0), COALESCE(SUM(output_tokens_sum), 0),
   COALESCE(SUM(total_tokens_sum), 0), COALESCE(SUM(reported_usage_count), 0),
   COALESCE(SUM(missing_usage_count), 0),
-  CASE WHEN COALESCE(SUM(requests_total), 0) > 0 THEN SUM(duration_ms_sum) / SUM(requests_total) ELSE 0 END,
-  CASE WHEN COALESCE(SUM(ttft_count), 0) > 0 THEN SUM(ttft_ms_sum) / SUM(ttft_count) ELSE 0 END
-FROM ` + rollupTable + ` WHERE 1=1`
+  CASE WHEN COALESCE(SUM(requests_total), 0) > 0 THEN CAST(SUM(duration_ms_sum) AS BIGINT) / CAST(SUM(requests_total) AS BIGINT) ELSE 0 END,
+  CASE WHEN COALESCE(SUM(ttft_count), 0) > 0 THEN CAST(SUM(ttft_ms_sum) AS BIGINT) / CAST(SUM(ttft_count) AS BIGINT) ELSE 0 END
+FROM ` + source.from
 	} else {
 		sqlText = `
 SELECT COUNT(*) AS total,
@@ -151,16 +163,11 @@ SELECT COUNT(*) AS total,
   COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(total_tokens), 0),
   COALESCE(SUM(CASE WHEN usage_availability = 'reported' THEN 1 ELSE 0 END), 0),
   COALESCE(SUM(CASE WHEN usage_availability = 'missing' THEN 1 ELSE 0 END), 0),
-  CAST(COALESCE(AVG(duration_ms), 0) AS INTEGER), CAST(COALESCE(AVG(NULLIF(ttft_ms, 0)), 0) AS INTEGER)
-FROM ` + detailTable + ` WHERE 1=1`
+  ` + detailMeanLatency + `, ` + detailMeanTTFT + `
+FROM ` + source.from
 	}
-	timeColumn := "ts_unix_ms"
-	if useRollup {
-		timeColumn = "bucket_unix_ms"
-	}
-	scope, args := windowFilter(timeColumn, query.From, query.To, query.Namespace, query.ReleaseGroup)
 	var summary OverviewSummary
-	err := db.QueryRowContext(ctx, prepare(sqlText+scope, bind), args...).Scan(
+	err := db.QueryRowContext(ctx, prepare(sqlText, bind), source.args...).Scan(
 		&summary.TotalRequests, &summary.SuccessRequests, &summary.Error4xx, &summary.Error5xx,
 		&summary.InputTokens, &summary.OutputTokens, &summary.TotalTokens,
 		&summary.ReportedUsageCount, &summary.MissingUsageCount,
@@ -220,7 +227,7 @@ func percentile(values []int64, fraction float64) int64 {
 }
 
 func queryTimeseries(
-	ctx context.Context, db queryDB, bind rebind, query OverviewQuery, useRollup bool, bucketMs int64,
+	ctx context.Context, db queryDB, bind rebind, query OverviewQuery, source overviewRows, bucketMs int64,
 ) ([]TimeseriesPoint, error) {
 	bucket := strconv.FormatInt(bucketMs, 10)
 	// Anchor buckets to the requested window so a short window does not split
@@ -233,24 +240,22 @@ func queryTimeseries(
 	originText := strconv.FormatInt(origin, 10)
 	detailBucket := "((ts_unix_ms - " + originText + ") / " + bucket + ") * " + bucket + " + " + originText
 	rollupBucket := "((bucket_unix_ms - " + originText + ") / " + bucket + ") * " + bucket + " + " + originText
-	scope, args := windowFilter("ts_unix_ms", query.From, query.To, query.Namespace, query.ReleaseGroup)
 	sqlText := `
 SELECT ` + detailBucket + ` AS bucket,
   COUNT(*), SUM(CASE WHEN status_code >= 400 OR failure_kind <> '' OR result NOT IN ('', 'completed') THEN 1 ELSE 0 END),
   COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-  CAST(COALESCE(AVG(duration_ms), 0) AS INTEGER), CAST(COALESCE(AVG(NULLIF(ttft_ms, 0)), 0) AS INTEGER)
-FROM ` + detailTable + ` WHERE 1=1` + scope + ` GROUP BY bucket ORDER BY bucket`
-	if useRollup {
-		scope, args = windowFilter("bucket_unix_ms", query.From, query.To, query.Namespace, query.ReleaseGroup)
+  ` + detailMeanLatency + `, ` + detailMeanTTFT + `
+FROM ` + source.from + ` GROUP BY bucket ORDER BY bucket`
+	if source.rollup {
 		sqlText = `
 SELECT ` + rollupBucket + ` AS bucket,
   SUM(requests_total), SUM(requests_total) - SUM(requests_success),
   SUM(input_tokens_sum), SUM(output_tokens_sum),
-  CASE WHEN SUM(requests_total) > 0 THEN SUM(duration_ms_sum) / SUM(requests_total) ELSE 0 END,
-  CASE WHEN SUM(ttft_count) > 0 THEN SUM(ttft_ms_sum) / SUM(ttft_count) ELSE 0 END
-FROM ` + rollupTable + ` WHERE 1=1` + scope + ` GROUP BY bucket ORDER BY bucket`
+  CASE WHEN SUM(requests_total) > 0 THEN CAST(SUM(duration_ms_sum) AS BIGINT) / CAST(SUM(requests_total) AS BIGINT) ELSE 0 END,
+  CASE WHEN SUM(ttft_count) > 0 THEN CAST(SUM(ttft_ms_sum) AS BIGINT) / CAST(SUM(ttft_count) AS BIGINT) ELSE 0 END
+FROM ` + source.from + ` GROUP BY bucket ORDER BY bucket`
 	}
-	rows, err := db.QueryContext(ctx, prepare(sqlText, bind), args...)
+	rows, err := db.QueryContext(ctx, prepare(sqlText, bind), source.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -270,29 +275,27 @@ FROM ` + rollupTable + ` WHERE 1=1` + scope + ` GROUP BY bucket ORDER BY bucket`
 }
 
 func queryTop(
-	ctx context.Context, db queryDB, bind rebind, query OverviewQuery, useRollup bool, column string,
+	ctx context.Context, db queryDB, bind rebind, source overviewRows, column string,
 ) ([]OverviewTopEntry, error) {
 	switch column {
 	case "route_key", "subject", "pool_id":
 	default:
 		return nil, fmt.Errorf("telemetry: unsupported ranking column %q", column)
 	}
-	scope, args := windowFilter("ts_unix_ms", query.From, query.To, query.Namespace, query.ReleaseGroup)
 	sqlText := `
 SELECT ` + column + `, COUNT(*), SUM(CASE WHEN status_code >= 400 OR failure_kind <> '' OR result NOT IN ('', 'completed') THEN 1 ELSE 0 END),
-  COALESCE(SUM(total_tokens), 0), CAST(COALESCE(AVG(duration_ms), 0) AS INTEGER)
-FROM ` + detailTable + ` WHERE 1=1` + scope + `
+  COALESCE(SUM(total_tokens), 0), ` + detailMeanLatency + `
+FROM ` + source.from + `
 GROUP BY ` + column + ` ORDER BY COUNT(*) DESC LIMIT ` + strconv.Itoa(overviewTopLimit)
-	if useRollup {
-		scope, args = windowFilter("bucket_unix_ms", query.From, query.To, query.Namespace, query.ReleaseGroup)
+	if source.rollup {
 		sqlText = `
 SELECT ` + column + `, SUM(requests_total), SUM(requests_total) - SUM(requests_success),
   SUM(total_tokens_sum),
-  CASE WHEN SUM(requests_total) > 0 THEN SUM(duration_ms_sum) / SUM(requests_total) ELSE 0 END
-FROM ` + rollupTable + ` WHERE 1=1` + scope + `
+  CASE WHEN SUM(requests_total) > 0 THEN CAST(SUM(duration_ms_sum) AS BIGINT) / CAST(SUM(requests_total) AS BIGINT) ELSE 0 END
+FROM ` + source.from + `
 GROUP BY ` + column + ` ORDER BY SUM(requests_total) DESC LIMIT ` + strconv.Itoa(overviewTopLimit)
 	}
-	rows, err := db.QueryContext(ctx, prepare(sqlText, bind), args...)
+	rows, err := db.QueryContext(ctx, prepare(sqlText, bind), source.args...)
 	if err != nil {
 		return nil, err
 	}

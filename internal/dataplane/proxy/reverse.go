@@ -22,8 +22,9 @@ type AttemptOptions struct {
 	// ValidateFrame receives a bounded SSE frame or "" at EOF. A final
 	// frame ends the stream as soon as it has been flushed downstream.
 	ValidateFrame func(string) (final bool, err error)
-	// AllowJSON also accepts non-streaming responses from this adapter.
-	AllowJSON bool
+	// ValidateJSON checks complete success bodies within the capture budget.
+	// Larger responses pass through without full validation or usage capture.
+	ValidateJSON func([]byte) error
 	// TransformJSON validates a bounded success body before downstream commitment.
 	TransformJSON       func([]byte) ([]byte, error)
 	TargetURL           string
@@ -118,7 +119,7 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	out.Header = forwardedHeaders(in.Header, options.CallerAuthFields)
 	if options.TransformJSON != nil {
 		out.Header.Set("Accept-Encoding", "identity")
-	} else if options.ValidateFrame != nil {
+	} else if options.ValidateFrame != nil || options.ValidateJSON != nil {
 		// Let net/http negotiate and decode gzip. Forwarding the caller's
 		// header disables transparent decoding for both SSE and JSON.
 		out.Header.Del("Accept-Encoding")
@@ -162,24 +163,51 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	result.BusinessRejected = resp.StatusCode >= 400 && resp.StatusCode < 500
 	stream := dptransport.IsEventStream(resp.Header)
 	result.Stream = stream
-	switch {
-	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		options.ValidateFrame = nil
-	case options.ValidateFrame != nil:
+	// Account once even if validation fails before downstream commitment.
+	var usagePayload []byte
+	if options.UsageSink != nil {
+		defer func() { options.UsageSink(usagePayload, stream) }()
+	}
+	success := resp.StatusCode >= 200 && resp.StatusCode < 300
+	if success && (options.ValidateFrame != nil || options.ValidateJSON != nil) {
 		if coding := resp.Header.Get("Content-Encoding"); coding != "" && !strings.EqualFold(coding, "identity") {
-			if options.UsageSink != nil {
-				options.UsageSink(nil, stream)
-			}
 			return result, errors.New("proxy: unsupported upstream content encoding")
 		}
-		if !stream && !options.AllowJSON {
+	}
+	switch {
+	case !success:
+		options.ValidateFrame = nil
+	case options.ValidateFrame != nil:
+		if !stream {
 			return result, errors.New("proxy: expected event stream")
 		}
+		// A fixed length can hide an abort after the last upstream byte
+		// but before the required terminal event.
+		resp.Header.Del("Content-Length")
+	case options.ValidateJSON != nil:
 		if stream {
-			// A fixed length can hide an abort after the last upstream byte
-			// but before the required terminal event.
-			resp.Header.Del("Content-Length")
+			return result, errors.New("proxy: expected JSON response")
 		}
+		raw, readErr := readJSONPrefix(ctx, resp.Body, remaining(firstDeadline))
+		if len(raw) <= captureLimit {
+			// A truncated transport may still have delivered a complete usage object.
+			usagePayload = raw
+		}
+		if readErr != nil {
+			return result, fmt.Errorf("proxy: read JSON: %w", readErr)
+		}
+		firstDeadline = time.Time{}
+		if len(raw) > captureLimit {
+			// Send the consumed prefix downstream and then read directly
+			// from the original body under the transport's total request budget.
+			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), resp.Body))
+		} else {
+			if err := options.ValidateJSON(raw); err != nil {
+				return result, fmt.Errorf("proxy: validate JSON: %w", err)
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		resp.Header.Set("Content-Type", "application/json")
 	case options.TransformJSON != nil:
 		if stream {
 			return result, errors.New("proxy: expected JSON response")
@@ -203,8 +231,8 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	}
 
 	capture := &captureWriter{ResponseWriter: w, started: start}
-	if options.UsageSink != nil && (!stream || options.ValidateFrame == nil) {
-		capture.maxBytes = 4 << 20
+	if options.UsageSink != nil && (!success || options.ValidateJSON == nil) && (!stream || options.ValidateFrame == nil) {
+		capture.maxBytes = captureLimit
 	}
 	sink := http.ResponseWriter(capture)
 	if stream {
@@ -218,10 +246,34 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	if stream && result.Committed && err != nil && !errors.Is(err, context.Canceled) {
 		result.StreamAborted = true
 	}
-	if options.UsageSink != nil {
-		options.UsageSink(capture.bytes(), stream)
+	if capture.maxBytes > 0 {
+		usagePayload = capture.bytes()
 	}
 	return result, err
+}
+
+const captureLimit = 4 << 20
+
+// readJSONPrefix only times the first upstream read. The transport enforces
+// cancellation and the total deadline during all subsequent reads. One extra
+// byte distinguishes a complete body at the limit from a larger response.
+func readJSONPrefix(ctx context.Context, body io.Reader, timeout time.Duration) ([]byte, error) {
+	buf := make([]byte, 32<<10)
+	n, err := readWithTimeout(ctx, body, buf, timeout)
+	for err == nil && n < captureLimit+1 {
+		if n == len(buf) {
+			next := make([]byte, min(2*n+1, captureLimit+1))
+			copy(next, buf)
+			buf = next
+		}
+		var count int
+		count, err = body.Read(buf[n:])
+		n += count
+	}
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return buf[:n], err
 }
 
 func copyResponse(w http.ResponseWriter, resp *http.Response) {

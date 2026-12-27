@@ -3,14 +3,14 @@ import { buildConnectSnippet, buildConnectSnippets, CONNECT_TABS } from './codeS
 import { CALLER_KEY_PLACEHOLDER } from './dataPlane'
 
 describe('Quick Connect snippets', () => {
-  it('renders four underline tabs with model, data-plane URL, and a key placeholder only', () => {
+  it('renders compatible tabs with model, data-plane URL, and a key placeholder only', () => {
     const snippets = buildConnectSnippets({
       model: 'demo-model',
       baseUrl: 'http://gateway.example.test:18080/',
       operationId: 'openai.chat',
     })
     expect(snippets.map((item) => item.label)).toEqual([
-      'curl', 'OpenAI Python SDK', 'OpenAI Node SDK', 'Claude Code env',
+      'curl', 'OpenAI Python SDK', 'OpenAI Node SDK',
     ])
     expect(CONNECT_TABS.map((tab) => tab.id)).toEqual(['curl', 'python', 'node', 'claude'])
     for (const snippet of snippets) {
@@ -21,7 +21,7 @@ describe('Quick Connect snippets', () => {
     expect(snippets[0].code).toContain('$CALLER_API_KEY')
     expect(snippets[1].code).toContain(CALLER_KEY_PLACEHOLDER)
     expect(snippets[2].code).toContain(CALLER_KEY_PLACEHOLDER)
-    expect(snippets[3].code).toContain('ANTHROPIC_BASE_URL')
+    expect(buildConnectSnippet('claude', { model: 'claude', baseUrl: 'https://gw.test', operationId: 'anthropic.messages' })).toContain('ANTHROPIC_BASE_URL')
   })
 
   it('switches path and SDK shape by operationId', () => {
@@ -49,4 +49,22 @@ describe('Quick Connect snippets', () => {
     })
     expect(code).toContain(`'\\''`)
   })
+})
+
+it('offers only supported examples and requests float vectors explicitly in SDKs', () => {
+  const input = { baseUrl: 'https://vectors.example.test', model: 'vector', operationId: 'openai.embeddings' }
+  const snippets = buildConnectSnippets(input)
+  expect(snippets.map(s => s.id)).toEqual(['curl', 'python', 'node'])
+  for (const { id, code } of snippets) {
+    expect(code).toContain('/v1/embeddings')
+    expect(code).toContain('input')
+    expect(code).not.toMatch(/chat|messages|stream/)
+    if (id !== 'curl') {
+      expect(code).toContain('embeddings.create')
+      expect(code).toMatch(/encoding_format.*float/)
+    }
+  }
+  expect(buildConnectSnippet('claude', input)).toBe('')
+  expect(buildConnectSnippets({ ...input, operationId: 'rerank.v1' })).toEqual([])
+  expect(buildConnectSnippet('curl', { ...input, operationId: 'gemini.generateContent' })).toBe('')
 })

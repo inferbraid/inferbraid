@@ -89,6 +89,8 @@ type Coordinator struct {
 	maintainCtx     context.Context
 	stopMaintain    context.CancelCauseFunc
 	maintainWG      sync.WaitGroup
+	renewing        bool
+	finished        bool
 }
 
 // NewCoordinator creates a request lifecycle pinned to an authorized snapshot.
@@ -136,12 +138,19 @@ func (c *Coordinator) Maintain(parent context.Context) context.Context {
 		if c.reserve > 0 {
 			ctx = WithSendWindow(ctx, c.reserve, func() bool { return CanSend(parent) && c.ctx.Err() == nil && !c.HasExpiredLease() })
 		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		c.maintainCtx = ctx
+		if c.finished {
+			stop()
+			cancel(nil)
+			return
+		}
 		c.stopMaintain = func(cause error) {
 			stop()
 			cancel(cause)
 		}
-		c.maintainWG.Go(func() { c.runRenewals(ctx) })
+		c.startRenewalsLocked()
 	})
 	return c.maintainCtx
 }
@@ -157,6 +166,16 @@ func (c *Coordinator) HasExpiredLease() bool {
 		}
 	}
 	return false
+}
+
+// The first lease can arrive after Maintain, for example on failover.
+// Serialize startup with Finish so no goroutine is added after the join.
+func (c *Coordinator) startRenewalsLocked() {
+	if c.renewing || c.finished || c.stopMaintain == nil || len(c.leaseIDs) == 0 {
+		return
+	}
+	c.renewing = true
+	c.maintainWG.Go(func() { c.runRenewals(c.maintainCtx) })
 }
 
 func (c *Coordinator) runRenewals(ctx context.Context) {
@@ -383,10 +402,14 @@ func (c *Coordinator) FinishAttempt(ctx context.Context, reason plugin.FinishRea
 
 // Finish releases endpoint, pool, and request leases in reverse acquisition order.
 func (c *Coordinator) Finish(ctx context.Context, reason plugin.FinishReason) error {
-	if c.stopMaintain != nil {
-		c.stopMaintain(nil)
-		c.maintainWG.Wait()
+	c.mu.Lock()
+	stop := c.stopMaintain
+	c.finished = true
+	c.mu.Unlock()
+	if stop != nil {
+		stop(nil)
 	}
+	c.maintainWG.Wait()
 	c.mu.Lock()
 	handles := append(c.detachEndpointLocked(), c.detachPoolLocked()...)
 	for _, handle := range slices.Backward(c.requestLeases) {
@@ -431,6 +454,7 @@ func (c *Coordinator) recordResultLocked(
 		*target = append(*target, handle)
 		c.leaseIDs[lease.ID] = handle
 		c.scheduleExpiryLocked(handle)
+		c.startRenewalsLocked()
 	}
 	switch {
 	case result.NoCapacity:

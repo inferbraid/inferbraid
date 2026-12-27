@@ -41,7 +41,8 @@ import { findResourceReferences } from './components/common/references'
 import type { ModelSyncDraft } from './components/pools/ModelSyncDialog'
 import type { PlaygroundModelRoute } from './components/playground/PlaygroundPanel'
 import { LogsPage } from './pages/LogsPage'
-import { ModelsHubPage } from './pages/ModelsHubPage'
+import { entryAddress, selectedModelRow } from './lib/entryAddress'
+import { aggregateModelGroups, ModelsHubPage, type ModelRow } from './pages/ModelsHubPage'
 import { OverviewPage } from './pages/OverviewPage'
 import { PluginCenterPage } from './pages/PluginCenterPage'
 import { ReleasesHistoryPage } from './pages/ReleasesHistoryPage'
@@ -347,7 +348,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
   const [unpublishedEdits, setUnpublishedEdits] = useState(false)
   const [policyWizard, setPolicyWizard] = useState(false)
   const [navCollapsed, setNavCollapsed] = useState(false)
-  const [playgroundModel, setPlaygroundModel] = useState<string | undefined>()
+  const [playgroundRow, setPlaygroundRow] = useState<ModelRow>()
   const [revocationPrefill, setRevocationPrefill] = useState<string | undefined>()
   useLayoutEffect(() => {
     if (inventory.issue !== denied) return
@@ -367,11 +368,12 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
     ]),
   ) as Record<ResourceKind, number>, [resources, builtinPlugins.length])
 
-  function syncHash(next: HashRoute) {
+  function syncHash(next: HashRoute, push = false) {
     if (typeof window === 'undefined') return
     const encoded = formatCanonicalHashRoute(next)
     if (window.location.hash !== encoded) {
-      window.history.replaceState(null, '', encoded)
+      if (push) window.history.pushState(null, '', encoded)
+      else window.history.replaceState(null, '', encoded)
     }
   }
 
@@ -647,10 +649,19 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
   const knownModels = Array.from(
     new Set(snapshot.routes.map((route) => route.spec?.model).filter((model): model is string => Boolean(model))),
   ).sort()
-  const playgroundRoutes = useMemo<PlaygroundModelRoute[]>(() => snapshot.routes
-    .filter((route) => Boolean(route.spec?.model))
-    .map((route) => ({ model: route.spec.model as string, operationId: route.spec?.operationId })),
-  [snapshot.routes])
+  const dataBaseUrl = defaultDataBaseUrl()
+  const playgroundRoutes = useMemo<PlaygroundModelRoute[]>(() => {
+    if (view !== 'explain') return []
+    const rows = aggregateModelGroups(snapshot.entries, snapshot.routes).flatMap(group => group.rows)
+    const selected = playgroundRow && selectedModelRow(rows, playgroundRow)
+    const routes: PlaygroundModelRoute[] = rows
+      .filter(row => row.model !== playgroundRow?.model || row === selected)
+      .map(row => ({
+        model: row.model, operationId: row.operationId, baseUrl: entryAddress(dataBaseUrl, row) ?? null,
+      }))
+    if (playgroundRow && !selected) routes.push({ model: playgroundRow.model, baseUrl: null, stale: true })
+    return routes
+  }, [view, snapshot.entries, snapshot.routes, playgroundRow, dataBaseUrl])
   const deleteReferences = useMemo(() => deleteTarget
     ? findResourceReferences(deleteTarget, { resources, pools: snapshot.pools, routes: snapshot.routes })
     : [], [deleteTarget, resources, snapshot.pools, snapshot.routes])
@@ -666,7 +677,6 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
     }
     return [...options].sort()
   }, [snapshot.credentials, snapshot.plugins])
-  const dataBaseUrl = defaultDataBaseUrl()
   const releasesView = view === 'publish' || view === 'releases'
   const releaseTab: PublishTab = view === 'releases' ? 'history' : 'publish'
   const childRoutes: EntryRouteSummary[] = detail?.kind === 'entry'
@@ -851,7 +861,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             onApplyFilters={(filter) => {
               setNamespace(filter.namespace ?? '')
               setLogsFilter(filter)
-              syncHash({ view, logsFilter: filter })
+              syncHash({ view, logsFilter: filter }, true)
             }}
           />
         ) : null}
@@ -862,8 +872,8 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             routes={snapshot.routes}
             status={status}
             dataBaseUrl={dataBaseUrl}
-            initialModel={playgroundModel}
-            onOpenPlayground={(model) => { setPlaygroundModel(model); openView('explain') }}
+            initialRow={playgroundRow}
+            onOpenPlayground={client.can('diagnostics.explain') ? row => { setPlaygroundRow(row); openView('explain') } : undefined}
           />
         ) : null}
 
@@ -1028,7 +1038,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             entries={snapshot.entries.map((entry) => ({ namespace: entry.meta.namespace, name: entry.meta.name }))}
             models={snapshot.routes.map((route) => route.spec?.model).filter((model): model is string => Boolean(model))}
             modelRoutes={playgroundRoutes}
-            initialModel={playgroundModel}
+            initialModel={playgroundRow?.model}
             dataBaseUrl={dataBaseUrl}
             onExplain={(input) => client.explain(input)}
           />

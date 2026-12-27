@@ -81,12 +81,13 @@ matching the running Core contract. It tests watch startup, list failure,
 batch contents, static endpoints, Secret rotation, and readiness and status
 transitions. The tests do not deploy to an external cluster.
 
-For an offline check from this directory, use a Core with the 0c machine
+For an offline check from this directory, use the current Core with the 0c machine
 release API (including `release-inventory` and `release-requests`), a
 temporary SQLite database, fake Kubernetes watches and a mock inference server.
 
 ```sh
-INFERBRAID_TEST_CORE_BINARY=/path/to/compatible/inferbraid go test ./cmd/operator -run '^TestOfflineCore$' -count=1
+(cd .. && make build)
+INFERBRAID_TEST_CORE_BINARY="$PWD/../bin/inferbraid" go test ./cmd/operator -run '^TestOfflineCore$' -count=1
 ```
 
 Both merged and split mTLS tests drop the initial and removal responses,
@@ -95,6 +96,7 @@ plugin and restart Core and the controller. A scoped group view with no
 visible members cannot prove admission. In that case `Programmed` stays
 false and the test verifies serving independently through the gateway.
 Older servers without the inventory API block publication.
+See [offline restart checks](isolation.md#offline-restart) for split recovery requirements.
 
 To exercise the real API server and local Core together, point
 `INFERBRAID_TEST_KUBECONFIG` to a fresh loopback envtest instance and
