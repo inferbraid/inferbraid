@@ -52,12 +52,11 @@ func (Factory) Manifest() plugin.Manifest {
 }
 
 type config struct {
-	MaxJSONBytes       int               `json:"maxJSONBytes"`
-	MaxSSEEventBytes   int               `json:"maxSSEEventBytes"`
-	ModelAliases       map[string]string `json:"modelAliases"`
-	IncludeStreamUsage bool              `json:"includeStreamUsage"`
-	UsageSemantics     string            `json:"usageSemantics"`
-	UsageAvailability  string            `json:"usageAvailability"`
+	MaxJSONBytes     int `json:"maxJSONBytes"`
+	MaxSSEEventBytes int `json:"maxSSEEventBytes"`
+	RequestOptions
+	UsageSemantics    string `json:"usageSemantics"`
+	UsageAvailability string `json:"usageAvailability"`
 }
 
 type instance struct {
@@ -70,19 +69,79 @@ type chatRequest struct {
 	Stream bool   `json:"stream"`
 }
 
-// Streaming reads the wire mode without requiring a model on passthrough routes.
-func Streaming(body []byte) (bool, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return false, err
+// RequestOptions contains the pool's outbound Chat rewrites.
+type RequestOptions struct {
+	ModelAliases       map[string]string `json:"modelAliases"`
+	IncludeStreamUsage bool              `json:"includeStreamUsage"`
+}
+
+// Request retains the original fields across pool changes.
+type Request struct {
+	original []byte
+	fields   map[string]json.RawMessage
+	Stream   bool
+}
+
+// ParseRequest reads the wire mode without requiring a model on passthrough routes.
+func ParseRequest(body []byte) (Request, error) {
+	req := Request{original: body}
+	if err := json.Unmarshal(body, &req.fields); err != nil {
+		return Request{}, err
 	}
-	var stream bool
-	if raw, ok := fields["stream"]; ok {
-		if err := json.Unmarshal(raw, &stream); err != nil {
-			return false, err
+	if req.fields == nil {
+		return Request{}, plugin.NewError(plugin.KindBusinessReject, "bad_json", "expected chat request object")
+	}
+	if raw, ok := req.fields["stream"]; ok {
+		if err := json.Unmarshal(raw, &req.Stream); err != nil {
+			return Request{}, err
 		}
 	}
-	return stream, nil
+	return req, nil
+}
+
+// UpstreamBody applies the explicit pool model before considering aliases.
+// The usage option is a default and preserves an explicit client choice.
+func (req Request) UpstreamBody(model string, opts RequestOptions) ([]byte, error) {
+	if model == "" && len(opts.ModelAliases) > 0 {
+		var name string
+		if raw := req.fields["model"]; raw != nil {
+			if err := json.Unmarshal(raw, &name); err != nil {
+				return nil, err
+			}
+			model = opts.ModelAliases[name]
+		}
+	}
+	var options map[string]json.RawMessage
+	if req.Stream && opts.IncludeStreamUsage {
+		if raw := req.fields["stream_options"]; raw != nil {
+			if err := json.Unmarshal(raw, &options); err != nil {
+				return nil, err
+			}
+		}
+		if options == nil {
+			options = make(map[string]json.RawMessage)
+		}
+		if _, explicit := options["include_usage"]; explicit {
+			options = nil
+		} else {
+			options["include_usage"] = json.RawMessage("true")
+		}
+	}
+	if options == nil && model == "" {
+		return req.original, nil
+	}
+	fields := maps.Clone(req.fields)
+	if model != "" {
+		fields["model"], _ = json.Marshal(model)
+	}
+	if options != nil {
+		encoded, err := json.Marshal(options)
+		if err != nil {
+			return nil, err
+		}
+		fields["stream_options"] = encoded
+	}
+	return json.Marshal(fields)
 }
 
 // ValidateResponse accepts a single JSON object, including vendor extensions.
@@ -203,25 +262,13 @@ func (i *instance) EncodeUpstream(_ context.Context, in plugin.ExecuteInput) (bo
 	if err := i.ValidateBeforeSend(in.Body); err != nil {
 		return nil, nil, err
 	}
-	var object map[string]any
-	if err := json.Unmarshal(in.Body, &object); err != nil {
+	req, err := ParseRequest(in.Body)
+	if err != nil {
 		return nil, nil, plugin.WrapError(plugin.KindBusinessReject, "bad_json", "invalid chat body", err)
 	}
-	model, _ := object["model"].(string)
-	if alias := i.cfg.ModelAliases[model]; alias != "" {
-		object["model"] = alias
-	}
-	if stream, _ := object["stream"].(bool); stream && i.cfg.IncludeStreamUsage {
-		options, _ := object["stream_options"].(map[string]any)
-		if options == nil {
-			options = make(map[string]any)
-		}
-		options["include_usage"] = true
-		object["stream_options"] = options
-	}
-	body, err = json.Marshal(object)
+	body, err = req.UpstreamBody("", i.cfg.RequestOptions)
 	if err != nil {
-		return nil, nil, plugin.WrapError(plugin.KindInternal, "encode_json", "encode upstream chat body", err)
+		return nil, nil, plugin.WrapError(plugin.KindBusinessReject, "bad_json", "invalid chat options", err)
 	}
 	headers = cloneStrings(in.Headers)
 	if headers == nil {

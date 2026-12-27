@@ -1,6 +1,9 @@
 package httpserver_test
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +13,9 @@ import (
 
 	planv1 "github.com/inferbraid/inferbraid/api/plan/v1"
 	"github.com/inferbraid/inferbraid/internal/dataplane/httpserver"
+	"github.com/inferbraid/inferbraid/internal/dataplane/plan"
 	"github.com/inferbraid/inferbraid/internal/plugins/builtin/l1/failover"
+	"github.com/inferbraid/inferbraid/sdk/go/meta"
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
@@ -121,6 +126,106 @@ func TestChatResponseContract(t *testing.T) {
 			events := awaitTerminalEvents(t, obs, terminal, "usage")
 			if payload := events[terminal].Payload; payload["status"] != tc.status || payload["attempts"] != 1 {
 				t.Fatalf("terminal %+v", payload)
+			}
+		})
+	}
+}
+
+func TestChatPoolStreamUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		enabled, fallback, plain bool
+		explicit, want, model    string
+	}{
+		{"enabled", true, false, false, "", "true", "provider"},
+		{"explicit false", true, false, false, "false", "false", "provider"},
+		{"explicit true", false, false, false, "true", "true", "provider"},
+		{"plain", true, false, true, "", "", "provider"},
+		{"backup enables", true, true, false, "", "true", "backup"},
+		{"backup disables", false, true, false, "", "", "backup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int64
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var in struct {
+					Model   string                     `json:"model"`
+					Stream  bool                       `json:"stream"`
+					Options map[string]json.RawMessage `json:"stream_options"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+					t.Error(err)
+					return
+				}
+				if in.Model != tc.model || in.Stream == tc.plain || string(in.Options["include_usage"]) != tc.want ||
+					(tc.fallback && string(in.Options["vendor"]) != "9007199254740993") || (tc.plain && in.Options != nil) {
+					t.Errorf("upstream request %+v", in)
+				}
+				if !in.Stream {
+					_, _ = io.WriteString(w, `{"choices":[]}`)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, chatChunk)
+				if string(in.Options["include_usage"]) == "true" {
+					_, _ = io.WriteString(w, chatUsage)
+				}
+				_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			}))
+			defer up.Close()
+			obs := &recordingObserver{events: make(chan plugin.Event, 32)}
+			base := sseTerminalServer(t, up.URL, &leaseRecorder{}, obs)
+			p, _ := base.Plan.Load()
+			if tc.fallback {
+				addChatBackup(t, base, &p)
+				p.Pools[1].UpstreamModel = "backup"
+			}
+			rt := &httpserver.Runtime{Runner: base.Pipeline, Observers: base.Observers, ProtocolUses: map[string]func(context.Context) error{}}
+			for i := range p.Pools {
+				pool := &p.Pools[i]
+				enabled := tc.enabled
+				if tc.fallback && i == 0 {
+					enabled = !enabled
+				}
+				pool.ProtocolMountID = pool.ID + "-protocol"
+				rt.ProtocolUses[pool.ProtocolMountID] = func(context.Context) error { return nil }
+				p.Stages = append(p.Stages, planv1.Stage{
+					MountID: pool.ProtocolMountID, Scope: "pool/" + pool.ID,
+					Category: string(plugin.CategoryProtocol), Stage: plugin.StageEncodeUpstream,
+					Carrier: string(plugin.RuntimeBuiltin), PluginName: "openai-chat", PluginVersion: "builtin",
+					Config: []byte(fmt.Sprintf(`{"includeStreamUsage":%t,"modelAliases":{"model-a":"provider"}}`, enabled)),
+				})
+			}
+			if err := rt.PrepareProtocolBindings(p); err != nil {
+				t.Fatal(err)
+			}
+			base.Plan.StoreRuntime(p, rt, nil)
+			s := httpserver.NewWithOptions(base.Pipeline, httpserver.Options{Client: base.Client, Listener: "data", PlanRequired: true, Pin: func(bool) (*plan.PinnedPlan, func(), error) {
+				pin, _ := base.Plan.PinForRequest()
+				return pin, pin.Release, nil
+			}})
+			extra := ""
+			if tc.fallback {
+				extra = `,"stream_options":{"vendor":9007199254740993}`
+			}
+			if tc.explicit != "" {
+				extra = `,"stream_options":{"include_usage":` + tc.explicit + "}"
+			}
+			rec := sendChat(t, s, fmt.Sprintf(`{"model":"model-a","stream":%t%s}`, !tc.plain, extra))
+			if rec.Code != 200 || calls.Load() != 1 {
+				t.Fatalf("status %d calls %d body %s", rec.Code, calls.Load(), rec.Body)
+			}
+			events := awaitTerminalEvents(t, obs, "request.completed", "usage")
+			usage := events["usage"].Payload["usage"].(meta.Usage)
+			want := meta.UsageMissing
+			if tc.want == "true" {
+				want = meta.UsageReported
+				if usage.TotalTokens == nil || *usage.TotalTokens != 3 {
+					t.Errorf("tokens %+v", usage)
+				}
+			}
+			if usage.Availability != want || events["request.completed"].Payload["usageAvailability"] != string(want) {
+				t.Fatalf("usage %+v terminal %+v", usage, events["request.completed"])
 			}
 		})
 	}
