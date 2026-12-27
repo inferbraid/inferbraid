@@ -126,7 +126,7 @@ func TestChatResponseContract(t *testing.T) {
 		{"null", jsonType, "null", false, 200, 502},
 		{"array", jsonType, "[]", false, 200, 502},
 		{"at limit", jsonType, limitBody, false, 200, 200},
-		{"over limit", jsonType, limitBody + " ", false, 200, 502},
+		{"over limit", jsonType, limitBody + " ", false, 200, 200},
 		{"upstream error", "text/plain", "busy", true, 503, 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -883,6 +883,9 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				trace.captureFirstToken(proxyResult.FirstContentLatency.Milliseconds(), true)
 				emitFirstToken(emit, requestID, attemptID, entry, route, decision.Pool.ID, proxyResult.FirstContentLatency)
 			}
+			// A disconnect may surface as a write error while sending a
+			// buffered JSON prefix, before the next upstream read.
+			clientDisconnected := validateJSON != nil && proxyErr != nil && errors.Is(r.Context().Err(), context.Canceled)
 			hostCanceled := false
 			switch {
 			case errors.Is(context.Cause(leaseCtx), attempt.ErrAuthorizationExpired):
@@ -891,7 +894,7 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				finishReason, failureKind, hostCanceled = plugin.FinishReasonCanceled, "version_revoked", true
 			case errors.Is(context.Cause(leaseCtx), pipeline.ErrLeaseUnavailable), errors.Is(context.Cause(leaseCtx), attempt.ErrLeaseLost):
 				finishReason, failureKind, hostCanceled = plugin.FinishReasonTimeout, "lease_unavailable", true
-			case errors.Is(proxyErr, context.Canceled):
+			case errors.Is(proxyErr, context.Canceled) || clientDisconnected:
 				finishReason, failureKind = plugin.FinishReasonCanceled, "client_canceled"
 			case errors.Is(proxyErr, context.DeadlineExceeded):
 				finishReason, failureKind = plugin.FinishReasonTimeout, "upstream_timeout"
@@ -917,7 +920,10 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 				emit(attemptEvent(streamAborted, requestID, attemptID, entry, route, decision.Pool.ID))
 			}
 			emitCapturedUsage()
-			if hostAbort || (validation != nil && proxyResult.StreamAborted) {
+			// Once a large JSON response has been committed, normal return
+			// would turn a truncated chunked body into a clean downstream EOF.
+			jsonAbort := validateJSON != nil && planExecutor == nil && proxyResult.Committed && proxyErr != nil
+			if jsonAbort || hostAbort || (validation != nil && proxyResult.StreamAborted) {
 				panic(http.ErrAbortHandler)
 			}
 			return

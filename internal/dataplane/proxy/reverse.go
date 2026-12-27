@@ -22,7 +22,8 @@ type AttemptOptions struct {
 	// ValidateFrame receives a bounded SSE frame or "" at EOF. A final
 	// frame ends the stream as soon as it has been flushed downstream.
 	ValidateFrame func(string) (final bool, err error)
-	// ValidateJSON checks a bounded success body without changing its bytes.
+	// ValidateJSON checks complete success bodies within the capture budget.
+	// Larger responses pass through without full validation or usage capture.
 	ValidateJSON func([]byte) error
 	// TransformJSON validates a bounded success body before downstream commitment.
 	TransformJSON       func([]byte) ([]byte, error)
@@ -136,7 +137,7 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 	start := time.Now()
 	firstDeadline := deadlineFromTimeout(options.FirstContentTimeout)
 	// A transformed response cannot commit until the complete body is validated.
-	if (options.TransformJSON != nil || options.ValidateJSON != nil) && !firstDeadline.IsZero() {
+	if options.TransformJSON != nil && !firstDeadline.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, firstDeadline)
 		defer cancel()
@@ -183,43 +184,55 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 		// A fixed length can hide an abort after the last upstream byte
 		// but before the required terminal event.
 		resp.Header.Del("Content-Length")
-	case options.TransformJSON != nil || options.ValidateJSON != nil:
+	case options.ValidateJSON != nil:
 		if stream {
 			return result, errors.New("proxy: expected JSON response")
 		}
-		const limit = 4 << 20
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		if len(raw) <= limit && options.ValidateJSON != nil {
+		raw, readErr := readJSONPrefix(ctx, resp.Body, remaining(firstDeadline))
+		if len(raw) <= captureLimit {
 			// A truncated transport may still have delivered a complete usage object.
 			usagePayload = raw
 		}
 		if readErr != nil {
 			return result, fmt.Errorf("proxy: read JSON: %w", readErr)
 		}
-		if len(raw) > limit {
-			return result, errors.New("proxy: response exceeds JSON limit")
-		}
-		transformed := raw
-		if options.ValidateJSON != nil {
+		firstDeadline = time.Time{}
+		if len(raw) > captureLimit {
+			// Send the consumed prefix downstream and then read directly
+			// from the original body under the transport's total request budget.
+			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), resp.Body))
+		} else {
 			if err := options.ValidateJSON(raw); err != nil {
 				return result, fmt.Errorf("proxy: validate JSON: %w", err)
 			}
-		} else {
-			var transformErr error
-			transformed, transformErr = options.TransformJSON(raw)
-			if transformErr != nil {
-				return result, fmt.Errorf("proxy: transform JSON: %w", transformErr)
-			}
-			resp.Header.Del("Content-Length")
-			resp.Header.Del("ETag")
+			resp.Body = io.NopCloser(bytes.NewReader(raw))
 		}
+		resp.Header.Set("Content-Type", "application/json")
+	case options.TransformJSON != nil:
+		if stream {
+			return result, errors.New("proxy: expected JSON response")
+		}
+		const limit = 4 << 20
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if readErr != nil {
+			return result, fmt.Errorf("proxy: read JSON: %w", readErr)
+		}
+		if len(raw) > limit {
+			return result, errors.New("proxy: response exceeds JSON limit")
+		}
+		transformed, transformErr := options.TransformJSON(raw)
+		if transformErr != nil {
+			return result, fmt.Errorf("proxy: transform JSON: %w", transformErr)
+		}
+		resp.Header.Del("Content-Length")
+		resp.Header.Del("ETag")
 		resp.Header.Set("Content-Type", "application/json")
 		resp.Body = io.NopCloser(bytes.NewReader(transformed))
 	}
 
 	capture := &captureWriter{ResponseWriter: w, started: start}
-	if options.UsageSink != nil && usagePayload == nil && (!stream || options.ValidateFrame == nil) {
-		capture.maxBytes = 4 << 20
+	if options.UsageSink != nil && (!success || options.ValidateJSON == nil) && (!stream || options.ValidateFrame == nil) {
+		capture.maxBytes = captureLimit
 	}
 	sink := http.ResponseWriter(capture)
 	if stream {
@@ -237,6 +250,30 @@ func ForwardAttempt(ctx context.Context, client *dptransport.HTTPClient, w http.
 		usagePayload = capture.bytes()
 	}
 	return result, err
+}
+
+const captureLimit = 4 << 20
+
+// readJSONPrefix only times the first upstream read. The transport enforces
+// cancellation and the total deadline during all subsequent reads. One extra
+// byte distinguishes a complete body at the limit from a larger response.
+func readJSONPrefix(ctx context.Context, body io.Reader, timeout time.Duration) ([]byte, error) {
+	buf := make([]byte, 32<<10)
+	n, err := readWithTimeout(ctx, body, buf, timeout)
+	for err == nil && n < captureLimit+1 {
+		if n == len(buf) {
+			next := make([]byte, min(2*n+1, captureLimit+1))
+			copy(next, buf)
+			buf = next
+		}
+		var count int
+		count, err = body.Read(buf[n:])
+		n += count
+	}
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return buf[:n], err
 }
 
 func copyResponse(w http.ResponseWriter, resp *http.Response) {
