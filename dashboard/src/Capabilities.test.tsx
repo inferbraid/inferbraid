@@ -1,5 +1,5 @@
 import { LocaleProvider, LOCALE_STORAGE_KEY } from './i18n'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import App from './App'
 import { AdminClient } from './api/client'
@@ -75,9 +75,10 @@ it('opens only the permitted log deep link, blocks cross-group queries and clear
   expect(queries()[0].searchParams.get('operationId')).toBe('openai.chat')
   const group = screen.getByTestId('logs-filter-group')
   fireEvent.change(group, { target: { value: 'private' } })
-  expect(screen.queryByTestId('log-row-106')).toBeNull()
+  expect(screen.getByTestId('log-row-106')).toBeVisible()
   fireEvent.click(screen.getByTestId('logs-apply'))
   await screen.findByText(denied)
+  expect(screen.queryByTestId('log-row-106')).toBeNull()
   expect(queries()).toHaveLength(1)
   expect(location.hash).toContain('releaseGroup=private')
   unauthorized = true
@@ -208,4 +209,104 @@ it.each([
   } finally {
     localStorage.removeItem(LOCALE_STORAGE_KEY)
   }
+})
+
+it('restores the applied window through history without duplicate log requests', async () => {
+  const { open, queries } = harness()
+  open('#/logs')
+  await screen.findByTestId('log-row-106')
+  const select = screen.getByTestId('logs-window')
+  fireEvent.change(select, { target: { value: '1h' } })
+  fireEvent.click(screen.getByTestId('logs-apply'))
+  await screen.findByTestId('log-row-106')
+  expect(location.hash).toBe('#/logs?window=1h')
+  window.history.back()
+  await waitFor(() => expect(select).toHaveValue('24h'))
+  await screen.findByTestId('log-row-106')
+  window.history.forward()
+  await waitFor(() => expect(select).toHaveValue('1h'))
+  await screen.findByTestId('log-row-106')
+  expect(queries().map(({ searchParams: p }) =>
+    Date.parse(p.get('to')!) - Date.parse(p.get('from')!))).toEqual([24, 1, 24, 1].map(h => h * 3600000))
+})
+
+it.each(['openai.embeddings', 'vendor.custom'])('shows and queries the linked operation %s and exact bounds', async operationId => {
+  const { open, queries } = harness()
+  const from = '2026-01-01T00:00:00.123456789Z'
+  const to = '2026-01-02T01:00:00+01:00'
+  open('#/logs?' + new URLSearchParams({ from, to, operationId }))
+  await waitFor(() => expect(queries()).toHaveLength(1))
+  expect(screen.getByTestId('logs-filter-operation')).toHaveValue(operationId)
+  expect(Object.fromEntries(queries()[0].searchParams)).toMatchObject({ from, to, operationId })
+  expect(screen.getByTestId('logs-window')).toHaveTextContent(from)
+})
+
+it.each(['window=no', 'window=1h&window=24h', 'window=1h&from=2026-01-01T00:00:00Z', 'from=', 'to=bad', 'from=2026-02-30T00:00:00Z&to=2026-03-04T00:00:00Z',
+  'from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z',
+  'from=2026-01-01T00:00:00Z&to=2026-01-01T00:00:00Z'])('blocks invalid log ranges %s', async query => {
+  const { open, queries } = harness()
+  open('#/logs?' + query)
+  await screen.findByTestId('logs-invalid-range')
+  expect(queries()).toHaveLength(0)
+})
+
+it('keeps the applied rows and draft across locale changes without fetching', async () => {
+  const { open, urls, queries } = harness()
+  localStorage.setItem(LOCALE_STORAGE_KEY, 'en')
+  open('#/logs')
+  await screen.findByTestId('log-row-106')
+  const count = urls.length
+  const operation = screen.getByTestId('logs-filter-operation')
+  fireEvent.change(operation, { target: { value: 'openai.chat' } })
+  await act(async () => { fireEvent.click(screen.getByTestId('locale-zh-CN')) })
+  localStorage.removeItem(LOCALE_STORAGE_KEY)
+  expect(within(screen.getByTestId('logs-controls')).getByText('刷新')).toBeVisible()
+  expect(location.hash).toBe('#/logs')
+  expect(urls).toHaveLength(count)
+  expect(screen.getByTestId('log-row-106')).toBeVisible()
+  expect(operation).toHaveValue('openai.chat')
+  fireEvent.click(within(screen.getByTestId('logs-controls')).getByText('刷新'))
+  await screen.findByTestId('log-row-106')
+  expect(queries()[1].searchParams.has('operationId')).toBe(false)
+  fireEvent.click(screen.getByTestId('logs-apply'))
+  await screen.findByTestId('log-row-106')
+  expect(queries()[2].searchParams.get('operationId')).toBe('openai.chat')
+})
+
+it('recovers from a broken link and restores a standalone preset on reload', async () => {
+  const { open, queries } = harness()
+  open('#/logs?window=')
+  await screen.findByTestId('logs-invalid-range')
+  fireEvent.change(screen.getByTestId('logs-window'), { target: { value: '1h' } })
+  fireEvent.click(screen.getByTestId('logs-apply'))
+  await screen.findByTestId('log-row-106')
+  const hash = location.hash
+  cleanup()
+  open(hash)
+  await screen.findByTestId('log-row-106')
+  expect(screen.getByTestId('logs-window')).toHaveValue('1h')
+  expect(queries()).toHaveLength(2)
+  for (const { searchParams } of queries()) {
+    expect(Date.parse(searchParams.get('to')!) - Date.parse(searchParams.get('from')!)).toBe(3600000)
+  }
+})
+
+it('ignores late results when applying a draft during an active query', async () => {
+  const { client } = harness()
+  const stale = await client.listTelemetryLogs()
+  let resolve!: (value: typeof stale) => void
+  const pending = new Promise<typeof stale>(done => { resolve = done })
+  const logs = vi.spyOn(client, 'listTelemetryLogs').mockReturnValueOnce(pending)
+    .mockResolvedValueOnce({ ...stale, items: [] })
+  render(<LogsPage client={client} />)
+  await waitFor(() => expect(logs).toHaveBeenCalledTimes(1))
+  const operation = screen.getByTestId('logs-filter-operation')
+  for (const value of ['gemini.generateContent', 'rerank.v1', 'openai.embeddings']) {
+    fireEvent.change(operation, { target: { value } })
+    expect(operation).toHaveValue(value)
+  }
+  fireEvent.click(screen.getByTestId('logs-apply'))
+  await waitFor(() => expect(logs).toHaveBeenCalledTimes(2))
+  await act(async () => { resolve(stale) })
+  expect(screen.queryByTestId('log-row-106')).toBeNull()
 })

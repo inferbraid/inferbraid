@@ -63,6 +63,7 @@ export interface LogsHashFilter {
   statusClass?: string
   operationId?: string
   requestId?: string
+  window?: string
   from?: string
   to?: string
 }
@@ -76,7 +77,7 @@ export interface HashRoute {
 }
 
 const LOGS_FILTER_FIELDS = [
-  'releaseGroup', 'routeKey', 'poolId', 'subject', 'namespace', 'statusClass', 'operationId', 'requestId', 'from', 'to',
+  'releaseGroup', 'routeKey', 'poolId', 'subject', 'namespace', 'statusClass', 'operationId', 'requestId', 'window', 'from', 'to',
 ] as const satisfies readonly (keyof LogsHashFilter)[]
 
 const FILTER_ALIASES: Record<keyof LogsHashFilter, string[]> = {
@@ -88,6 +89,7 @@ const FILTER_ALIASES: Record<keyof LogsHashFilter, string[]> = {
   statusClass: ['statusClass', 'status'],
   operationId: ['operationId', 'operation'],
   requestId: ['requestId', 'request'],
+  window: ['window'],
   from: ['from'],
   to: ['to'],
 }
@@ -164,11 +166,15 @@ function legacyViewPath(view: WorkspaceView): string {
   return view === 'pool' ? 'pool' : CANONICAL_VIEW_PATHS[view]
 }
 
+function isRangeField(field: keyof LogsHashFilter) {
+  return field === 'window' || field === 'from' || field === 'to'
+}
+
 function formatLogsFilter(filter: LogsHashFilter): string {
   const params = new URLSearchParams()
   for (const field of LOGS_FILTER_FIELDS) {
     const value = filter[field]
-    if (value) params.set(field, value)
+    if (value || (value === '' && isRangeField(field))) params.set(field, value)
   }
   return params.toString()
 }
@@ -176,6 +182,12 @@ function formatLogsFilter(filter: LogsHashFilter): string {
 function parseLogsFilter(params: URLSearchParams): LogsHashFilter | undefined {
   const result: LogsHashFilter = {}
   for (const field of LOGS_FILTER_FIELDS) {
+    // Keep empty or ambiguous ranges invalid across hash normalization.
+    if (isRangeField(field)) {
+      const values = params.getAll(field)
+      if (values.length) result[field] = values.length === 1 ? values[0].trim() : ''
+      continue
+    }
     const value = pickParam(params, ...FILTER_ALIASES[field])
     if (value) result[field] = value
   }

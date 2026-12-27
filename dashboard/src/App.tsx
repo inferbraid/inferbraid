@@ -367,11 +367,12 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
     ]),
   ) as Record<ResourceKind, number>, [resources, builtinPlugins.length])
 
-  function syncHash(next: HashRoute) {
+  function syncHash(next: HashRoute, push = false) {
     if (typeof window === 'undefined') return
     const encoded = formatCanonicalHashRoute(next)
     if (window.location.hash !== encoded) {
-      window.history.replaceState(null, '', encoded)
+      if (push) window.history.pushState(null, '', encoded)
+      else window.history.replaceState(null, '', encoded)
     }
   }
 
@@ -851,7 +852,7 @@ function WorkspaceContent({ client, access, demo, onSignOut }: {
             onApplyFilters={(filter) => {
               setNamespace(filter.namespace ?? '')
               setLogsFilter(filter)
-              syncHash({ view, logsFilter: filter })
+              syncHash({ view, logsFilter: filter }, true)
             }}
           />
         ) : null}
