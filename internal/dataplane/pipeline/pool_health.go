@@ -31,8 +31,6 @@ func (o PoolHealthOptions) normalized() PoolHealthOptions {
 
 type poolHealthState struct {
 	failures  int
-	cooling   bool
-	halfOpen  bool
 	until     time.Time
 	probes    int
 	successes int
@@ -56,82 +54,89 @@ func NewPoolHealth(options PoolHealthOptions) *PoolHealth {
 	}
 }
 
-// Available reports whether a new request may select the pool. An expired
-// cooldown permits one bounded half-open probe rather than a full recovery.
+// Available checks eligibility without reserving a probe.
 func (h *PoolHealth) Available(poolID string) bool {
 	if h == nil {
 		return true
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	state := h.states[poolID]
-	if state == nil || (!state.cooling && !state.halfOpen) {
-		return true
+	return h.availableLocked(h.states[poolID])
+}
+
+func (h *PoolHealth) availableLocked(s *poolHealthState) bool {
+	return s == nil || s.until.IsZero() || (!h.now().Before(s.until) && s.probes < h.options.HalfOpenProbes)
+}
+
+// Decision copies share one attempt. The state pointer identifies its generation.
+type poolAttempt struct {
+	health *PoolHealth
+	id     string
+	state  *poolHealthState
+}
+
+func (h *PoolHealth) acquire(id string) (*poolAttempt, bool) {
+	if h == nil {
+		return nil, true
 	}
-	if state.cooling {
-		if h.now().Before(state.until) {
-			return false
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.states[id]
+	if !h.availableLocked(s) {
+		return nil, false
+	}
+	if s == nil {
+		s = &poolHealthState{}
+		h.states[id] = s
+	}
+	if !s.until.IsZero() {
+		s.probes++
+	}
+	return &poolAttempt{health: h, id: id, state: s}, true
+}
+
+type poolOutcome int
+
+const (
+	poolNeutral poolOutcome = iota
+	poolFault
+	poolSuccess
+)
+
+func (a *poolAttempt) settle(outcome poolOutcome) {
+	if a == nil {
+		return
+	}
+	h := a.health
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := a.state
+	a.state = nil
+	if s == nil || h.states[a.id] != s {
+		return
+	}
+	probing := !s.until.IsZero()
+	if probing {
+		s.probes--
+	}
+	switch outcome {
+	case poolFault:
+		s.successes = 0
+		s.failures++
+		if probing || s.failures >= h.options.FailureThreshold {
+			h.states[a.id] = &poolHealthState{until: h.now().Add(h.options.Cooldown)}
 		}
-		state.cooling = false
-		state.halfOpen = true
-		state.until = time.Time{}
-		state.probes = 0
-		state.successes = 0
+	case poolSuccess:
+		if !probing && s.failures == 0 {
+			return
+		}
+		s.successes++
+		if s.successes >= h.options.SuccessesToRecover {
+			if probing {
+				h.states[a.id] = &poolHealthState{}
+			} else {
+				s.failures, s.successes = 0, 0
+			}
+		}
 	}
-	if state.probes >= h.options.HalfOpenProbes {
-		return false
-	}
-	state.probes++
-	return true
-}
-
-// RecordFailure records a transport fault. Repeated failure during cooldown
-// restarts the cooldown; a half-open probe failure also restarts it.
-func (h *PoolHealth) RecordFailure(poolID string) {
-	if h == nil || poolID == "" {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	state := h.stateLocked(poolID)
-	state.failures++
-	if state.failures >= h.options.FailureThreshold {
-		state.cooling = true
-		state.halfOpen = false
-		state.until = h.now().Add(h.options.Cooldown)
-		state.probes = 0
-		state.successes = 0
-	}
-}
-
-// RecordSuccess clears a cooling state after bounded successful half-open
-// probes. Successful traffic never increments failure counters.
-func (h *PoolHealth) RecordSuccess(poolID string) {
-	if h == nil || poolID == "" {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	state := h.stateLocked(poolID)
-	if !state.cooling && state.failures == 0 {
-		return
-	}
-	state.successes++
-	if state.successes >= h.options.SuccessesToRecover {
-		state.failures = 0
-		state.cooling = false
-		state.halfOpen = false
-		state.until = time.Time{}
-		state.probes = 0
-		state.successes = 0
-	}
-}
-
-func (h *PoolHealth) stateLocked(poolID string) *poolHealthState {
-	state := h.states[poolID]
-	if state == nil {
-		state = &poolHealthState{}
-		h.states[poolID] = state
-	}
-	return state
 }

@@ -297,3 +297,41 @@ func (f *fakeLeaseOwner) renewalKeys() []string {
 	defer f.mu.Unlock()
 	return append([]string(nil), f.renewed...)
 }
+
+func TestMaintainStartsRenewalOnFirstLeaseAfterPoolSwitch(t *testing.T) {
+	ctx := t.Context()
+	c := attempt.NewCoordinator(ctx, "switch", nil, attempt.Authorization{Endpoints: map[string]map[string]string{"a": {}, "b": {}}})
+	owner := &fakeLeaseOwner{}
+	if err := c.EnterPool(ctx, "a", "quota", "v1", owner, func(context.Context, string) (plugin.AdmitResult, error) {
+		return plugin.AdmitResult{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	maintained := c.Maintain(ctx)
+	if err := c.EnterPool(ctx, "b", "quota", "v1", owner, func(_ context.Context, key string) (plugin.AdmitResult, error) {
+		result := leaseResult("backup", plugin.LeaseScopePool, "b", key, time.Now())
+		result.Lease.ExpiresAt = time.Now().Add(time.Second)
+		return result, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if maintained != c.Maintain(ctx) {
+		t.Fatal("attempt context changed")
+	}
+	deadline := time.After(2 * time.Second)
+	for len(owner.renewalKeys()) == 0 {
+		select {
+		case <-maintained.Done():
+			t.Fatal("lease expired")
+		case <-deadline:
+			t.Fatal("late lease never renewed")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := c.Finish(ctx, plugin.FinishReasonCompleted); err != nil {
+		t.Fatal(err)
+	}
+	if got := owner.releasedIDs(); len(got) != 1 || got[0] != "backup" {
+		t.Fatalf("released %v", got)
+	}
+}
