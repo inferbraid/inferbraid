@@ -91,7 +91,7 @@ func sseTerminalServer(t *testing.T, upstreamURL string, admit *leaseRecorder, o
 			PoolTargets: []planv1.PoolTarget{{PoolID: "pool-a", Weight: 1}},
 		}},
 		Pools: []planv1.BackendPool{{
-			ID: "pool-a", Kind: "self_hosted", UpstreamAuth: "none",
+			Capabilities: map[string]string{"streaming": "true"}, ID: "pool-a", Kind: "self_hosted", UpstreamAuth: "none",
 			StaticEndpoints: []planv1.StaticEndpoint{{
 				ID: "endpoint-a", Generation: "generation-a", Address: upstreamURL, Selectable: true,
 			}},

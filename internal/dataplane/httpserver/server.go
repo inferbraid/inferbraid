@@ -488,7 +488,16 @@ func (s *Server) handleConfigured(w http.ResponseWriter, r *http.Request, pinned
 	trace.routeKey = route.RouteKey
 	trace.operationID = operationID
 
-	if generationStream {
+	var chatStream bool
+	if operationID == "openai.chat" {
+		chatStream, err = openaichat.Streaming(body)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_chat"})
+			emitRequest(requestFailed, "invalid_request", "invalid_request", "", 0)
+			return
+		}
+	}
+	if (generationStream || chatStream) && !slices.Contains(route.RequiredCapabilities, "streaming") {
 		route.RequiredCapabilities = append(append([]string(nil), route.RequiredCapabilities...), "streaming")
 	}
 	var newStream func() *nativejson.Stream

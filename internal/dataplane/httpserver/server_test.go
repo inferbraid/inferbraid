@@ -215,7 +215,7 @@ func configuredServer(t *testing.T, upstream string, auth plugin.Authenticator) 
 		Pools: []planv1.BackendPool{{ //nolint:gosec // fake credential identifiers for a local test
 			ID: "pool-a", Kind: "self_hosted", UpstreamAuth: "credential",
 			CredentialVersionID: "credential-a",
-			Capabilities:        map[string]string{"operation": "openai.chat", "pathRewrite": "/v1=/vendor"},
+			Capabilities:        map[string]string{"operation": "openai.chat", "pathRewrite": "/v1=/vendor", "streaming": "true"},
 			StaticEndpoints: []planv1.StaticEndpoint{{
 				ID: "endpoint-a", Generation: "generation-a", Address: upstream, Selectable: true,
 			}},

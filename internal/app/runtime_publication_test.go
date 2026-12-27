@@ -88,7 +88,7 @@ func publicationGateway(t *testing.T, old, newVersion *publicationLease) (*merge
 				PoolTargets: []planv1.PoolTarget{{PoolID: "pool", Weight: 100}},
 			}},
 			Pools: []planv1.BackendPool{{
-				ID: "pool", UID: "pool", Kind: "local", CredentialVersionID: credentials.VersionID("test", revision, credVersion),
+				Capabilities: map[string]string{"streaming": "true"}, ID: "pool", UID: "pool", Kind: "local", CredentialVersionID: credentials.VersionID("test", revision, credVersion),
 				StaticEndpoints: []planv1.StaticEndpoint{{ID: "endpoint", Generation: revision, Address: target, Selectable: true}},
 			}},
 			Stages: []planv1.Stage{{

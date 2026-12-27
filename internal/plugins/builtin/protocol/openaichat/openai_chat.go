@@ -70,6 +70,21 @@ type chatRequest struct {
 	Stream bool   `json:"stream"`
 }
 
+// Streaming reads the wire mode without requiring a model on passthrough routes.
+func Streaming(body []byte) (bool, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return false, err
+	}
+	var stream bool
+	if raw, ok := fields["stream"]; ok {
+		if err := json.Unmarshal(raw, &stream); err != nil {
+			return false, err
+		}
+	}
+	return stream, nil
+}
+
 // Create implements plugin.Factory.
 func (Factory) Create(_ context.Context, raw []byte) (plugin.Instance, error) {
 	cfg := config{
