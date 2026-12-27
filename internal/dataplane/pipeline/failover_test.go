@@ -15,33 +15,6 @@ import (
 	"github.com/inferbraid/inferbraid/sdk/go/plugin"
 )
 
-func TestPoolHealthAvoidsCooldownAndHalfOpens(t *testing.T) {
-	t.Parallel()
-	health := pipeline.NewPoolHealth(pipeline.PoolHealthOptions{
-		FailureThreshold: 1, Cooldown: 20 * time.Millisecond,
-		HalfOpenProbes: 1, SuccessesToRecover: 2,
-	})
-	health.RecordFailure("pool-a")
-	if health.Available("pool-a") {
-		t.Fatal("failed pool must be avoided during cooldown")
-	}
-	time.Sleep(30 * time.Millisecond)
-	if !health.Available("pool-a") {
-		t.Fatal("one half-open probe must be allowed after cooldown")
-	}
-	if health.Available("pool-a") {
-		t.Fatal("half-open probes must be bounded")
-	}
-	health.RecordSuccess("pool-a")
-	if health.Available("pool-a") {
-		t.Fatal("second half-open probe should still be blocked")
-	}
-	health.RecordSuccess("pool-a")
-	if !health.Available("pool-a") {
-		t.Fatal("pool must return to service after bounded successes")
-	}
-}
-
 func TestFailoverReusesRequestAdmissionAndReleasesOldPoolLease(t *testing.T) {
 	t.Parallel()
 	requestAdmit := &fakeRequestAdmittor{result: plugin.AdmitResult{

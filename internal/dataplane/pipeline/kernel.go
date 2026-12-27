@@ -102,7 +102,7 @@ type Decision struct {
 	AttemptBudget       int
 	coordinator         *attempt.Coordinator
 	request             DecisionRequest
-	health              *PoolHealth
+	poolAttempt         *poolAttempt
 	pickCleanup         *pickInflightCleanup
 }
 
@@ -112,6 +112,7 @@ func (d *Decision) Finish(ctx context.Context, reason plugin.FinishReason) error
 	if d == nil {
 		return nil
 	}
+	d.poolAttempt.settle(poolNeutral)
 	d.releasePickInflight()
 	if d.coordinator == nil {
 		return nil
@@ -150,7 +151,7 @@ func (d *Decision) RecordTransportFailure() {
 	if d == nil || d.Pool.ID == "" {
 		return
 	}
-	d.health.RecordFailure(d.Pool.ID)
+	d.poolAttempt.settle(poolFault)
 }
 
 // RecordSuccess clears cooldown state after a usable upstream response.
@@ -158,7 +159,7 @@ func (d *Decision) RecordSuccess() {
 	if d == nil || d.Pool.ID == "" {
 		return
 	}
-	d.health.RecordSuccess(d.Pool.ID)
+	d.poolAttempt.settle(poolSuccess)
 }
 
 // SetCurrentOwner records a runtime replacement without moving pinned leases.
@@ -494,6 +495,11 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 	if len(endpoints) == 0 {
 		return Decision{}, noTarget()
 	}
+	decision = Decision{
+		Pool: pool, Endpoint: endpoints[0], AuthorizedEndpoints: slices.Clone(endpoints),
+		Attempt: in.Attempt, AttemptBudget: failoverBudget(in.Plan, in.Entry, in.Route),
+		coordinator: coordinator, request: in, pickCleanup: pickCleanup,
+	}
 	if pool.Kind != backendpool.External {
 		endpointCandidates := endpointPluginCandidates(endpoints)
 		for _, stage := range matchingPoolStagesInNamespace(in.Plan.Stages, in.Route.RouteNamespace(), pool.ID, plugin.StageFilter) {
@@ -607,18 +613,17 @@ func (r *Runner) Decide(ctx context.Context, in DecisionRequest) (decision Decis
 		if err := r.reserveEndpoint(ctx, in, coordinator, pool, endpoint); err != nil {
 			return Decision{}, err
 		}
-		return Decision{
-			Pool: pool, Endpoint: endpoint, AuthorizedEndpoints: slices.Clone(endpoints),
-			PlanType: planType, PlanVersion: planVersion, ExecutionPlan: executionPlan,
-			Attempt: in.Attempt, AttemptBudget: failoverBudget(in.Plan, in.Entry, in.Route),
-			coordinator: coordinator, request: in, health: r.Health, pickCleanup: pickCleanup,
-		}, nil
+		decision.Endpoint = endpoint
+		decision.PlanType, decision.PlanVersion, decision.ExecutionPlan = planType, planVersion, executionPlan
 	}
-	return Decision{
-		Pool: pool, Endpoint: endpoints[0], AuthorizedEndpoints: slices.Clone(endpoints),
-		Attempt: in.Attempt, AttemptBudget: failoverBudget(in.Plan, in.Entry, in.Route),
-		coordinator: coordinator, request: in, health: r.Health, pickCleanup: pickCleanup,
-	}, nil
+	// A concurrent request may have taken the last probe during admission.
+	if !readOnly {
+		decision.poolAttempt, ok = r.Health.acquire(pool.ID)
+		if !ok {
+			return Decision{}, noTarget()
+		}
+	}
+	return decision, nil
 }
 
 func (r *Runner) reserveEndpoint(ctx context.Context, in DecisionRequest, coordinator *attempt.Coordinator, pool planv1.BackendPool, endpoint planv1.StaticEndpoint) error {
@@ -833,6 +838,7 @@ func (r *Runner) Failover(ctx context.Context, failed Decision, failureKind stri
 	if failed.coordinator == nil {
 		return Decision{}, fmt.Errorf("pipeline: decision has no request lifecycle")
 	}
+	failed.poolAttempt.settle(poolNeutral)
 	failed.releasePickInflight()
 	stages := matchingStagesInNamespace(failed.request.Plan.Stages, failed.request.Route.RouteNamespace(), failed.request.Entry.EntryID, failed.request.Route.RouteKey, plugin.StageFailover)
 	if len(stages) == 0 || failed.Attempt+1 >= failed.AttemptBudget {
