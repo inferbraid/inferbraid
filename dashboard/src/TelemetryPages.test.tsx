@@ -6,6 +6,7 @@ import {
   createAdminFixtureFetch,
   createDefaultFixtureState,
   createDemoTelemetryLogs,
+  createDemoTelemetryOverview,
   DEMO_TELEMETRY_CALLER_KEY_STATS,
   setFixtureTelemetryEnabled,
   type FixtureState,
@@ -23,6 +24,7 @@ import {
   windowBounds,
   windowDurationMs,
 } from './lib/telemetry'
+import { LocaleProvider, LOCALE_STORAGE_KEY } from './i18n'
 import { LogsPage } from './pages/LogsPage'
 import { OverviewPage } from './pages/OverviewPage'
 
@@ -73,6 +75,26 @@ afterEach(() => {
 })
 
 describe('Overview telemetry dashboard', () => {
+  it.each([
+    ['en', 42, 24, 16, 'reported 24 · missing 16', 'partial and not-applicable'],
+    ['zh-CN', 42, 24, 16, '已上报 24 · 缺失 16', '部分上报和不适用'],
+    ['en', 1, 0, 0, 'reported 0 · missing 0', 'partial and not-applicable'],
+    ['zh-CN', 1, 0, 0, '已上报 0 · 缺失 0', '部分上报和不适用'],
+  ] as const)('shows the explicit missing count in %s for %i requests', async (
+    locale, totalRequests, reportedUsageCount, missingUsageCount, counts, exclusions,
+  ) => {
+    const state = createDefaultFixtureState()
+    state.telemetryOverview = createDemoTelemetryOverview()
+    Object.assign(state.telemetryOverview.summary, { totalRequests, reportedUsageCount, missingUsageCount })
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale)
+    render(<LocaleProvider>
+      <OverviewPage client={makeClient(state)} resources={resources} status={status} onOpenView={vi.fn()} onWizard={vi.fn()} />
+    </LocaleProvider>)
+    const card = await screen.findByTestId('kpi-tokens')
+    expect(card).toHaveTextContent(counts)
+    expect(card).toHaveTextContent(exclusions)
+  })
+
   it('renders four KPI cards, SVG charts and Top-N bars when telemetry is enabled', async () => {
     const urls: string[] = []
     renderOverview(undefined, urls)
