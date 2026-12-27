@@ -37,6 +37,17 @@
 
 引擎采集每池最多 512 个静态端点，一页覆盖，8 路并发，单端点超时 1 秒，整轮 I/O 预算 4 秒。成功抓取后立即撤销缺失或重复的规范化序列（含别名）。抓取失败仅沿用原有效期。
 
+### OpenAI Chat 响应处理
+
+以下规则适用于 `openai.chat` 标准 HTTP 代理。独立 `PlanExecutor` 和其他协议各自处理响应。
+
+- **流式请求。** 对于 `stream: true`，主池和备池都应声明 `capabilities.streaming: "true"`。实际选中池的 `openai-chat@builtin` 配置 `includeStreamUsage: true` 只在客户端省略时补入 `stream_options.include_usage: true`。客户端显式传入的值优先，包括 `false`。实际用量取决于上游报告。
+- **响应模式。** 流式请求成功时应返回 SSE，非流式请求应返回 JSON。模式错配时，网关在提交响应前返回 502。上游 HTTP 错误保留原状态码和正文。代理可协商并解压 gzip，成功响应使用不支持的内容编码时返回 502。
+- **非流式 JSON。** 代理最多预读解压后的 4 MiB 加 1 字节。正文不超过 4 MiB 时，先校验单个完整 JSON 对象，再转发。空体、格式错误或截断返回 502。超过该预算时，无论是否已知正文长度，代理均以有限缓冲透传，跳过完整 JSON 校验。即使正文包含 Token 计数，用量也记为 `missing`。
+- **时限和失败。** 对于 JSON，`--first-content-timeout` 限制等到上游首批正文字节的时间，仅收到响应头不算。后续读取使用 `--request-timeout` 的剩余时间。提交响应前超时返回 504。提交后发生读取错误或超时，网关中断响应并记录失败，不重放推理请求。
+
+[响应与路由测试](../internal/dataplane/httpserver/chat_contract_test.go) · [大小与时限测试](../internal/dataplane/httpserver/chat_json_budget_test.go) · [压缩与流式测试](../internal/dataplane/httpserver/stream_terminal_test.go)
+
 ### 观察器投递上限
 
 每个 HTTP 服务实例支持同时活跃的 12 个插件挂载 ID，另为宿主预留 4 个独立位置。每个目标有 4 个执行槽和 28 个先进先出等待槽，全局最多执行 64 条、等待 448 条。每槽按 8 KiB 预留有界输入文本，含关联 ID 和失败记录。每目标 256 KiB，全局 4 MiB。此预算不含运行时快照、编码输出、插件内存和传输缓冲。
