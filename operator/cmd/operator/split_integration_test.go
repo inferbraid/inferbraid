@@ -1,16 +1,19 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -76,4 +79,87 @@ func splitIdentities(t *testing.T, dir, group string) (cp, dp []string, client *
 		t.Fatal(err)
 	}
 	return cp, dp, client
+}
+
+// Snapshot the stopped, test-owned authority before reopening the target.
+// Keep the checkpoint and witness outside the target directory.
+func offlineWitness(t *testing.T, ctx context.Context, binary, dir, group string) []string {
+	t.Helper()
+	private := t.TempDir()
+	if err := os.Chmod(private, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, data []byte) string {
+		path := filepath.Join(private, name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, suffix := range []string{"", "-wal", "-journal"} {
+		data, err := os.ReadFile(filepath.Join(dir, "local.db"+suffix))
+		if suffix != "" && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		write("authority.db"+suffix, data)
+	}
+	source := write("source", []byte("sqlite://"+filepath.Join(private, "authority.db")))
+	generation := rand.Text()
+	point := filepath.Join(private, "point")
+	socket := filepath.Join(private, "s")
+	command := func(args ...string) *exec.Cmd {
+		base := []string{"recovery", "--source-file", source, "--release-group", group,
+			"--generation", generation, "--checkpoint", point, "--tls-ca", filepath.Join(dir, "ca.crt")}
+		// #nosec G702 -- Same opt-in Core binary as the test CP.
+		cmd := exec.CommandContext(ctx, binary, append(base, args...)...)
+		cmd.Stderr = os.Stderr
+		return cmd
+	}
+	if err := command("--action", "checkpoint").Run(); err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+	witness := command("--action", "witness", "--socket", socket)
+	if err := witness.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- witness.Wait() }()
+	t.Cleanup(func() {
+		if err := <-done; err != nil {
+			t.Errorf("witness: %v", err)
+		}
+	})
+	waitFor(t, func() bool {
+		info, err := os.Lstat(socket)
+		return err == nil && info.Mode()&os.ModeSocket != 0
+	})
+	return []string{"--recovery-generation", generation, "--recovery-socket", socket}
+}
+
+func checkCPReady(t *testing.T, ctx context.Context, client *http.Client, endpoint string, want int) {
+	t.Helper()
+	waitFor(t, func() bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/readyz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("CP readiness = %d, want %d", resp.StatusCode, want)
+		}
+		if want == http.StatusServiceUnavailable {
+			var body struct{ Error string }
+			if json.NewDecoder(resp.Body).Decode(&body) != nil || body.Error != "recovery_required" {
+				t.Fatal("expected recovery_required")
+			}
+		}
+		return true
+	})
 }

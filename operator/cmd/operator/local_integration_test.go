@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -420,6 +421,10 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 		if err != nil || original.ID == "" {
 			t.Fatalf("missing removal receipt: %v", err)
 		}
+		beforeRestart, err := admin.GetReleaseInventory(ctx, namespace)
+		if err != nil || beforeRestart.BaseRevision != original.CandidateRevision || len(beforeRestart.Objects) != 5 {
+			t.Fatalf("invalid removal inventory: %v", err)
+		}
 		// Reopen the same test-owned database with no process-local state.
 		stopCore()
 		oldAdmin := admin
@@ -431,14 +436,29 @@ func exerciseCore(t *testing.T, binary, namespace string, kube, operatorKube dyn
 		if err != nil {
 			t.Fatal(err)
 		}
+		if split {
+			flags := offlineWitness(t, ctx, binary, dir, namespace)
+			stopCore = launch(args)
+			checkCPReady(t, ctx, client, endpoint, http.StatusServiceUnavailable)
+			_, err = admin.GetReleaseByRequest(ctx, namespace, removal.RequestID)
+			var rejected *adminv1.APIError
+			if !errors.As(err, &rejected) || rejected.Status != http.StatusUnauthorized {
+				t.Fatalf("expected unwitnessed Operator rejection, got %v", err)
+			}
+			stopCore()
+			args = append(args, flags...)
+		}
 		stopCore = launch(args)
+		if split {
+			checkCPReady(t, ctx, client, endpoint, http.StatusOK)
+		}
 		waitFor(t, func() bool {
 			found, err := admin.GetReleaseByRequest(ctx, namespace, removal.RequestID)
-			if err != nil || found.ID != original.ID || found.CandidateRevision != original.CandidateRevision {
+			if err != nil || found.ID != original.ID || found.PlanDigest != original.PlanDigest || found.CandidateRevision != original.CandidateRevision {
 				return false
 			}
 			inventory, err := admin.GetReleaseInventory(ctx, namespace)
-			return err == nil && inventory.BaseRevision == original.CandidateRevision && len(inventory.Objects) == 5
+			return err == nil && inventory.BaseRevision == original.CandidateRevision && slices.Equal(inventory.Objects, beforeRestart.Objects)
 		})
 		_, err = oldAdmin.GetReleaseInventory(ctx, namespace)
 		var denied *adminv1.APIError

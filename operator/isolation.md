@@ -18,3 +18,15 @@ INFERBRAID_TEST_KUBECONFIG=/path/to/disposable.yaml INFERBRAID_TEST_CORE_BINARY=
 ```
 
 Separately repeat the rotation drill above. Check effective permissions with `kubectl --kubeconfig=/path/to/disposable.yaml auth can-i --as=system:serviceaccount:inferbraid-system:inferbraid-operator -n default get secret/token` after adapting the deployment. Expect yes for this GET and status update, no for other Secrets, listing Secrets and editing targets. Verify both maintainer identities cannot write status or each other's resources. Offline merged/split tests use simulated Kubernetes and local SQLite. They do not certify cluster RBAC, real token projection or high availability.
+
+## Offline restart
+
+Run [TestOfflineCore](README.md) on a Unix host with the current Core binary.
+After plugin removal the fixture freezes the stopped SQLite authority in a
+separate directory. Without evidence, split CP readiness returns 503
+(`recovery_required`) and the rotated Operator cannot read the receipt (401).
+A fresh generation and the Core CLI's one-use Unix socket witness from the
+frozen copy restore readiness. Both split and merged (no witness) must
+recover the same receipt, plan digest and inventory objects after rotation.
+This local copy models [independent evidence](../docs/split-recovery.md)
+only for this test. It cannot establish production source trust or fencing.
